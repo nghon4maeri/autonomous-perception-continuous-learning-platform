@@ -64,11 +64,15 @@ docker compose -f configs/docker/mlflow-compose.yml up -d
 # Start local Kubernetes (only when needed)
 minikube start --driver=docker --cpus=6 --memory=8192 --disk-size=20g
 
-# Run perception tests
+# Run all tests (dataset tests require no download)
+pytest tests/datasets/ -v
 pytest tests/perception/ -v
 
 # Lint
 ruff check src/
+
+# Quality gate (run before every commit)
+ruff check src/ && python -m pytest tests/ -x
 ```
 
 ---
@@ -80,8 +84,42 @@ ruff check src/
 - `nvidia-skills@nvidia-official` — NVIDIA skill discovery
 - `nvidia-tao-toolkit@nvidia-official` — 82 vision AI training skills (YOLO, detection, segmentation)
 - `ros2-engineering@ros2-engineering-skills` — ROS 2 architecture, QoS, tf2, Nav2 guidance
+- `roboflow@roboflow` — Computer vision workflow and dataset management
 
-### Skills (project scope, `~/.claude/skills/`)
+### ECC (Everything Claude Code) — Integration Planned
+- **ECC v2.2.3** at https://github.com/affaan-m/ECC — NOT YET INSTALLED
+- Recommended install: `claude plugin add https://github.com/affaan-m/ECC.git --scope project`
+- Selected ECC agents: planner, architect, code-reviewer, security-reviewer, python-reviewer, pytorch-build-resolver, mle-reviewer, performance-optimizer, tdd-guide, build-error-resolver, cpp-reviewer
+- Selected ECC commands: /plan, /code-review, /build-fix, /tdd, /security-scan, /quality-gate, /checkpoint, /learn
+- See `docs/development/ECC_AUDIT.md` for full audit and `docs/development/ECC_INTEGRATION.md` for install steps
+
+### APCL Custom Skills (project scope, `.claude/skills/apcl-*/`)
+- `apcl-computer-vision` — 2D detection (YOLO), segmentation (SAM 2.1), tracking (ByteTrack, OC-SORT)
+- `apcl-3d-perception` — LiDAR processing, 3D detection, BEV representation
+- `apcl-sensor-fusion` — Camera-LiDAR calibration, EKF, CARLA→ROS transform
+- `apcl-ros2-engineering` — ROS 2 Jazzy nodes, QoS, tf2, Kafka bridge (ROS 2 not yet installed)
+- `apcl-mlops-pipeline` — MLflow, MinIO Bronze/Silver/Gold, Kafka, Kubeflow
+- `apcl-dataset-engineering` — DatasetAdapter interface, manifests, split validation
+- `apcl-kubernetes-gpu-deployment` — KServe, Istio, GPU resource limits, minikube
+- `apcl-model-benchmarking` — mAP, AMOTA, latency benchmarks on RTX 4060
+- `apcl-carla-scenario-validation` — CARLA scenario recording, coordinate transforms
+- `apcl-research-experiment-design` — experiment spec, hypothesis, ablation, reproducibility
+
+### APCL Custom Agents (project scope, `.claude/agents/apcl-*.md`)
+- `apcl-cv-engineer` — Track A: src/perception/
+- `apcl-robotics-engineer` — Track B: src/ros2/
+- `apcl-sensor-fusion-engineer` — src/fusion/, coordinate frame authority
+- `apcl-mlops-engineer` — Track C: src/platform/, configs/
+- `apcl-platform-engineer` — configs/kubernetes/, configs/docker/, .github/
+- `apcl-qa-validation-engineer` — tests/, model promotion gate
+
+### APCL Rules (project scope, `.claude/rules/apcl/`)
+- `dataset-integrity.md` — split rules, validation rules, Oxford RobotCar prohibition
+- `coordinate-frames.md` — per-dataset frame conventions, CARLA→ROS transform
+- `hardware-constraints.md` — RTX 4060 / 16GB RAM service combinations, CUDA status
+- `mlflow-tracking.md` — experiment naming, required params, model promotion
+
+### External Skills (project scope, `~/.claude/skills/`) — do NOT modify
 - `nvidia-skill-finder` — finds relevant NVIDIA skills for the current task
 - `triton-onnx-model-repository` — Triton Inference Server config for ONNX/PyTorch
 - `warp-eval` — GPU-accelerated simulation and robotics
