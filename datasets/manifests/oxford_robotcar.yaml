@@ -1,0 +1,168 @@
+# APCL Dataset Manifest — Oxford RobotCar Dataset
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source (historical): https://robotcar-dataset.robots.ox.ac.uk/
+#
+# !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+# WARNING: THIS DATASET HAS BEEN WITHDRAWN AS OF 2026-10-22.
+# IT IS NO LONGER AVAILABLE FOR DOWNLOAD FROM THE OFFICIAL SOURCE.
+# DO NOT PLAN ANY NEW PROJECT DEPENDENCY ON THIS DATASET.
+# DO NOT ATTEMPT DOWNLOAD — the access_requirements.status is "unavailable".
+# See replacement_suggestion and status_notes for alternatives.
+# !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+id: oxford_robotcar
+name: "Oxford RobotCar Dataset"
+version: "unknown"
+
+tier: deprecated
+status: unavailable
+
+source_url: "https://robotcar-dataset.robots.ox.ac.uk/"
+paper_url: "https://doi.org/10.1177/0278364916679498"
+
+license:
+  spdx_or_name: "CC-BY-4.0"
+  url: "https://creativecommons.org/licenses/by/4.0/"
+  commercial_use: true
+  attribution_required: true
+  notes: >
+    Historical license only — the dataset is no longer available. This entry
+    records the license under which the dataset was originally released (CC BY
+    4.0) for archival purposes. No new use or redistribution is possible as
+    the dataset has been withdrawn from the official download portal.
+
+sensors:
+  - type: camera_rgb
+    count: 3
+    model: "Point Grey Bumblebee XB3 (stereo)"
+    notes: >
+      Historical: tri-focal stereo camera mounted on the vehicle roof.
+      Provided both stereo and wide-baseline images.
+  - type: camera_grayscale
+    count: 1
+    model: "Point Grey Grasshopper2"
+    notes: "Historical: forward-facing monocular greyscale camera."
+  - type: lidar_3d
+    count: 1
+    model: "SICK LMS-151"
+    notes: >
+      Historical: 3D LiDAR unit. SICK LMS-151 is a 2D scanning LiDAR;
+      3D point clouds were obtained by mounting on a rotating platform.
+  - type: lidar_3d
+    count: 1
+    model: "SICK LD-MRS"
+    notes: >
+      Historical: additional 2D SICK LiDAR unit used for 3D scanning.
+  - type: gps_gnss
+    count: 1
+    model: "NovAtel SPAN-CPT"
+    notes: >
+      Historical: GPS/INS unit providing combined position and inertial data.
+  - type: imu
+    count: 1
+    model: "NovAtel SPAN-CPT"
+    notes: "Historical: integrated with the NovAtel GPS unit."
+
+annotation_types:
+  - none
+
+tasks:
+  - visual_odometry
+  - slam
+
+access_requirements:
+  status: unavailable
+  registration_required: false
+  approval_required: false
+  withdrawal_date: "2026-10-22"
+  replacement_suggestion: >
+    For temporal domain shift experiments (changing weather, illumination,
+    seasons): use CARLA Simulator with the weather change API to generate
+    controlled multi-condition sequences, or consider the Oxford Spires dataset
+    or similar long-term localization datasets if they become publicly available.
+    For general localization and SLAM research: consider TartanAir (tartanair)
+    for simulation-based alternatives.
+  notes: >
+    The Oxford RobotCar Dataset was withdrawn from public availability on
+    2026-10-22. No download links are operational. Existing local copies held
+    before the withdrawal date may be used subject to the original CC BY 4.0
+    license terms, but no new copies can be legally obtained from the official
+    source. Do not create any APCL pipeline dependency on this dataset.
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    full_dataset_historical: "~23.15 TB"
+  notes: >
+    Historical figure from published dataset description (1,010 traversals,
+    ~23 TB total). This information is retained for archival reference only.
+    The dataset cannot be downloaded.
+
+coordinate_frame:
+  primary: "vehicle"
+  secondary_frames:
+    - "stereo_centre"
+    - "ldmrs"
+    - "lms_front"
+    - "ins"
+  handedness: right
+  up_axis: "z"
+  notes: >
+    Historical: the vehicle coordinate frame used by the Oxford RobotCar SDK
+    follows a right-handed convention with z up. The SDK provided utilities
+    for transforming between sensor frames. This information is retained for
+    reference only.
+
+timestamp_format:
+  format: unix_microseconds
+  notes: >
+    Historical: timestamps stored as microseconds since Unix epoch in the
+    .csv metadata files distributed alongside each data chunk. Retained for
+    archival reference only.
+
+class_mapping:
+  taxonomy_name: "none"
+  notes: >
+    Oxford RobotCar does not provide object-class annotations. The dataset
+    was used exclusively for localization and SLAM tasks where semantic labels
+    are not required.
+
+splits_policy:
+  policy: none
+  notes: >
+    Oxford RobotCar does not have official train/val/test splits. Individual
+    traversals are selected by researchers based on date, weather, and
+    illumination conditions. Split configuration is irrelevant now that the
+    dataset has been withdrawn.
+
+apcl_modules:
+  - evaluation/unavailable_dataset_guard
+
+validation_rules:
+  - rule_id: block_download_attempt
+    description: >
+      Fail immediately if any pipeline stage attempts to download or access
+      Oxford RobotCar data from any URL. The dataset has been withdrawn and
+      must not be used as a dependency.
+    severity: error
+  - rule_id: block_local_path_registration
+    description: >
+      Fail if a local_path is registered for oxford_robotcar in the APCL
+      storage configuration, unless a human operator has explicitly overridden
+      the check and confirmed they hold a pre-withdrawal copy.
+    severity: error
+  - rule_id: warn_on_reference_in_config
+    description: >
+      Emit a warning if 'oxford_robotcar' appears as a dataset_id in any APCL
+      pipeline configuration file, instructing the operator to substitute an
+      available alternative.
+    severity: warning
+
+status_notes: >
+  WITHDRAWN 2026-10-22. This manifest is retained in the registry exclusively
+  to prevent accidental project dependencies and to surface the withdrawal
+  warning to any engineer who queries the registry. The tier is set to
+  "deprecated". All APCL pipeline configurations must use an alternative
+  dataset for temporal domain shift and long-term localization experiments.
+  Recommended replacement for domain shift scenarios: carla (synthetic,
+  MIT-licensed, weather API available).

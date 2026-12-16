@@ -1,0 +1,619 @@
+# APCL Sensor Frame Schema
+# JSON Schema (Draft-07) expressed in YAML.
+# Defines canonical record structures for per-frame sensor data and annotations
+# as ingested by the APCL pipeline. These schemas govern in-memory and on-disk
+# representations, not the raw dataset file format.
+
+$schema: "http://json-schema.org/draft-07/schema#"
+$id: "apcl://schemas/sensor.schema.yaml"
+title: APCLSensorFrameSchemas
+description: >
+  Collection of APCL canonical sensor frame schemas. The root object is a
+  definitions-only document; individual schemas are referenced under $defs.
+
+# This file is used as a definitions library. Import specific $defs entries
+# by $ref from other schemas or from APCL adapter code.
+type: object
+additionalProperties: false
+properties: {}
+
+$defs:
+
+  # ── SensorFrame ────────────────────────────────────────────────────────────
+  SensorFrame:
+    $id: "#SensorFrame"
+    title: SensorFrame
+    description: >
+      Top-level container representing one synchronised multi-sensor capture
+      instant. All modality-specific payloads hang off this object.
+    type: object
+    required:
+      - frame_id
+      - scene_id
+      - timestamp_us
+      - dataset_id
+    additionalProperties: false
+    properties:
+      frame_id:
+        type: string
+        description: >
+          Globally unique identifier for this frame within its dataset, e.g.
+          "<dataset_id>/<scene_id>/<sequence_number>".
+      scene_id:
+        type: string
+        description: >
+          Identifier of the scene or sequence this frame belongs to.
+      timestamp_us:
+        type: integer
+        description: >
+          Frame capture timestamp as microseconds since Unix epoch (UTC).
+          All modality timestamps should be normalised to this reference before
+          ingestion.
+        minimum: 0
+      dataset_id:
+        type: string
+        description: >
+          ID of the source dataset as registered in the APCL dataset registry
+          (must match datasets/registry.yaml).
+      ego_pose:
+        $ref: "#/$defs/EgoPose"
+        description: Ego vehicle pose in the world/map frame at this timestamp (optional).
+      cameras:
+        type: array
+        description: Camera data payloads, one entry per camera sensor (optional).
+        items:
+          $ref: "#/$defs/CameraData"
+      lidar:
+        type: array
+        description: LiDAR data payloads, one entry per LiDAR sensor (optional).
+        items:
+          $ref: "#/$defs/LiDARData"
+      radar:
+        type: array
+        description: RADAR data payloads, one entry per RADAR sensor (optional).
+        items:
+          $ref: "#/$defs/RadarData"
+      imu:
+        $ref: "#/$defs/IMUData"
+        description: IMU measurement at this frame timestamp (optional).
+      annotations:
+        type: array
+        description: >
+          Frame-level annotations. Each entry is an Annotation object; the
+          annotation may reference camera or LiDAR data above by sensor_id
+          (optional).
+        items:
+          $ref: "#/$defs/Annotation"
+      metadata:
+        type: object
+        description: >
+          Arbitrary key-value metadata passthrough for dataset-specific fields
+          that do not fit the canonical schema (optional).
+        additionalProperties: true
+
+  # ── EgoPose ────────────────────────────────────────────────────────────────
+  EgoPose:
+    $id: "#EgoPose"
+    title: EgoPose
+    description: >
+      6-DOF pose of the ego vehicle in a world/map coordinate frame.
+      Uses right-handed coordinate system; rotation expressed as a unit quaternion.
+    type: object
+    required: [translation, rotation]
+    additionalProperties: false
+    properties:
+      translation:
+        type: object
+        description: Translation in metres.
+        required: [x, y, z]
+        additionalProperties: false
+        properties:
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      rotation:
+        type: object
+        description: Unit quaternion (w, x, y, z).
+        required: [w, x, y, z]
+        additionalProperties: false
+        properties:
+          w: { type: number }
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      frame_id:
+        type: string
+        description: Reference coordinate frame this pose is expressed in (optional).
+
+  # ── CameraData ─────────────────────────────────────────────────────────────
+  CameraData:
+    $id: "#CameraData"
+    title: CameraData
+    description: >
+      Data record for a single camera capture. Covers RGB, grayscale, depth,
+      semantic/instance segmentation, and optical flow cameras.
+    type: object
+    required:
+      - sensor_id
+      - modality
+      - image_path
+      - width_px
+      - height_px
+    additionalProperties: false
+    properties:
+      sensor_id:
+        type: string
+        description: >
+          Unique identifier for this camera on the platform, e.g. "cam_front",
+          "cam_stereo_left". Must be consistent with the sensor list in the
+          dataset manifest.
+      modality:
+        type: string
+        description: Camera modality type.
+        enum:
+          - rgb
+          - grayscale
+          - depth
+          - semantic_segmentation
+          - instance_segmentation
+          - optical_flow
+          - dvs_event_stream
+      image_path:
+        type: string
+        description: >
+          Path to the image file relative to the dataset root directory.
+          Must use forward slashes.
+      width_px:
+        type: integer
+        description: Image width in pixels.
+        minimum: 1
+      height_px:
+        type: integer
+        description: Image height in pixels.
+        minimum: 1
+      timestamp_us:
+        type: integer
+        description: >
+          Camera-specific capture timestamp in microseconds since Unix epoch,
+          if different from the parent SensorFrame timestamp (optional).
+        minimum: 0
+      intrinsics:
+        $ref: "#/$defs/CameraIntrinsics"
+        description: Camera intrinsic parameters (optional).
+      extrinsics:
+        $ref: "#/$defs/SensorExtrinsics"
+        description: >
+          Transform from this sensor frame to the ego vehicle frame (optional).
+      encoding:
+        type: string
+        description: >
+          Image encoding format, e.g. "png", "jpg", "npy". Depth images
+          must be encoded as "png" (uint16, millimetres) or "npy" (float32,
+          metres) (optional).
+      stereo_pair_id:
+        type: string
+        description: >
+          sensor_id of the paired camera when this camera is part of a stereo
+          pair (optional).
+
+  # ── CameraIntrinsics ───────────────────────────────────────────────────────
+  CameraIntrinsics:
+    $id: "#CameraIntrinsics"
+    title: CameraIntrinsics
+    description: Pinhole camera intrinsic parameters.
+    type: object
+    required: [fx, fy, cx, cy]
+    additionalProperties: false
+    properties:
+      fx: { type: number, description: "Focal length in pixels along x-axis." }
+      fy: { type: number, description: "Focal length in pixels along y-axis." }
+      cx: { type: number, description: "Principal point x-coordinate in pixels." }
+      cy: { type: number, description: "Principal point y-coordinate in pixels." }
+      distortion_model:
+        type: string
+        description: Lens distortion model identifier (optional).
+        enum: [none, radtan, fisheye, equidistant, unknown]
+      distortion_coefficients:
+        type: array
+        description: >
+          Distortion coefficients in the order required by distortion_model
+          (e.g. [k1, k2, p1, p2, k3] for radtan) (optional).
+        items:
+          type: number
+
+  # ── SensorExtrinsics ───────────────────────────────────────────────────────
+  SensorExtrinsics:
+    $id: "#SensorExtrinsics"
+    title: SensorExtrinsics
+    description: >
+      Rigid transform expressing a sensor's pose relative to a reference frame
+      (typically the ego vehicle body frame). T_ego_sensor: a point p_sensor in
+      the sensor frame transforms to p_ego = R * p_sensor + t.
+    type: object
+    required: [translation, rotation, reference_frame]
+    additionalProperties: false
+    properties:
+      translation:
+        type: object
+        required: [x, y, z]
+        additionalProperties: false
+        properties:
+          x: { type: number, description: "metres" }
+          y: { type: number, description: "metres" }
+          z: { type: number, description: "metres" }
+      rotation:
+        type: object
+        description: Unit quaternion (w, x, y, z).
+        required: [w, x, y, z]
+        additionalProperties: false
+        properties:
+          w: { type: number }
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      reference_frame:
+        type: string
+        description: >
+          Name of the reference frame this transform maps into, e.g.
+          "ego_vehicle", "lidar_top".
+
+  # ── LiDARData ──────────────────────────────────────────────────────────────
+  LiDARData:
+    $id: "#LiDARData"
+    title: LiDARData
+    description: >
+      Data record for a single LiDAR scan. Points are stored as a structured
+      array; mandatory fields are x, y, z in metres in the sensor frame.
+    type: object
+    required:
+      - sensor_id
+      - points_path
+      - num_points
+    additionalProperties: false
+    properties:
+      sensor_id:
+        type: string
+        description: >
+          Unique identifier for this LiDAR, e.g. "lidar_top", "lidar_front_left".
+      points_path:
+        type: string
+        description: >
+          Path to the point cloud file relative to the dataset root directory.
+          Supported formats: .bin (Velodyne float32 XYZI), .pcd, .npy.
+      num_points:
+        type: integer
+        description: Number of valid points in this scan.
+        minimum: 0
+      point_fields:
+        type: array
+        description: >
+          Ordered list of fields in the point record (optional). Standard fields:
+          x, y, z (metres), intensity (float [0,1] or uint8 [0,255]),
+          ring (beam index), timestamp_us (per-point timestamp offset), label (uint32).
+        items:
+          type: string
+      timestamp_us:
+        type: integer
+        description: >
+          Scan start timestamp in microseconds since Unix epoch (optional if
+          same as parent SensorFrame).
+        minimum: 0
+      extrinsics:
+        $ref: "#/$defs/SensorExtrinsics"
+        description: Transform from LiDAR sensor frame to ego vehicle frame (optional).
+      is_accumulated:
+        type: boolean
+        description: >
+          True when the scan is a temporal accumulation of multiple sweeps
+          (optional, default false).
+      range_min_m:
+        type: number
+        description: Minimum valid range in metres (optional).
+        exclusiveMinimum: 0
+      range_max_m:
+        type: number
+        description: Maximum valid range in metres (optional).
+        exclusiveMinimum: 0
+
+  # ── RadarData ──────────────────────────────────────────────────────────────
+  RadarData:
+    $id: "#RadarData"
+    title: RadarData
+    description: >
+      Data record for a single RADAR scan. Points are radar detections with
+      Doppler velocity measurements.
+    type: object
+    required:
+      - sensor_id
+      - detections_path
+    additionalProperties: false
+    properties:
+      sensor_id:
+        type: string
+        description: >
+          Unique identifier for this RADAR unit, e.g. "radar_front",
+          "radar_rear_left".
+      detections_path:
+        type: string
+        description: >
+          Path to the radar detection file relative to the dataset root.
+          Supported formats: .pcd, .npy, .json.
+      num_detections:
+        type: integer
+        description: Number of radar detections in this scan (optional).
+        minimum: 0
+      detection_fields:
+        type: array
+        description: >
+          Field names in each detection record (optional). Standard fields:
+          x, y, z (metres in sensor frame), rcs (radar cross-section dBsm),
+          vx_comp, vy_comp (compensated radial velocity m/s),
+          distance_m, azimuth_deg, elevation_deg.
+        items:
+          type: string
+      timestamp_us:
+        type: integer
+        description: Scan timestamp in microseconds since Unix epoch (optional).
+        minimum: 0
+      extrinsics:
+        $ref: "#/$defs/SensorExtrinsics"
+        description: Transform from RADAR sensor frame to ego vehicle frame (optional).
+      model:
+        type: string
+        description: RADAR hardware model, e.g. "Continental ARS408-21" (optional).
+
+  # ── IMUData ────────────────────────────────────────────────────────────────
+  IMUData:
+    $id: "#IMUData"
+    title: IMUData
+    description: >
+      Inertial Measurement Unit measurement record. Axes follow the right-handed
+      ego vehicle body frame convention unless noted otherwise.
+    type: object
+    required: [timestamp_us]
+    additionalProperties: false
+    properties:
+      timestamp_us:
+        type: integer
+        description: Measurement timestamp in microseconds since Unix epoch.
+        minimum: 0
+      linear_acceleration:
+        type: object
+        description: Linear acceleration in m/s² (optional).
+        required: [x, y, z]
+        additionalProperties: false
+        properties:
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      angular_velocity:
+        type: object
+        description: Angular velocity in rad/s (optional).
+        required: [x, y, z]
+        additionalProperties: false
+        properties:
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      orientation:
+        type: object
+        description: >
+          Orientation as a unit quaternion (w, x, y, z) in the world frame,
+          if the IMU provides fused orientation (optional).
+        required: [w, x, y, z]
+        additionalProperties: false
+        properties:
+          w: { type: number }
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      gnss_fix:
+        type: object
+        description: >
+          GNSS position fix bundled with the IMU record, if the unit is a
+          combined GPS/IMU system (optional).
+        required: [latitude_deg, longitude_deg]
+        additionalProperties: false
+        properties:
+          latitude_deg:  { type: number, minimum: -90,  maximum: 90  }
+          longitude_deg: { type: number, minimum: -180, maximum: 180 }
+          altitude_m:    { type: number }
+          fix_quality:
+            type: string
+            enum: [no_fix, single, dgps, rtk_float, rtk_fixed, unknown]
+      model:
+        type: string
+        description: IMU/INS hardware model, e.g. "OXTS RT3003" (optional).
+
+  # ── Annotation ─────────────────────────────────────────────────────────────
+  Annotation:
+    $id: "#Annotation"
+    title: Annotation
+    description: >
+      A single annotation record attached to a SensorFrame. Annotations may
+      reference a specific sensor (e.g. a 2D bbox on a camera image) or be
+      frame-level (e.g. a 3D bbox in the lidar frame).
+    type: object
+    required:
+      - annotation_id
+      - annotation_type
+      - class_label
+    additionalProperties: false
+    properties:
+      annotation_id:
+        type: string
+        description: Unique identifier for this annotation within its frame.
+      annotation_type:
+        type: string
+        description: Annotation modality.
+        enum:
+          - bbox_2d
+          - bbox_3d
+          - semantic_segmentation_2d
+          - instance_segmentation_2d
+          - semantic_segmentation_3d
+          - keypoint
+          - lane_line
+          - drivable_area
+          - trajectory
+      class_label:
+        type: string
+        description: >
+          Class label string as it appears in the source dataset taxonomy. Use
+          the class_mapping in the dataset manifest for APCL-unified mapping.
+      class_id:
+        type: integer
+        description: Numeric class ID in the source taxonomy (optional).
+        minimum: 0
+      track_id:
+        type: string
+        description: >
+          Persistent object track identifier across frames. Required for
+          tracking annotations; omit for single-frame annotations (optional).
+      sensor_id:
+        type: string
+        description: >
+          sensor_id of the CameraData or LiDARData this annotation is
+          associated with. Required for 2D annotations; optional for 3D (optional).
+      bbox_2d:
+        $ref: "#/$defs/BoundingBox2D"
+        description: 2D bounding box payload. Required when annotation_type is bbox_2d.
+      bbox_3d:
+        $ref: "#/$defs/BoundingBox3D"
+        description: 3D bounding box payload. Required when annotation_type is bbox_3d.
+      attributes:
+        type: object
+        description: >
+          Dataset-specific per-object attributes (e.g. occlusion level,
+          truncation, activity state). Stored as key-value pairs (optional).
+        additionalProperties: true
+      confidence:
+        type: number
+        description: >
+          Annotation confidence score [0.0, 1.0]. Used when annotations are
+          generated by a model rather than human labellers (optional).
+        minimum: 0.0
+        maximum: 1.0
+
+  # ── BoundingBox2D ──────────────────────────────────────────────────────────
+  BoundingBox2D:
+    $id: "#BoundingBox2D"
+    title: BoundingBox2D
+    description: >
+      Axis-aligned 2D bounding box in pixel coordinates. Origin is the
+      top-left corner of the image; x increases rightward, y increases downward.
+    type: object
+    required: [x_min, y_min, x_max, y_max]
+    additionalProperties: false
+    properties:
+      x_min:
+        type: number
+        description: Left edge x-coordinate in pixels.
+        minimum: 0
+      y_min:
+        type: number
+        description: Top edge y-coordinate in pixels.
+        minimum: 0
+      x_max:
+        type: number
+        description: Right edge x-coordinate in pixels (exclusive, x_max > x_min).
+        minimum: 0
+      y_max:
+        type: number
+        description: Bottom edge y-coordinate in pixels (exclusive, y_max > y_min).
+        minimum: 0
+      occluded:
+        type: boolean
+        description: True if the annotated object is partially occluded (optional).
+      truncated:
+        type: boolean
+        description: >
+          True if the annotated object is truncated at the image boundary
+          (optional).
+      visibility_ratio:
+        type: number
+        description: >
+          Fraction of the object's 2D extent that is visible, in [0.0, 1.0]
+          (optional).
+        minimum: 0.0
+        maximum: 1.0
+
+  # ── BoundingBox3D ──────────────────────────────────────────────────────────
+  BoundingBox3D:
+    $id: "#BoundingBox3D"
+    title: BoundingBox3D
+    description: >
+      Oriented 3D bounding box in a sensor or ego coordinate frame. The box is
+      parameterised by its centre, full extents (length, width, height in metres),
+      and heading angle. Rotation follows right-hand rule around the z-axis unless
+      a full quaternion is provided.
+    type: object
+    required:
+      - center_x
+      - center_y
+      - center_z
+      - length
+      - width
+      - height
+    additionalProperties: false
+    properties:
+      center_x:
+        type: number
+        description: Box centre x-coordinate in metres (in the reference frame).
+      center_y:
+        type: number
+        description: Box centre y-coordinate in metres.
+      center_z:
+        type: number
+        description: Box centre z-coordinate in metres.
+      length:
+        type: number
+        description: Box extent along the object's longitudinal axis in metres.
+        exclusiveMinimum: 0
+      width:
+        type: number
+        description: Box extent along the object's lateral axis in metres.
+        exclusiveMinimum: 0
+      height:
+        type: number
+        description: Box extent along the object's vertical axis in metres.
+        exclusiveMinimum: 0
+      heading_rad:
+        type: number
+        description: >
+          Yaw angle in radians in the reference frame, measured counter-clockwise
+          from the positive x-axis (optional when full quaternion is given).
+      rotation_quaternion:
+        type: object
+        description: >
+          Full 3D rotation as a unit quaternion (w, x, y, z), overriding
+          heading_rad when present (optional).
+        required: [w, x, y, z]
+        additionalProperties: false
+        properties:
+          w: { type: number }
+          x: { type: number }
+          y: { type: number }
+          z: { type: number }
+      reference_frame:
+        type: string
+        description: >
+          Name of the coordinate frame this box is expressed in (e.g.
+          "lidar_top", "ego_vehicle", "camera_left"). Should match a
+          sensor_id or a canonical frame name (optional).
+      num_lidar_points:
+        type: integer
+        description: >
+          Number of LiDAR points inside this box, as reported by the dataset
+          annotation pipeline (optional).
+        minimum: 0
+      velocity:
+        type: object
+        description: >
+          Object velocity in the reference frame in m/s (optional).
+        required: [vx, vy]
+        additionalProperties: false
+        properties:
+          vx: { type: number }
+          vy: { type: number }
+          vz: { type: number }

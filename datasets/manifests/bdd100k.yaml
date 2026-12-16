@@ -1,0 +1,205 @@
+# APCL Dataset Manifest — BDD100K
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://bdd-data.berkeley.edu/
+# Repository: https://github.com/bdd100k/bdd100k
+
+id: bdd100k
+name: "BDD100K: A Diverse Driving Video Database with Scalable Annotation Tooling"
+version: "1.0"
+
+tier: primary
+
+source_url: "https://bdd-data.berkeley.edu/"
+paper_url: "https://arxiv.org/abs/1805.04687"
+repository_url: "https://github.com/bdd100k/bdd100k"
+
+license:
+  spdx_or_name: "BDD100K License"
+  url: "https://doc.bdd100k.com/license.html"
+  commercial_use: false
+  attribution_required: true
+  notes: >
+    Non-commercial academic research use only. The license is not a standard
+    SPDX identifier; it is a custom license specific to BDD100K maintained by
+    the Berkeley DeepDrive consortium. Redistribution and commercial use are
+    prohibited. Attribution to Yu et al. (CVPR 2020) required in publications.
+    Verify current terms at https://doc.bdd100k.com/license.html before use.
+
+sensors:
+  - type: camera_rgb
+    count: 1
+    model: "unknown"
+    resolution: "1280x720"
+    frame_rate_hz: 30
+    notes: >
+      Forward-facing dashcam. Camera model and intrinsics are not publicly
+      provided by the dataset authors. All video clips are at 1280x720 at
+      approximately 30 fps; images extracted for detection benchmarks are
+      JPEG at the same resolution.
+
+annotation_types:
+  - bbox_2d
+  - instance_segmentation_2d
+  - semantic_segmentation_2d
+  - object_tracking_id
+  - lane_lines
+  - drivable_area
+
+tasks:
+  - object_detection_2d
+  - object_tracking_2d
+  - instance_segmentation
+  - semantic_segmentation_2d
+  - lane_detection
+  - drivable_area_segmentation
+
+access_requirements:
+  status: registration_required
+  registration_required: true
+  approval_required: false
+  registration_url: "https://bdd-data.berkeley.edu/"
+  notes: >
+    Free academic registration required at bdd-data.berkeley.edu. Users must
+    agree to the BDD100K license terms. Provide name, institution, and intended
+    use. After account creation, dataset files are available for download.
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    images_10k: "~7 GB"
+    videos_full: "~1.8 TB"
+    annotations: "~1 GB"
+  notes: >
+    The images-only subset (BDD100K Images, 10K frames from each of train/val/test)
+    is suitable for 2D detection development without downloading full videos.
+    The full video dataset (~100K clips at ~40s each) is approximately 1.8 TB;
+    verify current figures at https://bdd-data.berkeley.edu/ before provisioning.
+    Label files in JSON and bitmask format are small relative to media.
+
+coordinate_frame:
+  primary: "camera_front"
+  handedness: left
+  up_axis: "-y"
+  notes: >
+    Single forward-facing camera; coordinate frame follows standard image
+    convention (origin top-left, x right, y down). No LiDAR or multi-sensor
+    calibration data is provided. No ego-pose or GPS ground truth is
+    released with the public annotation files.
+
+timestamp_format:
+  format: unknown
+  notes: >
+    Video clip timestamps are embedded in the filename convention and in the
+    GPS/IMU JSON sidecar files (where available). Frame-level timestamps in
+    the annotation JSON use floating-point seconds relative to clip start.
+    Absolute GPS/IMU data is included in some clips but is not used by the
+    standard detection/segmentation benchmarks.
+
+class_mapping:
+  taxonomy_name: "BDD100K"
+  num_classes: 10
+  classes:
+    - pedestrian
+    - rider
+    - car
+    - truck
+    - bus
+    - train
+    - motorcycle
+    - bicycle
+    - traffic light
+    - traffic sign
+  apcl_unified_mapping: "bdd100k/bdd100k_to_apcl.yaml"
+  notes: >
+    The 10-class taxonomy applies to the 2D detection and MOT benchmarks.
+    Semantic segmentation uses a 40-class Cityscapes-compatible taxonomy.
+    Instance segmentation uses an 8-class taxonomy. Lane detection uses
+    directional lane categories. See https://doc.bdd100k.com/format.html
+    for the full class definitions per sub-task.
+
+splits_policy:
+  policy: official
+  splits:
+    detection_train: "70,000 images"
+    detection_val:   "10,000 images"
+    detection_test:  "20,000 images (labels withheld)"
+    mot_train:       "1,400 sequences"
+    mot_val:         "200 sequences"
+    mot_test:        "400 sequences (labels withheld)"
+    seg_train:       "7,000 finely annotated images"
+    seg_val:         "1,000 finely annotated images"
+    seg_test:        "2,000 images (labels withheld)"
+  evaluation_server: true
+  notes: >
+    Test set labels for detection and tracking are withheld. Official evaluation
+    is performed by submitting predictions to the BDD100K eval server at
+    https://eval.ai/web/challenges/challenge-page/. Each sub-task (det, mot,
+    seg, lane) has independent splits.
+
+apcl_modules:
+  - perception/detection_2d
+  - perception/tracking_2d
+  - perception/segmentation_2d
+  - perception/lane_detection
+  - continual_learning/domain_shift_weather
+  - continual_learning/domain_shift_time_of_day
+  - evaluation/bdd100k_benchmark
+
+validation_rules:
+  - rule_id: check_annotation_json_schema
+    description: >
+      Validate that detection and tracking annotation JSON files conform to the
+      BDD100K label format (frames array, labels array, box2d fields).
+    severity: error
+  - rule_id: check_image_resolution
+    description: >
+      Assert that all images in a split are 1280x720 pixels; flag any that
+      deviate as the pipeline resizes to a canonical input size.
+    severity: warning
+  - rule_id: check_class_coverage
+    description: >
+      Verify that all class strings in annotation files belong to the declared
+      taxonomy for the sub-task being loaded (detection vs segmentation vs lane).
+    severity: error
+  - rule_id: check_video_frame_count
+    description: >
+      When loading MOT sequences, assert that the number of frames per sequence
+      matches the frame count declared in the sequence metadata file.
+    severity: error
+  - rule_id: check_seg_bitmask_channels
+    description: >
+      For semantic segmentation bitmasks, verify that PNG files have a single
+      channel (grayscale palette mode) with values within the declared class range.
+    severity: error
+
+collection_location:
+  regions:
+    - "United States"
+  notes: >
+    Primarily collected in the New York metropolitan area and the San Francisco
+    Bay Area, covering diverse urban and highway conditions. Exact geographic
+    distribution is documented in the BDD100K paper.
+
+environment_conditions:
+  weather:
+    - clear
+    - partly_cloudy
+    - overcast
+    - rainy
+    - snowy
+    - foggy
+  lighting:
+    - daytime
+    - dawn_dusk
+    - night
+  road_types:
+    - urban
+    - suburban
+    - highway
+    - tunnel
+
+status_notes: >
+  One of the largest and most diverse 2D driving datasets. The video-level
+  diversity across weather, time of day, and geography makes it particularly
+  valuable for continual learning and domain adaptation experiments. Camera-only
+  — no LiDAR or RADAR sensors are present.

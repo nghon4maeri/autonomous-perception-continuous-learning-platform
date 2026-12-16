@@ -1,0 +1,511 @@
+# APCL Dataset Manifest Schema
+# JSON Schema (Draft-07) expressed in YAML for dataset registry validation.
+# All dataset manifest files under datasets/manifests/ must conform to this schema.
+
+$schema: "http://json-schema.org/draft-07/schema#"
+$id: "apcl://schemas/dataset.schema.yaml"
+title: APCLDatasetManifest
+description: >
+  Schema for APCL dataset manifest files. Each manifest describes one external
+  dataset — its provenance, sensor composition, annotation types, task support,
+  access requirements, storage estimates, coordinate conventions, class taxonomy,
+  split policy, and the APCL pipeline modules it feeds into.
+type: object
+required:
+  - id
+  - name
+  - version
+  - tier
+  - source_url
+  - license
+  - sensors
+  - annotation_types
+  - tasks
+  - access_requirements
+  - storage_estimate
+  - coordinate_frame
+  - timestamp_format
+  - class_mapping
+  - splits_policy
+  - apcl_modules
+  - validation_rules
+
+additionalProperties: false
+
+properties:
+
+  # ── Identity ──────────────────────────────────────────────────────────────
+  id:
+    type: string
+    description: >
+      Machine-readable unique identifier for the dataset. Use lowercase with
+      underscores. Must be unique across the registry.
+    pattern: "^[a-z][a-z0-9_]*$"
+    examples: ["kitti", "nuscenes", "bdd100k"]
+
+  name:
+    type: string
+    description: Human-readable display name of the dataset.
+    minLength: 1
+
+  version:
+    type: string
+    description: >
+      Version string of the dataset revision this manifest targets. Use the
+      dataset publisher's versioning scheme where available; otherwise use a
+      date in YYYY-MM-DD format. Use "unknown" only if truly undeterminable.
+    examples: ["1.0", "2.0", "v1.0-trainval", "2023-10-01", "unknown"]
+
+  tier:
+    type: string
+    description: >
+      APCL data tier indicating how the dataset is consumed:
+        primary    — core benchmark dataset with official splits.
+        secondary  — supplementary or domain-shift dataset.
+        synthetic  — simulator or procedurally generated data.
+        deprecated — no longer maintained; do not create new dependencies.
+    enum: [primary, secondary, synthetic, deprecated]
+
+  # ── Provenance ────────────────────────────────────────────────────────────
+  source_url:
+    type: string
+    format: uri
+    description: Canonical URL of the dataset homepage or download portal.
+
+  paper_url:
+    type: string
+    format: uri
+    description: >
+      URL of the primary academic paper describing the dataset (optional).
+
+  repository_url:
+    type: string
+    format: uri
+    description: >
+      URL of the official code/tooling repository, if separate from source_url
+      (optional).
+
+  # ── Licensing ─────────────────────────────────────────────────────────────
+  license:
+    type: object
+    description: License governing dataset usage.
+    required: [spdx_or_name, commercial_use, attribution_required]
+    additionalProperties: false
+    properties:
+      spdx_or_name:
+        type: string
+        description: >
+          SPDX identifier (e.g. "CC-BY-NC-SA-4.0", "MIT") or a short canonical
+          name when no SPDX ID exists (e.g. "Waymo Dataset License Agreement").
+      url:
+        type: string
+        format: uri
+        description: Direct URL to the license text (optional).
+      commercial_use:
+        type: boolean
+        description: Whether commercial use is permitted under the license.
+      attribution_required:
+        type: boolean
+        description: Whether attribution to the dataset authors is required.
+      notes:
+        type: string
+        description: >
+          Additional licensing notes, e.g. scope restrictions, sublicensing
+          terms, or map-asset exceptions (optional).
+
+  # ── Sensors ───────────────────────────────────────────────────────────────
+  sensors:
+    type: array
+    description: >
+      List of sensor modalities present in the dataset. At least one entry
+      required.
+    minItems: 1
+    items:
+      type: object
+      required: [type, count]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          description: >
+            Sensor modality class. Must be one of the canonical APCL sensor
+            types.
+          enum:
+            - camera_rgb
+            - camera_grayscale
+            - camera_depth
+            - camera_semantic
+            - camera_instance
+            - camera_stereo
+            - camera_dvs
+            - camera_optical_flow
+            - lidar_3d
+            - lidar_semantic
+            - radar
+            - imu
+            - gps_gnss
+        count:
+          type: integer
+          description: Number of this sensor type mounted on the platform.
+          minimum: 1
+        model:
+          type: string
+          description: >
+            Hardware model/product name (e.g. "Velodyne HDL-64E"). Use
+            "unknown" if not publicly documented (optional).
+        resolution:
+          type: string
+          description: >
+            For cameras: WxH pixel resolution (e.g. "1392x512"). For LiDAR:
+            beam count. For RADAR: range resolution. (optional)
+        frame_rate_hz:
+          type: number
+          description: Nominal acquisition rate in Hz (optional).
+          exclusiveMinimum: 0
+        notes:
+          type: string
+          description: Free-form notes specific to this sensor instance (optional).
+
+  # ── Annotations ───────────────────────────────────────────────────────────
+  annotation_types:
+    type: array
+    description: List of annotation modalities present in the dataset.
+    minItems: 1
+    items:
+      type: string
+      enum:
+        - bbox_2d
+        - bbox_3d
+        - instance_segmentation_2d
+        - semantic_segmentation_2d
+        - semantic_segmentation_3d
+        - panoptic_segmentation
+        - keypoints
+        - depth_map
+        - optical_flow
+        - lane_lines
+        - drivable_area
+        - object_tracking_id
+        - trajectory
+        - occupancy_map
+        - none  # for unannotated raw datasets
+
+  # ── Tasks ─────────────────────────────────────────────────────────────────
+  tasks:
+    type: array
+    description: >
+      Perception or prediction tasks this dataset supports as a benchmark or
+      training source.
+    minItems: 1
+    items:
+      type: string
+      enum:
+        - object_detection_2d
+        - object_detection_3d
+        - object_tracking_2d
+        - object_tracking_3d
+        - semantic_segmentation_2d
+        - semantic_segmentation_3d
+        - instance_segmentation
+        - panoptic_segmentation
+        - depth_estimation
+        - stereo_matching
+        - visual_odometry
+        - slam
+        - lane_detection
+        - drivable_area_segmentation
+        - bev_perception
+        - motion_prediction
+        - occupancy_flow
+        - optical_flow_estimation
+        - closed_loop_simulation
+        - synthetic_data_generation
+
+  # ── Access ────────────────────────────────────────────────────────────────
+  access_requirements:
+    type: object
+    description: Describes how to obtain access to the dataset.
+    required: [status, registration_required, approval_required]
+    additionalProperties: false
+    properties:
+      status:
+        type: string
+        description: Current availability status of the dataset.
+        enum:
+          - available               # freely downloadable, no account needed
+          - registration_required   # free but requires account / sign-up
+          - approval_required       # requires application / manual review
+          - unavailable             # withdrawn, taken down, or inaccessible
+      registration_required:
+        type: boolean
+      approval_required:
+        type: boolean
+      download_tool:
+        type: string
+        description: >
+          CLI or tool required to download (e.g. "gsutil", "s5cmd", "wget",
+          "torrent"). Omit if standard HTTPS download (optional).
+      registration_url:
+        type: string
+        format: uri
+        description: URL of the registration/application page (optional).
+      notes:
+        type: string
+        description: >
+          Any access caveats (e.g. institutional affiliation, special terms)
+          (optional).
+      withdrawal_date:
+        type: string
+        format: date
+        description: >
+          ISO 8601 date on which the dataset was withdrawn from public
+          availability. Only set when status is "unavailable" (optional).
+      replacement_suggestion:
+        type: string
+        description: >
+          Suggested replacement dataset ID or description when this dataset
+          is unavailable or deprecated (optional).
+
+  # ── Storage ───────────────────────────────────────────────────────────────
+  storage_estimate:
+    type: object
+    description: >
+      Approximate storage sizes for the dataset. All values are estimates;
+      verify at the official source before provisioning infrastructure.
+    required: [verified_at_source]
+    additionalProperties: false
+    properties:
+      verified_at_source:
+        type: boolean
+        description: >
+          Set to true only if the values below were directly read from the
+          official dataset page or paper. Set to false when taken from
+          third-party reports or approximations.
+      splits:
+        type: object
+        description: >
+          Per-split size estimates as a map from split name to size string
+          (e.g. {"train": "180GB", "val": "12GB", "test": "36GB"}).
+        additionalProperties:
+          type: string
+      total:
+        type: string
+        description: >
+          Total size string when a single figure is more meaningful than per-
+          split (e.g. "300GB"). Optional if splits are listed.
+      notes:
+        type: string
+        description: >
+          Source of the estimate, caveats, or instructions to verify (optional).
+
+  # ── Coordinate Frame ──────────────────────────────────────────────────────
+  coordinate_frame:
+    type: object
+    description: Primary and secondary coordinate frame conventions used.
+    required: [primary]
+    additionalProperties: false
+    properties:
+      primary:
+        type: string
+        description: >
+          Name of the primary coordinate frame (e.g. "camera_left",
+          "ego_vehicle", "lidar_top").
+      secondary_frames:
+        type: array
+        description: Additional frames present (optional).
+        items:
+          type: string
+      handedness:
+        type: string
+        description: >
+          Coordinate system handedness: "right" (ROS/ISO), "left" (OpenCV
+          image plane), or "unknown".
+        enum: [right, left, unknown]
+      up_axis:
+        type: string
+        description: Axis pointing upward in the primary frame, e.g. "z", "-y".
+      notes:
+        type: string
+        description: Frame transform notes or calibration file location (optional).
+
+  # ── Timestamps ────────────────────────────────────────────────────────────
+  timestamp_format:
+    type: object
+    description: Timestamp encoding convention used by the dataset.
+    required: [format]
+    additionalProperties: false
+    properties:
+      format:
+        type: string
+        description: >
+          Canonical format identifier. Use "unix_seconds", "unix_microseconds",
+          "unix_nanoseconds", "iso8601", "sequence_index", or "unknown".
+        enum:
+          - unix_seconds
+          - unix_microseconds
+          - unix_nanoseconds
+          - iso8601
+          - sequence_index
+          - unknown
+      epoch:
+        type: string
+        description: >
+          Epoch reference if different from Unix epoch (optional).
+      notes:
+        type: string
+        description: >
+          Multi-sensor synchronisation notes or reference to calibration docs
+          (optional).
+
+  # ── Class Mapping ─────────────────────────────────────────────────────────
+  class_mapping:
+    type: object
+    description: >
+      Describes the class taxonomy used by this dataset.
+    required: [taxonomy_name]
+    additionalProperties: false
+    properties:
+      taxonomy_name:
+        type: string
+        description: >
+          Short name for the class taxonomy used (e.g. "KITTI", "nuScenes",
+          "Cityscapes").
+      num_classes:
+        type: integer
+        description: Total number of annotated classes (optional).
+        minimum: 1
+      classes:
+        type: array
+        description: >
+          Exhaustive list of class label strings as they appear in annotation
+          files. Omit only if the class list is too large to enumerate (optional).
+        items:
+          type: string
+      apcl_unified_mapping:
+        type: string
+        description: >
+          Path to or name of the APCL unified class mapping adapter file for
+          this dataset, relative to the adapters/ directory (optional).
+      notes:
+        type: string
+        description: Taxonomy notes, e.g. ignore classes, void label handling (optional).
+
+  # ── Splits Policy ─────────────────────────────────────────────────────────
+  splits_policy:
+    type: object
+    description: Defines how data splits are structured for this dataset.
+    required: [policy]
+    additionalProperties: false
+    properties:
+      policy:
+        type: string
+        description: >
+          High-level split policy:
+            official        — use the publisher-defined splits unchanged.
+            official_subset — use a defined subset of the official splits.
+            custom          — APCL defines its own splits (requires split_config_path).
+            sequence_based  — splits are over sequences/scenes, not frames.
+            none            — no split structure (e.g. simulators; generate on demand).
+        enum: [official, official_subset, custom, sequence_based, none]
+      splits:
+        type: object
+        description: >
+          Map from split name to description or size hint. Required when
+          policy is "official" or "sequence_based" (optional otherwise).
+        additionalProperties:
+          type: string
+      split_config_path:
+        type: string
+        description: >
+          Path to the APCL split configuration file, relative to datasets/splits/
+          (required when policy is "custom"; optional otherwise).
+      evaluation_server:
+        type: boolean
+        description: >
+          Set to true when test-set labels are withheld and evaluation must be
+          submitted to an official server (optional, default false).
+      notes:
+        type: string
+        description: Additional split caveats (optional).
+
+  # ── APCL Integration ──────────────────────────────────────────────────────
+  apcl_modules:
+    type: array
+    description: >
+      List of APCL pipeline module IDs that consume this dataset. Must reference
+      identifiers defined in the APCL module registry.
+    minItems: 1
+    items:
+      type: string
+      pattern: "^[a-z][a-z0-9_./-]*$"
+
+  # ── Validation ────────────────────────────────────────────────────────────
+  validation_rules:
+    type: array
+    description: >
+      List of automated validation checks that must pass before this dataset
+      is accepted by the APCL data pipeline. Each rule is a short machine-
+      readable identifier.
+    minItems: 1
+    items:
+      type: object
+      required: [rule_id, description]
+      additionalProperties: false
+      properties:
+        rule_id:
+          type: string
+          description: >
+            Unique rule identifier scoped to this manifest (e.g. "check_splits",
+            "verify_class_ids"). Use lowercase with underscores.
+          pattern: "^[a-z][a-z0-9_]*$"
+        description:
+          type: string
+          description: One-sentence description of what the rule validates.
+        severity:
+          type: string
+          description: >
+            Severity if the rule fails: "error" blocks pipeline, "warning"
+            emits a log but does not block.
+          enum: [error, warning]
+          default: error
+
+  # ── Optional Metadata ─────────────────────────────────────────────────────
+  collection_location:
+    type: object
+    description: Geographic scope of data collection (optional).
+    additionalProperties: false
+    properties:
+      regions:
+        type: array
+        items:
+          type: string
+      cities:
+        type: array
+        items:
+          type: string
+      notes:
+        type: string
+
+  environment_conditions:
+    type: object
+    description: Driving/environmental conditions covered (optional).
+    additionalProperties: false
+    properties:
+      weather:
+        type: array
+        items:
+          type: string
+      lighting:
+        type: array
+        items:
+          type: string
+      road_types:
+        type: array
+        items:
+          type: string
+
+  status_notes:
+    type: string
+    description: >
+      Free-form notes about the current status or known issues with this
+      dataset entry (optional).

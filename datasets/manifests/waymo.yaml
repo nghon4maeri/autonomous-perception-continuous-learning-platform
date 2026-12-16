@@ -1,0 +1,218 @@
+# APCL Dataset Manifest — Waymo Open Dataset v2
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://waymo.com/open/
+
+id: waymo
+name: "Waymo Open Dataset v2"
+version: "2.0"
+
+tier: primary
+
+source_url: "https://waymo.com/open/"
+paper_url: "https://arxiv.org/abs/1912.04838"
+repository_url: "https://github.com/waymo-research/waymo-open-dataset"
+
+license:
+  spdx_or_name: "Waymo Dataset License Agreement for Non-Commercial Use"
+  url: "https://waymo.com/open/terms/"
+  commercial_use: false
+  attribution_required: true
+  notes: >
+    Non-commercial research and academic use only. The Waymo Dataset License
+    Agreement is a custom proprietary license; it is NOT an OSI-approved or
+    Creative Commons license. Users must agree to the terms at
+    https://waymo.com/open/terms/ before downloading. Attribution to the
+    Waymo Open Dataset paper (Sun et al., CVPR 2020) is required in
+    publications. Redistribution is not permitted.
+
+sensors:
+  - type: lidar_3d
+    count: 5
+    model: "unknown"
+    notes: >
+      One roof-mounted top LiDAR (64-beam, 360°) and four side LiDAR units
+      (200-beam each, partial coverage). The top LiDAR covers long-range
+      perception; the side LiDARs complement near-field coverage. Hardware
+      model not disclosed by Waymo.
+  - type: camera_rgb
+    count: 5
+    model: "unknown"
+    notes: >
+      Five cameras: front (highest resolution), front-left, front-right,
+      side-left, side-right. Camera hardware models are not publicly disclosed.
+      Front camera has a wider FOV lens for long-range detection.
+  - type: gps_gnss
+    count: 1
+    model: "unknown"
+    notes: "GPS position data included in ego pose information."
+  - type: imu
+    count: 1
+    model: "unknown"
+    notes: "IMU data fused into ego vehicle pose records."
+
+annotation_types:
+  - bbox_2d
+  - bbox_3d
+  - object_tracking_id
+  - semantic_segmentation_3d  # 3D LiDAR semantic segmentation (v2)
+  - semantic_segmentation_2d  # camera panoptic segmentation (v2)
+
+tasks:
+  - object_detection_2d
+  - object_detection_3d
+  - object_tracking_2d
+  - object_tracking_3d
+  - semantic_segmentation_3d
+  - semantic_segmentation_2d
+  - motion_prediction
+  - occupancy_flow
+
+access_requirements:
+  status: approval_required
+  registration_required: true
+  approval_required: true
+  download_tool: "gsutil"
+  registration_url: "https://waymo.com/open/licensing/"
+  notes: >
+    Requires registration and acceptance of the Waymo Dataset License Agreement
+    at https://waymo.com/open/licensing/. After approval, data is accessed from
+    Google Cloud Storage (GCS) buckets using the gsutil tool or the Google
+    Cloud Storage Python client. Access requires a Google account. Approval
+    is typically granted promptly for academic users but is not instantaneous.
+    Install gsutil: https://cloud.google.com/storage/docs/gsutil_install
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    perception_v2_training: "~570 GB"
+    perception_v2_validation: "unknown"
+    motion_dataset: "~1 TB+"
+  notes: >
+    Perception dataset v2.0 storage estimates are from community reports and
+    may not reflect the current GCS bucket state. The Motion dataset (for
+    trajectory prediction) is a separate download exceeding 1 TB. Verify
+    current sizes at https://waymo.com/open/data/ and the GCS bucket listings
+    before provisioning storage.
+
+coordinate_frame:
+  primary: "vehicle"
+  secondary_frames:
+    - "lidar_top"
+    - "camera_front"
+    - "global"
+  handedness: right
+  up_axis: "z"
+  notes: >
+    The vehicle frame is the primary annotation reference: x forward, y left,
+    z up (right-handed, ISO 8855 convention). 3D box annotations are in the
+    vehicle frame. Each LiDAR frame has an extrinsic transform to the vehicle
+    frame stored in the dataset proto. The global frame uses a local
+    metric coordinate system (not geodetic).
+
+timestamp_format:
+  format: unix_microseconds
+  notes: >
+    Waymo Open Dataset v2 uses the Waymo tf.Example / Parquet format.
+    Timestamps are stored as int64 microseconds since Unix epoch in the
+    frame context. Per-camera and per-LiDAR timestamps are recorded
+    separately and may differ by a few milliseconds from the frame timestamp.
+
+class_mapping:
+  taxonomy_name: "Waymo"
+  num_classes: 5
+  classes:
+    - TYPE_UNKNOWN
+    - TYPE_VEHICLE
+    - TYPE_PEDESTRIAN
+    - TYPE_SIGN
+    - TYPE_CYCLIST
+  apcl_unified_mapping: "waymo/waymo_to_apcl.yaml"
+  notes: >
+    The 3D detection benchmark uses these 5 object types. The LiDAR panoptic
+    segmentation task (Perception v2) uses a larger 23-class taxonomy; see
+    the waymo-open-dataset GitHub repository for the full proto definition.
+    TYPE_SIGN is typically excluded from the standard 3D detection evaluation
+    metric (mAPH) in published comparisons; check evaluation config carefully.
+
+splits_policy:
+  policy: official
+  splits:
+    training:   "798 segments (~158,000 frames)"
+    validation: "202 segments (~40,000 frames)"
+    testing:    "150 segments (labels withheld)"
+  evaluation_server: true
+  notes: >
+    Test set labels are withheld. Official evaluation requires prediction
+    submission to the eval server or use of the waymo-open-dataset evaluation
+    library on the validation set. Segments are ~20-second drives at 10 Hz.
+    The Motion dataset has its own train/val/test splits measured in scenarios.
+
+apcl_modules:
+  - perception/detection_3d
+  - perception/tracking_3d
+  - perception/lidar_segmentation
+  - perception/camera_segmentation
+  - continual_learning/domain_adaptation
+  - evaluation/waymo_benchmark
+
+validation_rules:
+  - rule_id: check_gsutil_access
+    description: >
+      Verify that gsutil can authenticate and list the Waymo GCS bucket before
+      beginning any download; fail early if credentials or permissions are absent.
+    severity: error
+  - rule_id: check_proto_schema_version
+    description: >
+      Assert that the waymo-open-dataset Python package version matches the
+      proto schema used by the downloaded tf.Record / Parquet files.
+    severity: error
+  - rule_id: check_camera_lidar_sync
+    description: >
+      For each frame, verify that timestamps across all five cameras and the
+      top LiDAR sweep are within an acceptable synchronisation window (< 50 ms).
+    severity: warning
+  - rule_id: check_annotation_difficulty_levels
+    description: >
+      Confirm that the LEVEL_1 / LEVEL_2 difficulty annotations are preserved
+      through the data loading pipeline so that evaluation metrics are
+      computed correctly per difficulty level.
+    severity: error
+  - rule_id: check_test_labels_withheld
+    description: >
+      Assert that no ground-truth label data is present in the test split
+      directory; flag immediately if labels are found (indicates incorrect
+      download configuration).
+    severity: error
+
+collection_location:
+  cities:
+    - "San Francisco"
+    - Phoenix
+    - Mountain View
+  regions:
+    - "United States"
+  notes: >
+    Collected in multiple U.S. cities. The dataset covers diverse urban and
+    suburban environments across different geographic regions and climates.
+
+environment_conditions:
+  weather:
+    - clear
+    - partly_cloudy
+    - rain
+    - fog
+  lighting:
+    - daytime
+    - night
+    - dawn_dusk
+  road_types:
+    - urban
+    - suburban
+    - highway
+
+status_notes: >
+  Waymo Open Dataset v2 (2023) introduced Parquet-based storage replacing the
+  v1 tf.Record format. Ensure the correct version of the waymo-open-dataset
+  package is installed before loading. The dataset is one of the highest-quality
+  publicly available autonomous driving datasets; approval process requires a
+  Waymo-approved use case declaration.

@@ -1,0 +1,259 @@
+# APCL Dataset Manifest — CARLA Simulator
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://carla.org/
+# Docs: https://carla.readthedocs.io/
+# Repository: https://github.com/carla-simulator/carla
+#
+# NOTE: CARLA is a simulator, not a real-world dataset. It is included in the
+# APCL registry as a synthetic data source and closed-loop simulation backend.
+# There are no official benchmark splits; data is generated on demand.
+
+id: carla
+name: "CARLA Open-Source Simulator"
+version: "0.9.15"
+
+tier: synthetic
+
+source_url: "https://carla.org/"
+paper_url: "https://arxiv.org/abs/1711.03938"
+repository_url: "https://github.com/carla-simulator/carla"
+
+license:
+  spdx_or_name: "MIT"
+  url: "https://github.com/carla-simulator/carla/blob/master/LICENSE"
+  commercial_use: true
+  attribution_required: false
+  notes: >
+    The CARLA simulator source code is released under the MIT License.
+    Map assets distributed with CARLA (OpenDRIVE maps, buildings, props) are
+    subject to a separate CARLA-specific asset license that restricts
+    redistribution; see
+    https://github.com/carla-simulator/carla/blob/master/Docs/licenses.md
+    for per-asset licensing details. The MIT license applies to the simulator
+    code and Python API; verify asset terms before redistributing generated data.
+
+sensors:
+  - type: camera_rgb
+    count: 1
+    model: "CARLA RGB Camera (virtual)"
+    notes: >
+      Configurable virtual RGB camera. Resolution, FOV, and frame rate are
+      set at actor spawn time via the blueprint library. Provides photorealistic
+      rendered frames.
+  - type: camera_depth
+    count: 1
+    model: "CARLA Depth Camera (virtual)"
+    notes: >
+      Encodes depth as a 24-bit logarithmic value across RGB channels. Convert
+      to metres using the official formula: depth_m = (R + G*256 + B*65536) /
+      (256^3 - 1) * 1000. Configurable resolution and FOV.
+  - type: camera_semantic
+    count: 1
+    model: "CARLA Semantic Segmentation Camera (virtual)"
+    notes: >
+      Encodes ground-truth semantic class ID in the R channel using the
+      CARLA 28-class taxonomy. G and B channels are unused.
+  - type: camera_instance
+    count: 1
+    model: "CARLA Instance Segmentation Camera (virtual)"
+    notes: >
+      Provides per-instance object IDs in addition to semantic labels.
+      Available in CARLA 0.9.12+.
+  - type: lidar_3d
+    count: 1
+    model: "CARLA LiDAR Sensor (virtual)"
+    notes: >
+      Raycast-based virtual LiDAR. Channels, range, rotation frequency, and
+      points per second are configurable. Output format: .ply or raw point buffer.
+  - type: lidar_semantic
+    count: 1
+    model: "CARLA Semantic LiDAR Sensor (virtual)"
+    notes: >
+      Returns per-point semantic class IDs alongside geometric data. Useful for
+      3D semantic segmentation training without label projection from cameras.
+  - type: radar
+    count: 1
+    model: "CARLA Radar Sensor (virtual)"
+    notes: >
+      Simulates long-range RADAR with configurable FOV, range, and resolution.
+      Returns detections with velocity, azimuth, and altitude.
+  - type: gps_gnss
+    count: 1
+    model: "CARLA GNSS Sensor (virtual)"
+    notes: "Returns geodetic coordinates (latitude, longitude, altitude)."
+  - type: imu
+    count: 1
+    model: "CARLA IMU Sensor (virtual)"
+    notes: >
+      Returns accelerometer (m/s²), gyroscope (rad/s), and compass bearing.
+      Configurable noise model.
+  - type: camera_dvs
+    count: 1
+    model: "CARLA DVS Camera (virtual)"
+    notes: >
+      Dynamic Vision Sensor simulation. Returns events as (x, y, t, polarity)
+      tuples. Available in CARLA 0.9.9+.
+  - type: camera_optical_flow
+    count: 1
+    model: "CARLA Optical Flow Camera (virtual)"
+    notes: >
+      Returns dense optical flow in UV pixel-space. Available in CARLA 0.9.12+.
+
+annotation_types:
+  - bbox_2d
+  - bbox_3d
+  - semantic_segmentation_2d
+  - semantic_segmentation_3d
+  - instance_segmentation_2d
+  - depth_map
+  - optical_flow
+  - object_tracking_id
+
+tasks:
+  - synthetic_data_generation
+  - closed_loop_simulation
+  - object_detection_2d
+  - object_detection_3d
+  - semantic_segmentation_2d
+  - semantic_segmentation_3d
+  - depth_estimation
+  - optical_flow_estimation
+  - visual_odometry
+
+access_requirements:
+  status: available
+  registration_required: false
+  approval_required: false
+  download_tool: "wget or GitHub Releases page"
+  notes: >
+    Pre-built binaries are available as GitHub Release assets at
+    https://github.com/carla-simulator/carla/releases. No registration required.
+    Building from source requires Unreal Engine 4.26 (requires Epic Games
+    registration). Python API installable via pip: pip install carla.
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    simulator_binary_linux: "~20 GB"
+    simulator_binary_windows: "~20 GB"
+    additional_map_package: "~16 GB"
+  notes: >
+    Approximate sizes per platform for the pre-built binary release.
+    Generated dataset size depends entirely on the user's data collection
+    configuration (number of scenarios, sensor resolution, duration).
+    Verify exact release sizes at
+    https://github.com/carla-simulator/carla/releases before downloading.
+
+coordinate_frame:
+  primary: "ego_vehicle"
+  secondary_frames:
+    - "world"
+  handedness: left
+  up_axis: "z"
+  notes: >
+    CARLA uses a left-handed coordinate system: x forward, y right, z up,
+    consistent with Unreal Engine conventions. This differs from ROS (right-
+    handed, x forward, y left, z up). Convert carefully when transferring data
+    to ROS-based pipelines. All sensor transforms are obtainable via the
+    carla.Transform API.
+
+timestamp_format:
+  format: unix_seconds
+  notes: >
+    The CARLA Python API reports timestamps via the carla.Timestamp object
+    which provides elapsed_seconds (simulation time) and frame (integer frame
+    counter). Simulation time starts at 0 when the server resets; it is not
+    absolute wall-clock time unless synchronised explicitly.
+
+class_mapping:
+  taxonomy_name: "CARLA"
+  num_classes: 28
+  classes:
+    - Unlabeled
+    - Building
+    - Fence
+    - Other
+    - Pedestrian
+    - Pole
+    - RoadLine
+    - Road
+    - SideWalk
+    - Vegetation
+    - Vehicles
+    - Wall
+    - TrafficSign
+    - Sky
+    - Ground
+    - Bridge
+    - RailTrack
+    - GuardRail
+    - TrafficLight
+    - Static
+    - Dynamic
+    - Water
+    - Terrain
+    - "unknown_23"
+    - "unknown_24"
+    - "unknown_25"
+    - "unknown_26"
+    - "unknown_27"
+  apcl_unified_mapping: "carla/carla_to_apcl.yaml"
+  notes: >
+    Class IDs 23-27 are reserved in the CARLA spec but unused in standard
+    builds; they are listed as unknown above. The taxonomy is encoded in the
+    R channel of semantic segmentation images. See
+    https://carla.readthedocs.io/en/latest/ref_sensors/#semantic-segmentation-camera
+    for the canonical list at the version you are using.
+
+splits_policy:
+  policy: none
+  notes: >
+    CARLA is a simulator, not a fixed-split benchmark dataset. Splits are
+    defined by the APCL scenario generation scripts in tools/carla_scenarios/.
+    Refer to the APCL scenario registry for reproducible data generation
+    configurations. Use apcl_modules/synthetic_data_generation for data
+    collection pipelines.
+
+apcl_modules:
+  - synthetic/data_generation
+  - synthetic/scenario_runner
+  - perception/detection_2d
+  - perception/detection_3d
+  - perception/segmentation_2d
+  - continual_learning/closed_loop_eval
+  - evaluation/simulation_metrics
+
+validation_rules:
+  - rule_id: check_server_version
+    description: >
+      Assert that the CARLA server binary version matches the Python client
+      version to avoid API incompatibilities.
+    severity: error
+  - rule_id: check_synchronous_mode
+    description: >
+      Verify that the CARLA world is in synchronous mode during data collection
+      to ensure consistent sensor-tick alignment.
+    severity: error
+  - rule_id: check_sensor_tick_alignment
+    description: >
+      After each world.tick(), verify that sensor callbacks for all registered
+      sensors have fired before the next tick is issued.
+    severity: error
+  - rule_id: check_coordinate_convention
+    description: >
+      Warn if generated data is consumed by a ROS-based module without an
+      explicit left-to-right-handed coordinate transform being applied.
+    severity: warning
+  - rule_id: check_asset_license_before_redistribution
+    description: >
+      Before redistributing CARLA-generated datasets, verify that all map and
+      prop assets used are covered under a redistribution-compatible license.
+    severity: warning
+
+status_notes: >
+  CARLA is treated as a data source and simulation backend, not as a fixed
+  benchmark. It is the primary platform for closed-loop testing and synthetic
+  pre-training within the APCL pipeline. Version should be pinned in the APCL
+  environment configuration. When CARLA generates data intended to simulate
+  Oxford RobotCar-style temporal domain shifts, use the CARLA weather API to
+  cycle through weather conditions across recording sessions.

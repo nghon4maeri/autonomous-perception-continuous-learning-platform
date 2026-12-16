@@ -1,0 +1,238 @@
+# APCL Dataset Manifest — nuScenes
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://www.nuscenes.org/
+
+id: nuscenes
+name: "nuScenes"
+version: "1.0"
+
+tier: primary
+
+source_url: "https://www.nuscenes.org/"
+paper_url: "https://arxiv.org/abs/1912.08674"
+repository_url: "https://github.com/nutonomy/nuscenes-devkit"
+
+license:
+  spdx_or_name: "CC-BY-NC-SA-4.0"
+  url: "https://creativecommons.org/licenses/by-nc-sa/4.0/"
+  commercial_use: false
+  attribution_required: true
+  notes: >
+    Non-commercial academic and research use only. See the nuScenes Terms of Use
+    at https://www.nuscenes.org/terms-of-use for full conditions. Attribution
+    to Caesar et al. (CVPR 2020) is required in publications.
+
+sensors:
+  - type: camera_rgb
+    count: 6
+    model: "unknown"
+    resolution: "1600x900"
+    frame_rate_hz: 12
+    notes: >
+      360-degree ring camera configuration: CAM_FRONT, CAM_FRONT_LEFT,
+      CAM_FRONT_RIGHT, CAM_BACK, CAM_BACK_LEFT, CAM_BACK_RIGHT. All six cameras
+      collectively provide full horizontal coverage. Actual camera model not
+      publicly specified by the dataset authors.
+  - type: lidar_3d
+    count: 1
+    model: "Velodyne HDL-32E"
+    resolution: "32 beams"
+    frame_rate_hz: 20
+    notes: >
+      Roof-mounted. Point fields: x, y, z (metres, LiDAR frame), intensity
+      (uint8), ring index. The devkit uses only the 20 Hz sweeps that are
+      temporally closest to the annotated keyframe (2 Hz annotation rate).
+  - type: radar
+    count: 5
+    model: "Continental ARS408-21"
+    frame_rate_hz: 13
+    notes: >
+      Five RADAR units covering front, front-left, front-right, back-left,
+      and back-right sectors. Provide radial velocity (Doppler) information.
+      RADAR data is included in the dataset but is noisier than LiDAR; not
+      all published works use it.
+  - type: imu
+    count: 1
+    model: "unknown"
+    notes: "Ego pose and IMU data provided via the ego_pose table in the devkit."
+  - type: gps_gnss
+    count: 1
+    model: "unknown"
+    notes: "GPS position fused into ego_pose records."
+
+annotation_types:
+  - bbox_3d
+  - object_tracking_id
+  - semantic_segmentation_3d  # nuScenes-lidarseg
+  - panoptic_segmentation     # nuScenes-panoptic
+
+tasks:
+  - object_detection_3d
+  - object_tracking_3d
+  - bev_perception
+  - semantic_segmentation_3d
+  - panoptic_segmentation
+  - motion_prediction         # nuScenes-prediction sub-task
+
+access_requirements:
+  status: registration_required
+  registration_required: true
+  approval_required: false
+  registration_url: "https://www.nuscenes.org/sign-up"
+  notes: >
+    Free registration with name, affiliation, and intended use required at
+    nuscenes.org. After registration, download links are provided via the
+    website. No institutional approval needed but non-commercial terms must
+    be accepted.
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    mini: "~4.3 GB"
+    trainval: "~300 GB"
+    test: "~36 GB"
+  notes: >
+    Mini set contains 10 scenes and is suitable for development without full
+    download. Trainval figures are from the nuScenes paper and community reports.
+    Verify current sizes at https://www.nuscenes.org/download before provisioning.
+
+coordinate_frame:
+  primary: "ego_vehicle"
+  secondary_frames:
+    - "lidar_top"
+    - "cam_front"
+    - "cam_front_left"
+    - "cam_front_right"
+    - "cam_back"
+    - "cam_back_left"
+    - "cam_back_right"
+    - "radar_front"
+    - "global_map"
+  handedness: right
+  up_axis: "z"
+  notes: >
+    The ego vehicle frame is the reference for 3D box annotations. All sensor-
+    to-ego and ego-to-global transforms are stored in the devkit's
+    calibrated_sensor and ego_pose tables. The global/map frame uses a local
+    UTM-derived coordinate system.
+
+timestamp_format:
+  format: unix_microseconds
+  notes: >
+    All timestamps in the nuScenes JSON tables are integers in microseconds
+    since Unix epoch. Sample annotations are provided at 2 Hz (every 0.5 s);
+    raw sensor data may be at higher rates.
+
+class_mapping:
+  taxonomy_name: "nuScenes"
+  num_classes: 23
+  classes:
+    - animal
+    - human.pedestrian.adult
+    - human.pedestrian.child
+    - human.pedestrian.construction_worker
+    - human.pedestrian.personal_mobility
+    - human.pedestrian.police_officer
+    - human.pedestrian.stroller
+    - human.pedestrian.wheelchair
+    - movable_object.barrier
+    - movable_object.debris
+    - movable_object.pushable_pullable
+    - movable_object.trafficcone
+    - static_object.bicycle_rack
+    - vehicle.bicycle
+    - vehicle.bus.bendy
+    - vehicle.bus.rigid
+    - vehicle.car
+    - vehicle.construction
+    - vehicle.emergency.ambulance
+    - vehicle.emergency.police
+    - vehicle.motorcycle
+    - vehicle.trailer
+    - vehicle.truck
+  apcl_unified_mapping: "nuscenes/nuscenes_to_apcl.yaml"
+  notes: >
+    The nuScenes taxonomy uses a hierarchical dot-notation. The detection
+    benchmark collapses this to 10 detection classes. lidarseg uses
+    32 fine-grained classes. See the devkit for class definitions and
+    ignore/void handling.
+
+splits_policy:
+  policy: official
+  splits:
+    train: "700 scenes (~28,000 annotated keyframes)"
+    val: "150 scenes (~6,000 annotated keyframes)"
+    test: "150 scenes (labels withheld)"
+    mini_train: "8 scenes"
+    mini_val: "2 scenes"
+  evaluation_server: true
+  notes: >
+    Test set labels are withheld; evaluation requires submission to the
+    nuScenes eval server. The mini split is not an official benchmark split
+    but is provided for rapid prototyping.
+
+apcl_modules:
+  - perception/detection_3d
+  - perception/tracking_3d
+  - perception/bev_segmentation
+  - perception/lidar_segmentation
+  - continual_learning/scene_replay
+  - evaluation/nuscenes_benchmark
+
+validation_rules:
+  - rule_id: check_devkit_tables
+    description: >
+      Verify that all required nuScenes JSON tables (scene, sample, sample_data,
+      sample_annotation, instance, category, attribute, calibrated_sensor,
+      ego_pose, log, map) are present and non-empty.
+    severity: error
+  - rule_id: check_sensor_calibration
+    description: >
+      Assert that every calibrated_sensor record has valid intrinsics (for
+      cameras) and extrinsic translation/rotation fields.
+    severity: error
+  - rule_id: check_ego_pose_coverage
+    description: >
+      Verify that ego_pose records exist for every sample_data timestamp;
+      flag gaps larger than 100 ms.
+    severity: warning
+  - rule_id: check_annotation_class_ids
+    description: >
+      Assert that all category tokens in sample_annotation records resolve
+      to known entries in the category table loaded for this dataset version.
+    severity: error
+  - rule_id: check_mini_split_completeness
+    description: >
+      When using the mini split for CI, verify that all 10 scenes and their
+      associated sensor data files are present on disk.
+    severity: error
+
+collection_location:
+  cities:
+    - Boston
+    - Singapore
+  regions:
+    - "United States"
+    - Singapore
+  notes: >
+    Collected across Boston, MA, USA and Singapore. These two locations provide
+    different traffic patterns, road conventions, and weather conditions.
+
+environment_conditions:
+  weather:
+    - clear
+    - rain
+    - night_rain
+  lighting:
+    - daytime
+    - night
+    - dusk_dawn
+  road_types:
+    - urban
+    - suburban
+
+status_notes: >
+  One of the most widely used multi-modal autonomous driving datasets. The
+  nuScenes devkit provides official metrics (NDS, mAP) and an eval server.
+  nuScenes-lidarseg and nuScenes-panoptic are extensions built on the same
+  sensing infrastructure; they require additional label downloads.

@@ -1,0 +1,218 @@
+# APCL Dataset Manifest — TartanAir / TartanGround
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://tartanair.org/
+
+id: tartanair
+name: "TartanAir / TartanGround Simulation Dataset"
+version: "v2"
+
+tier: synthetic
+
+source_url: "https://tartanair.org/"
+paper_url: "https://arxiv.org/abs/2011.00359"
+repository_url: "https://github.com/castacks/tartanair_tools"
+
+license:
+  spdx_or_name: "MIT"
+  url: "https://github.com/castacks/tartanair_tools/blob/master/LICENSE"
+  commercial_use: true
+  attribution_required: false
+  notes: >
+    MIT License applies to both TartanAir and TartanGround datasets and their
+    associated tools. Verify the license file in the repository for the specific
+    version/release being used, as separate dataset variants may carry separate
+    terms.
+
+sensors:
+  - type: camera_rgb
+    count: 2
+    model: "virtual stereo RGB"
+    notes: >
+      Stereo RGB camera pair (left and right). Images rendered in the Unreal
+      Engine simulation environment with realistic lighting and weather effects.
+      TartanAir v1 provides 640x480 images; TartanAir v2 may provide higher
+      resolutions. Verify resolution per environment at tartanair.org.
+  - type: camera_depth
+    count: 2
+    model: "virtual stereo depth"
+    notes: >
+      Per-pixel depth maps corresponding to each stereo camera. Stored as
+      float32 numpy arrays (.npy) with depth in metres.
+  - type: camera_semantic
+    count: 2
+    model: "virtual semantic segmentation"
+    notes: >
+      Pixel-wise semantic segmentation ground truth corresponding to each
+      stereo camera view.
+  - type: camera_optical_flow
+    count: 2
+    model: "virtual optical flow"
+    notes: >
+      Dense optical flow ground truth (u, v) in pixel units for consecutive
+      frame pairs.
+  - type: lidar_3d
+    count: 1
+    model: "virtual LiDAR (TartanGround only)"
+    notes: >
+      LiDAR point cloud data is available in the TartanGround extension of
+      the dataset. Not present in base TartanAir v1.
+  - type: imu
+    count: 1
+    model: "virtual IMU (TartanGround only)"
+    notes: >
+      IMU measurements provided in the TartanGround extension. Not included
+      in base TartanAir.
+
+annotation_types:
+  - depth_map
+  - optical_flow
+  - semantic_segmentation_2d
+  - trajectory
+
+tasks:
+  - visual_odometry
+  - slam
+  - depth_estimation
+  - optical_flow_estimation
+  - semantic_segmentation_2d
+
+access_requirements:
+  status: available
+  registration_required: false
+  approval_required: false
+  download_tool: "wget or Azure azcopy"
+  notes: >
+    TartanAir v1 data is freely downloadable. Some dataset variants and
+    TartanGround data are hosted on Azure Blob Storage and can be downloaded
+    using the azcopy tool or the tartanair_tools downloader script.
+    See https://github.com/castacks/tartanair_tools for download instructions.
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    tartanair_v1_full: "~3.5 TB"
+    tartanair_v1_subset_easy: "unknown"
+    tartanground_full: "~600 GB"
+  notes: >
+    TartanAir v1 total size (~3.5 TB) is from the original paper and dataset
+    page. The full dataset covers many environments; partial downloads by
+    environment are available. TartanGround size (~600 GB) is an estimate
+    from the dataset announcement. Verify current sizes at https://tartanair.org/
+    before provisioning storage.
+
+coordinate_frame:
+  primary: "ned"
+  secondary_frames:
+    - "camera_left"
+    - "camera_right"
+  handedness: right
+  up_axis: "-z"
+  notes: >
+    TartanAir uses a North-East-Down (NED) world coordinate frame for
+    ground-truth poses: x north, y east, z down. Camera frames follow the
+    standard computer vision convention: x right, y down, z forward.
+    The tartanair_tools repository provides conversion utilities between
+    NED, camera, and body frames.
+
+timestamp_format:
+  format: sequence_index
+  notes: >
+    TartanAir does not use absolute timestamps. Frames are indexed as
+    sequential integers within each trajectory. The dataset is designed for
+    visual odometry evaluation where relative frame-to-frame transforms matter
+    rather than absolute times.
+
+class_mapping:
+  taxonomy_name: "TartanAir"
+  num_classes: 32
+  classes:
+    - Sky
+    - Ground
+    - Building
+    - Road
+    - Vegetation
+    - Rocks
+    - Water
+    - Sidewalk
+    - Fence
+    - Car
+    - Obstacle
+    - Person
+    - Pole
+    - TrafficSign
+    - Window
+    - Roof
+    - Snow
+    - Sand
+    - Mud
+    - Grass
+    - Bridge
+    - Column
+    - Bicycle
+    - Motorcycle
+    - Truck
+    - Bus
+    - Boat
+    - Door
+    - Floor
+    - Ceiling
+    - Wall
+    - "Unknown"
+  apcl_unified_mapping: "tartanair/tartanair_to_apcl.yaml"
+  notes: >
+    The semantic class taxonomy varies slightly across TartanAir environments.
+    Not all 32 classes are present in every environment. The class list above
+    is an approximate summary; verify the per-environment class definition
+    files in the dataset download.
+
+splits_policy:
+  policy: official_subset
+  splits:
+    easy_train: "Trajectories with smaller motion between frames"
+    hard_train: "Trajectories with larger motion between frames"
+    test:        "Withheld sequences for SLAM and odometry benchmarking"
+  notes: >
+    TartanAir provides Easy and Hard difficulty trajectories per environment.
+    The SLAM/odometry test sequences were used for the IROS 2020 MidAir
+    Challenge and the TartanAir Challenge; test ground-truth poses are withheld.
+    For APCL use, select specific environments based on domain requirements;
+    do not use all environments unless domain breadth is explicitly desired.
+
+apcl_modules:
+  - synthetic/data_generation
+  - perception/depth_estimation
+  - perception/optical_flow
+  - perception/visual_odometry
+  - continual_learning/domain_shift_weather
+  - evaluation/odometry_metrics
+
+validation_rules:
+  - rule_id: check_stereo_pair_alignment
+    description: >
+      Assert that left and right image pairs for each frame share the same
+      timestamp (sequence index) and that the stereo baseline calibration file
+      is present.
+    severity: error
+  - rule_id: check_depth_range
+    description: >
+      Validate that depth maps contain no negative values and that the
+      proportion of pixels with depth > 1000 m is below a configurable
+      threshold (unreliable far-field depth).
+    severity: warning
+  - rule_id: check_pose_file_format
+    description: >
+      Assert that ground-truth pose files (pose_left.txt) contain the expected
+      number of lines (one per frame) with 7 floats per line (tx, ty, tz, qx,
+      qy, qz, qw).
+    severity: error
+  - rule_id: check_optical_flow_shape
+    description: >
+      Assert that each optical flow .npy file has shape (H, W, 2) and dtype
+      float32, consistent with (u, v) pixel displacement.
+    severity: error
+
+status_notes: >
+  TartanAir v2 extends v1 with more environments, higher resolution, and
+  additional sensor modalities. TartanGround extends the platform to ground
+  vehicles with LiDAR and IMU. Use APCL environment tags when selecting
+  trajectories to avoid mixing environments with incompatible class taxonomies.

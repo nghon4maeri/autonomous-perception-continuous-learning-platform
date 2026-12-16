@@ -1,0 +1,159 @@
+"""Dataset adapter validation utilities.
+
+Validates that SensorFrame objects produced by adapters satisfy the canonical
+schema requirements. Used in the data pipeline and in CI tests.
+"""
+
+from __future__ import annotations
+
+from dataclasses import fields
+from typing import Any, Dict, List, Optional, Tuple
+
+from .schema import (
+    Annotation,
+    BoundingBox2D,
+    BoundingBox3D,
+    CameraData,
+    LiDARData,
+    SensorFrame,
+)
+
+
+class ValidationError(Exception):
+    """Raised when a SensorFrame fails schema validation."""
+
+
+def validate_sensor_frame(frame: SensorFrame, strict: bool = False) -> List[str]:
+    """Validate a SensorFrame and return a list of warnings/errors.
+
+    Args:
+        frame:  The SensorFrame to validate.
+        strict: If True, any warning is raised as ValidationError.
+
+    Returns:
+        A list of human-readable issue descriptions. Empty list = valid.
+    """
+    issues: List[str] = []
+
+    # Required fields
+    if not frame.dataset_id:
+        issues.append("dataset_id is empty")
+    if not frame.sequence_id:
+        issues.append("sequence_id is empty")
+    if not frame.frame_id:
+        issues.append("frame_id is empty")
+    if frame.timestamp < 0:
+        issues.append(f"timestamp is negative: {frame.timestamp}")
+
+    # At least one sensor must be present
+    has_data = bool(frame.cameras) or frame.lidar is not None or bool(frame.radar)
+    if not has_data:
+        issues.append("SensorFrame has no camera, lidar, or radar data")
+
+    # Validate cameras
+    for cam_name, cam in frame.cameras.items():
+        issues.extend(_validate_camera(cam_name, cam))
+
+    # Validate lidar
+    if frame.lidar is not None:
+        issues.extend(_validate_lidar(frame.lidar))
+
+    # Validate annotations
+    for i, ann in enumerate(frame.annotations):
+        issues.extend(_validate_annotation(i, ann))
+
+    if strict and issues:
+        raise ValidationError(
+            f"SensorFrame {frame.dataset_id}/{frame.sequence_id}/{frame.frame_id} "
+            f"failed validation:\n" + "\n".join(f"  - {i}" for i in issues)
+        )
+    return issues
+
+
+def _validate_camera(name: str, cam: CameraData) -> List[str]:
+    issues: List[str] = []
+    if not cam.image_uri:
+        issues.append(f"camera[{name}].image_uri is empty")
+    if cam.width <= 0:
+        issues.append(f"camera[{name}].width={cam.width} must be positive")
+    if cam.height <= 0:
+        issues.append(f"camera[{name}].height={cam.height} must be positive")
+    if cam.intrinsic_matrix is not None:
+        mat = cam.intrinsic_matrix
+        if len(mat) != 3 or any(len(row) != 3 for row in mat):
+            issues.append(f"camera[{name}].intrinsic_matrix must be 3×3")
+        elif mat[0][0] <= 0 or mat[1][1] <= 0:
+            issues.append(f"camera[{name}] focal lengths must be positive")
+    return issues
+
+
+def _validate_lidar(lidar: LiDARData) -> List[str]:
+    issues: List[str] = []
+    if not lidar.point_cloud_uri:
+        issues.append("lidar.point_cloud_uri is empty")
+    valid_formats = {"kitti_bin", "pcd", "npy", "numpy_structured", "nuscenes_pcd",
+                     "waymo_range_image", "feather"}
+    if lidar.point_cloud_format not in valid_formats:
+        issues.append(
+            f"lidar.point_cloud_format={lidar.point_cloud_format!r} "
+            f"not in known formats: {valid_formats}"
+        )
+    if lidar.num_points is not None and lidar.num_points < 0:
+        issues.append(f"lidar.num_points={lidar.num_points} must be non-negative")
+    return issues
+
+
+def validate_annotation(ann: Annotation) -> List[str]:
+    """Validate a single Annotation. Returns a list of issue descriptions."""
+    return _validate_annotation(0, ann)
+
+
+def _validate_annotation(idx: int, ann: Annotation) -> List[str]:
+    issues: List[str] = []
+    if not ann.class_name:
+        issues.append(f"annotations[{idx}].class_name is empty")
+    if ann.bbox_2d is not None:
+        b = ann.bbox_2d
+        if b.x_min >= b.x_max or b.y_min >= b.y_max:
+            issues.append(
+                f"annotations[{idx}].bbox_2d is degenerate: "
+                f"[{b.x_min},{b.y_min},{b.x_max},{b.y_max}]"
+            )
+    if ann.bbox_3d is not None:
+        b = ann.bbox_3d
+        for dim, val in [("length", b.length), ("width", b.width), ("height", b.height)]:
+            if val <= 0:
+                issues.append(f"annotations[{idx}].bbox_3d.{dim}={val} must be positive")
+    return issues
+
+
+def validate_sequence_split_integrity(sequences: List[str], split: str) -> List[str]:
+    """Check that a list of sequence IDs looks like a proper split.
+
+    Flags potential issues but cannot guarantee correctness — the caller
+    must cross-check against the official split manifest.
+    """
+    issues: List[str] = []
+    if not sequences:
+        issues.append(f"Split '{split}' is empty — no sequences found")
+    seen = set()
+    for s in sequences:
+        if s in seen:
+            issues.append(f"Duplicate sequence in split '{split}': {s!r}")
+        seen.add(s)
+    return issues
+
+
+def validate_manifest_yaml(manifest: Dict) -> List[str]:
+    """Validate a parsed dataset manifest dict against required fields."""
+    required = ["id", "name", "version", "tier", "source_url", "license", "sensors",
+                "annotation_types", "tasks", "access_requirements", "coordinate_frame"]
+    issues: List[str] = []
+    for field in required:
+        if field not in manifest:
+            issues.append(f"Manifest missing required field: '{field}'")
+    if "sensors" in manifest and not isinstance(manifest["sensors"], list):
+        issues.append("manifest.sensors must be a list")
+    if "tasks" in manifest and not isinstance(manifest["tasks"], list):
+        issues.append("manifest.tasks must be a list")
+    return issues

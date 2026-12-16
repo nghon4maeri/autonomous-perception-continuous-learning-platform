@@ -1,0 +1,236 @@
+# APCL Dataset Manifest — Argoverse 2 Sensor Dataset
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://www.argoverse.org/av2.html
+
+id: argoverse2
+name: "Argoverse 2 Sensor Dataset"
+version: "1.0"
+
+tier: primary
+
+source_url: "https://www.argoverse.org/av2.html"
+paper_url: "https://arxiv.org/abs/2301.00493"
+repository_url: "https://github.com/argoverse/av2-api"
+
+license:
+  spdx_or_name: "CC-BY-NC-SA-4.0"
+  url: "https://creativecommons.org/licenses/by-nc-sa/4.0/"
+  commercial_use: false
+  attribution_required: true
+  notes: >
+    Non-commercial use only under CC BY-NC-SA 4.0. Attribution to Wilson et al.
+    (NeurIPS 2023) required in publications. The HD map data distributed
+    alongside the sensor data is subject to the same license. Verify terms at
+    https://www.argoverse.org/av2.html before use.
+
+sensors:
+  - type: camera_rgb
+    count: 7
+    model: "unknown"
+    resolution: "2048x1550"
+    notes: >
+      7-camera ring configuration providing 360-degree coverage around the
+      vehicle. All ring cameras share the same 2048x1550 resolution. Camera
+      hardware models are not publicly disclosed by Argo AI / Ford.
+  - type: camera_stereo
+    count: 2
+    model: "unknown"
+    resolution: "unknown"
+    notes: >
+      Two stereo cameras providing left-right stereo pairs for depth
+      estimation. Specific resolution not publicly documented; verify in
+      the av2-api documentation.
+  - type: lidar_3d
+    count: 2
+    model: "unknown"
+    notes: >
+      Two LiDAR sensors: one Luminar Hydra LiDAR and one additional sensor
+      (model undisclosed). The Luminar sensor operates at approximately 10 Hz
+      with high point density. Exact configuration documented in the AV2 paper.
+  - type: gps_gnss
+    count: 1
+    model: "unknown"
+    notes: "GPS/GNSS position fused into ego vehicle pose."
+  - type: imu
+    count: 1
+    model: "unknown"
+    notes: "IMU measurements included in ego vehicle state records."
+
+annotation_types:
+  - bbox_3d
+  - object_tracking_id
+
+tasks:
+  - object_detection_3d
+  - object_tracking_3d
+  - bev_perception
+  - motion_prediction       # Argoverse 2 Motion Forecasting is a separate dataset
+
+access_requirements:
+  status: registration_required
+  registration_required: true
+  approval_required: false
+  download_tool: "s5cmd"
+  registration_url: "https://www.argoverse.org/av2.html"
+  notes: >
+    Free registration required. After accepting the license terms, data is
+    downloaded from Amazon Web Services S3 using the s5cmd tool (a high-
+    performance S3 client). Instructions at
+    https://argoverse.github.io/user-guide/getting_started.html.
+    Install s5cmd: https://github.com/peak/s5cmd
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    sensor_train: "unknown"
+    sensor_val: "unknown"
+    sensor_test: "unknown"
+    total_sensor_dataset: "~1 TB+"
+  notes: >
+    Total sensor dataset size is estimated to exceed 1 TB based on community
+    reports. Official per-split sizes are not prominently documented; verify
+    at https://www.argoverse.org/av2.html or the av2-api README before
+    provisioning storage.
+
+coordinate_frame:
+  primary: "ego_vehicle"
+  secondary_frames:
+    - "lidar_up_plus"
+    - "lidar_down_plus"
+    - "city"
+  handedness: right
+  up_axis: "z"
+  notes: >
+    The AV2 sensor dataset uses the ego vehicle frame as the primary annotation
+    reference (x forward, y left, z up). A city-level coordinate frame is also
+    provided for HD map integration. Sensor-to-ego extrinsics are stored per
+    log in the calibration JSON files distributed with each log directory.
+
+timestamp_format:
+  format: unix_nanoseconds
+  notes: >
+    Argoverse 2 timestamps are stored as integer nanoseconds since Unix epoch.
+    The av2-api TimeStampNanoseconds type wraps this. Sensor frames are
+    referenced to the LiDAR sweep timestamp; camera timestamps may differ
+    by a few milliseconds.
+
+class_mapping:
+  taxonomy_name: "Argoverse2"
+  num_classes: 30
+  classes:
+    - ANIMAL
+    - ARTICULATED_BUS
+    - BICYCLE
+    - BICYCLIST
+    - BOLLARD
+    - BOX_TRUCK
+    - BUS
+    - CONSTRUCTION_BARREL
+    - CONSTRUCTION_CONE
+    - DOG
+    - LARGE_VEHICLE
+    - MESSAGE_BOARD_TRAILER
+    - MOBILE_PEDESTRIAN_CROSSING_SIGN
+    - MOTORCYCLE
+    - MOTORCYCLIST
+    - OFFICIAL_SIGNALER
+    - PEDESTRIAN
+    - RAILED_VEHICLE
+    - REGULAR_VEHICLE
+    - SCHOOL_BUS
+    - SIGN
+    - STANCHION
+    - STOP_SIGN
+    - TRAFFIC_LIGHT_TRAILER
+    - TRUCK
+    - TRUCK_CAB
+    - VEHICULAR_TRAILER
+    - WHEELCHAIR
+    - WHEELED_DEVICE
+    - WHEELED_RIDER
+  apcl_unified_mapping: "argoverse2/argoverse2_to_apcl.yaml"
+  notes: >
+    30-class taxonomy for 3D object detection. The evaluation benchmark uses
+    all 30 classes for mAP computation. See the AV2 annotation guide at
+    https://argoverse.github.io/user-guide/datasets/sensor.html for precise
+    class definitions and visibility filter criteria.
+
+splits_policy:
+  policy: official
+  splits:
+    train: "700 logs"
+    val:   "150 logs"
+    test:  "150 logs (labels withheld)"
+  evaluation_server: true
+  notes: >
+    Test set labels are withheld. Official evaluation is performed by submitting
+    to the eval server or using the av2-api evaluation library on the validation
+    set. Each log is a continuous driving sequence of variable length.
+
+apcl_modules:
+  - perception/detection_3d
+  - perception/tracking_3d
+  - perception/bev_segmentation
+  - continual_learning/domain_adaptation
+  - evaluation/av2_benchmark
+
+validation_rules:
+  - rule_id: check_s5cmd_credentials
+    description: >
+      Verify that s5cmd can authenticate and list the AV2 S3 bucket before
+      beginning any download.
+    severity: error
+  - rule_id: check_log_directory_structure
+    description: >
+      Assert that each downloaded log directory contains the expected
+      subdirectories: sensors/, calibration/, map/, and annotations/.
+    severity: error
+  - rule_id: check_camera_lidar_sync
+    description: >
+      For each sweep, verify that at least one camera image with a timestamp
+      within 50 ms of the LiDAR sweep timestamp is present for all 7 ring cameras.
+    severity: warning
+  - rule_id: check_hd_map_coverage
+    description: >
+      Assert that the HD map tile for each log's geographic bounding box is
+      present and loadable via the av2-api MapAPI.
+    severity: error
+  - rule_id: check_annotation_class_ids
+    description: >
+      Verify that all object category strings in annotation feather files
+      resolve to known entries in the AV2 30-class taxonomy.
+    severity: error
+
+collection_location:
+  cities:
+    - Austin
+    - Detroit
+    - Miami
+    - Pittsburgh
+    - "Palo Alto"
+    - "Washington DC"
+  regions:
+    - "United States"
+  notes: >
+    Data collected across six U.S. cities providing geographic and
+    infrastructure diversity. Each city has distinct road layouts, traffic
+    patterns, and lane marking conventions.
+
+environment_conditions:
+  weather:
+    - clear
+    - rain
+    - overcast
+  lighting:
+    - daytime
+    - night
+    - dawn_dusk
+  road_types:
+    - urban
+    - suburban
+
+status_notes: >
+  Argoverse 2 Sensor Dataset is distinct from the Argoverse 2 Motion Forecasting
+  Dataset (which provides trajectory data without full sensor payloads). Ensure
+  the correct dataset variant is downloaded. The av2-api Python package provides
+  loaders for both; pin the package version to match the downloaded data format.
