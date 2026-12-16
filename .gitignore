@@ -1,0 +1,123 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+*.whl
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env
+*.env
+
+# Conda
+.conda/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+.tox/
+
+# mypy / ruff / pyright
+.mypy_cache/
+.ruff_cache/
+pyrightconfig.json
+
+# C++ / CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.o
+*.a
+*.so.*
+install/
+build/
+log/
+devel/
+
+# ROS 2 workspace
+install/
+log/
+*.db3
+*.db3-shm
+*.db3-wal
+
+# Docker
+.docker/
+
+# ML / Model artifacts
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.bin
+*.safetensors
+checkpoints/
+runs/
+wandb/
+mlruns/
+mlartifacts/
+
+# Data (large datasets — store in MinIO)
+data/
+datasets/
+*.bag
+*.mcap
+*.csv.gz
+*.parquet
+
+# CARLA
+CarlaUE4/
+CARLA_*/
+
+# Kubernetes / Helm
+*.lock
+charts/
+kubeconfig
+
+# Secrets and credentials
+*.pem
+*.key
+*.crt
+*.p12
+secrets/
+.secrets/
+*_credentials*
+*_secret*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Claude Code skills (project-scoped, not shared)
+.claude/skills/
+
+# Logs
+*.log
+logs/
+
+# Temporary
+tmp/
+temp/
+.tmp/
