@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "nvidia-skill-finder": {
+      "commit": "c5b21e5ad5469066ca2ef1389aba11272c5d15a2",
+      "computedHash": "e032a891047b42654114598e2d6667155a3f68e3a210c5ac122d395ee928cfa0",
+      "skillPath": "skills/nvidia-skill-finder/SKILL.md",
+      "source": "NVIDIA/skills",
+      "sourceType": "github"
+    },
+    "triton-onnx-model-repository": {
+      "commit": "c5b21e5ad5469066ca2ef1389aba11272c5d15a2",
+      "computedHash": "be7fbfacf4b0fb01ed38bf7c15e1b2707df39f1f7aef6469a6a78495727687b7",
+      "skillPath": "skills/triton-onnx-model-repository/SKILL.md",
+      "source": "NVIDIA/skills",
+      "sourceType": "github"
+    },
+    "warp-eval": {
+      "commit": "c5b21e5ad5469066ca2ef1389aba11272c5d15a2",
+      "computedHash": "9d76ffe6062cb8477436629ad85210da60a0e496faa4da4a453b6feb14ee1d77",
+      "skillPath": "skills/warp-eval/SKILL.md",
+      "source": "NVIDIA/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
