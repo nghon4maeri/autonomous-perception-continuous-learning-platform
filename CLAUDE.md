@@ -104,9 +104,25 @@ ruff check src/
 │   ├── docker/                      # Docker Compose profiles
 │   ├── kubernetes/                  # Helm charts and manifests
 │   └── mlflow/                      # MLflow server config
+├── datasets/
+│   ├── README.md                    # Dataset catalogue and adapter guide
+│   ├── registry.yaml                # Master dataset registry
+│   ├── manifests/                   # Per-dataset YAML metadata
+│   ├── schemas/                     # JSON Schema for manifests and sensor frames
+│   ├── adapters/                    # Python adapters (schema, base, validation, per-dataset)
+│   ├── splits/                      # Generated split YAML files (gitignored)
+│   ├── processed/                   # Silver-tier processed data (gitignored)
+│   └── metadata/                    # Cached dataset statistics (gitignored)
 ├── docs/
-│   └── development/
-│       └── ENVIRONMENT_AUDIT.md     # Phase 0+1 audit
+│   ├── development/
+│   │   └── ENVIRONMENT_AUDIT.md     # Phase 0+1 audit
+│   └── data/                        # Dataset strategy docs
+│       ├── DATASET_STRATEGY.md
+│       ├── DATASET_COMPARISON.md
+│       ├── DATASET_LICENSES.md
+│       ├── DATASET_DOWNLOAD_PLAN.md
+│       ├── DATASET_SPLIT_POLICY.md
+│       └── DATA_PIPELINE.md
 ├── src/
 │   ├── perception/                  # Track A
 │   │   ├── detection/               # 2D/3D object detection
@@ -137,14 +153,55 @@ ruff check src/
 
 ## Datasets
 
-| Dataset | Purpose | Location |
-|---|---|---|
-| KITTI | 2D/3D detection, Camera-LiDAR calibration | MinIO: `apcl-data/kitti/` |
-| nuScenes | Multi-modal sensor, temporal perception | MinIO: `apcl-data/nuscenes/` |
-| Waymo Open | 3D detection, LiDAR perception | MinIO: `apcl-data/waymo/` |
-| Argoverse 2 | Motion forecasting, replay | MinIO: `apcl-data/argoverse2/` |
+See `datasets/README.md` for the full catalogue and adapter interface.  
+See `docs/data/` for strategy, comparison, licenses, download plan, split policy, and pipeline docs.
+
+| ID | Tier | Status | Tasks |
+|---|---|---|---|
+| `kitti` | primary | available | detection, tracking |
+| `nuscenes` | primary | registration_required | detection, tracking, prediction |
+| `bdd100k` | primary | registration_required | detection, tracking, segmentation |
+| `carla` | synthetic | available | detection, tracking, segmentation |
+| `waymo` | primary | approval_required | detection, segmentation |
+| `argoverse2` | primary | registration_required | detection, motion_forecasting |
+| `tartanair` | synthetic | available | odometry, slam |
+| `oxford_robotcar` | deprecated | **UNAVAILABLE** | withdrawn 2026-10-22 — do not use |
 
 Start with CARLA-generated data to avoid downloading large datasets early.
+
+---
+
+## Dataset Handling Rules
+
+**Data leakage prevention — these rules are non-negotiable:**
+
+- **NEVER split datasets at the frame level.** Always split at the sequence/scene/drive level. Individual frames within a sequence share temporal context, camera pose, lighting, and background — splitting them across train/val/test leaks all of these.
+- **NEVER mix frames from the same sequence across train and val/test splits.** One sequence goes entirely to one split.
+- **NEVER use a sequence's future frames as training context for earlier frames in that sequence.** Temporal order must be respected within a sequence.
+- **NEVER use the same synthetic CARLA run_id in both train and val.** Treat each run as a sequence.
+- **ALWAYS use official benchmark splits when they exist** (KITTI detection, nuScenes, Waymo, Argoverse 2). Do not create custom random splits for datasets that have official ones — it makes benchmarking meaningless.
+- **Log the split hash to MLflow** via `adapter.compute_split_hash()` for every training run. This enables exact split reproduction.
+
+**Download and access rules:**
+
+- Do NOT automatically download large datasets. Confirm with the user and verify credentials first.
+- Do NOT fabricate dataset statistics, benchmark numbers, storage sizes, or license terms.
+- Do NOT use Oxford RobotCar data or plan its download — the dataset was withdrawn on 2026-10-22.
+- Waymo and Argoverse 2 require registration/approval before download — do not attempt automated download.
+- Always verify download URLs at the official source before use; never hardcode unverified URLs.
+
+**Storage and pipeline rules:**
+
+- Raw data goes to MinIO `apcl-raw` bucket (Bronze layer) — immutable after ingestion.
+- Processed data goes to `apcl-silver` (normalized, validated) and `apcl-gold` (training-ready).
+- Never overwrite Bronze data; create a new versioned object instead.
+- Always run `validate_sensor_frame()` before writing to Silver.
+
+**Adapter usage rules:**
+
+- Use `profile="local-dev"` during development — it caps at 5 sequences to avoid memory issues.
+- Never run nuScenes full + Waymo + training simultaneously on RTX 4060 (8 GB VRAM, 16 GB RAM).
+- CARLA adapter assumes left-handed Unreal Engine coordinates; apply the CARLA→ROS transform before fusion with real-world datasets.
 
 ---
 

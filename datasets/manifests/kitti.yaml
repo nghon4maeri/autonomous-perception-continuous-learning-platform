@@ -1,0 +1,205 @@
+# APCL Dataset Manifest — KITTI
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://www.cvlibs.net/datasets/kitti/
+
+id: kitti
+name: "KITTI Vision Benchmark Suite"
+version: "1.0"
+
+tier: primary
+
+source_url: "https://www.cvlibs.net/datasets/kitti/"
+paper_url: "https://doi.org/10.1177/0278364913491297"
+
+license:
+  spdx_or_name: "CC-BY-NC-SA-3.0"
+  url: "https://creativecommons.org/licenses/by-nc-sa/3.0/"
+  commercial_use: false
+  attribution_required: true
+  notes: >
+    Non-commercial use only. Attribution to Geiger et al. (IJRR 2013) required.
+    KITTI-360 (the extended version with semantic/panoramic annotations) uses the
+    same CC BY-NC-SA 3.0 license. Verify the exact terms at the official website
+    before use.
+
+sensors:
+  - type: camera_rgb
+    count: 2
+    model: "Point Grey Flea2 FL2-14S3C"
+    resolution: "1392x512"
+    frame_rate_hz: 10
+    notes: "Left and right colour cameras forming a stereo pair."
+  - type: camera_grayscale
+    count: 2
+    model: "Point Grey Flea2 FL2-14S3M"
+    resolution: "1392x512"
+    frame_rate_hz: 10
+    notes: "Left and right monochrome cameras forming a second stereo pair."
+  - type: lidar_3d
+    count: 1
+    model: "Velodyne HDL-64E"
+    resolution: "64 beams"
+    frame_rate_hz: 10
+    notes: >
+      Mounted on roof. Point fields in raw binary files: x, y, z (metres,
+      Velodyne frame), intensity (float32 [0,1]).
+  - type: gps_gnss
+    count: 1
+    model: "OXTS RT3003"
+    notes: >
+      Combined GPS/IMU unit. Provides position, orientation, and inertial
+      measurements at 100 Hz; downsampled to 10 Hz in the released data.
+  - type: imu
+    count: 1
+    model: "OXTS RT3003"
+    notes: "Integrated with the GPS unit above; not a separate physical device."
+
+annotation_types:
+  - bbox_2d
+  - bbox_3d
+  - object_tracking_id
+  - semantic_segmentation_2d  # KITTI-360 extension
+
+tasks:
+  - object_detection_2d
+  - object_detection_3d
+  - object_tracking_2d
+  - object_tracking_3d
+  - stereo_matching
+  - depth_estimation
+  - visual_odometry
+  - semantic_segmentation_2d  # KITTI-360
+
+access_requirements:
+  status: available
+  registration_required: false
+  approval_required: false
+  notes: >
+    Base object detection and tracking splits are freely downloadable via
+    HTTP without registration. Raw data (full drives) also available without
+    registration. KITTI-360 download page may request email confirmation;
+    verify current state at the official website.
+
+storage_estimate:
+  verified_at_source: false
+  splits:
+    object_detection_train_val: "~12 GB"
+    raw_data_full: "~180 GB"
+    kitti_360_full: "unknown"
+  notes: >
+    Figures are approximations from published dataset descriptions and community
+    reports. Verify current sizes at https://www.cvlibs.net/datasets/kitti/
+    before provisioning storage.
+
+coordinate_frame:
+  primary: "camera_left"
+  secondary_frames:
+    - "velodyne"
+    - "imu_gps"
+  handedness: right
+  up_axis: "-y"
+  notes: >
+    The camera coordinate system is the primary annotation frame for 2D/3D
+    detection: x right, y down, z forward. The Velodyne frame uses x forward,
+    y left, z up. Rigid transforms between all sensor frames are provided in
+    calib_*.txt calibration files distributed with each recording.
+
+timestamp_format:
+  format: unix_seconds
+  notes: >
+    Timestamps in the raw data are stored as floating-point Unix seconds in
+    timestamps.txt files. The object detection and tracking benchmarks use
+    sequence frame indices rather than absolute timestamps.
+
+class_mapping:
+  taxonomy_name: "KITTI"
+  num_classes: 9
+  classes:
+    - Car
+    - Van
+    - Truck
+    - Pedestrian
+    - Person_sitting
+    - Cyclist
+    - Tram
+    - Misc
+    - DontCare
+  apcl_unified_mapping: "kitti/kitti_to_apcl.yaml"
+  notes: >
+    "DontCare" regions mark areas where annotations are absent; they must be
+    excluded from positive training samples but are included during NMS
+    suppression at eval time per the official benchmark protocol.
+
+splits_policy:
+  policy: official
+  splits:
+    train: "7,481 labelled frames (object detection)"
+    test: "7,518 frames (labels withheld; eval via submission server)"
+    tracking_train: "21 sequences"
+    tracking_test: "29 sequences (labels withheld)"
+    odometry_train: "11 sequences with ground truth"
+    odometry_test: "11 sequences"
+  evaluation_server: true
+  notes: >
+    There is no official validation split for object detection; practitioners
+    typically hold out a portion of the training set. Tracking and odometry
+    each have their own numbered sequences. KITTI-360 provides its own splits.
+
+apcl_modules:
+  - perception/detection_2d
+  - perception/detection_3d
+  - perception/tracking
+  - perception/depth_estimation
+  - continual_learning/domain_adaptation
+  - evaluation/kitti_benchmark
+
+validation_rules:
+  - rule_id: check_calib_files
+    description: >
+      Verify that calibration files (calib_cam_to_cam.txt, calib_velo_to_cam.txt,
+      calib_imu_to_velo.txt) are present for every sequence used.
+    severity: error
+  - rule_id: check_label_format
+    description: >
+      Validate that all label .txt files conform to the KITTI annotation format
+      (15 fields per line) and that class strings belong to the known taxonomy.
+    severity: error
+  - rule_id: check_dont_care_handling
+    description: >
+      Confirm that the data loader excludes DontCare boxes from positive
+      training samples and handles them correctly during NMS at evaluation.
+    severity: error
+  - rule_id: check_point_cloud_fields
+    description: >
+      Assert that each .bin point cloud file contains float32 (x, y, z, intensity)
+      quadruples and that the number of points is non-zero.
+    severity: error
+  - rule_id: check_image_dimensions
+    description: >
+      Assert that all images in a split have consistent width (1392) and height
+      (512 for grayscale / colour cameras) unless a dataset sub-task explicitly
+      uses a different crop.
+    severity: warning
+
+collection_location:
+  cities:
+    - Karlsruhe
+  regions:
+    - Germany
+  notes: "Collected in and around Karlsruhe, Germany."
+
+environment_conditions:
+  weather:
+    - clear
+    - overcast
+  lighting:
+    - daytime
+  road_types:
+    - urban
+    - rural
+    - highway
+
+status_notes: >
+  Mature benchmark; detection leaderboard is well-saturated. Consider pairing
+  with nuScenes or Waymo for diversity. KITTI-360 adds panoramic images,
+  accumulated point clouds, and 3D semantic labels for the same geographic area.

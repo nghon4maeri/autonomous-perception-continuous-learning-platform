@@ -1,0 +1,94 @@
+# APCL Dataset Registry
+# Lists all datasets known to the platform with their current operational status,
+# tier classification, manifest path, and local availability flag.
+#
+# Fields per entry:
+#   id              — machine-readable identifier matching the manifest id field
+#   name            — human-readable display name
+#   tier            — primary | secondary | synthetic | deprecated
+#   status          — available | registration_required | approval_required | unavailable
+#   manifest        — path to the manifest file relative to datasets/
+#   local_available — true if the dataset is present on the configured local/NFS
+#                     storage; false by default until explicitly marked
+#   priority        — integer; lower number = higher ingest/maintenance priority
+#                     within the tier; unique within a tier is preferred but not
+#                     enforced
+#
+# IMPORTANT: "local_available: false" is the safe default. Set to true only
+# after confirming the dataset is fully downloaded and passes APCL validation.
+#
+# DO NOT set local_available: true for oxford_robotcar — that dataset has been
+# withdrawn and is unavailable for download.
+
+datasets:
+
+  # ── Primary benchmarks ────────────────────────────────────────────────────
+
+  - id: kitti
+    name: "KITTI Vision Benchmark Suite"
+    tier: primary
+    status: available
+    manifest: manifests/kitti.yaml
+    local_available: false
+    priority: 1
+
+  - id: nuscenes
+    name: "nuScenes"
+    tier: primary
+    status: registration_required
+    manifest: manifests/nuscenes.yaml
+    local_available: false
+    priority: 2
+
+  - id: waymo
+    name: "Waymo Open Dataset v2"
+    tier: primary
+    status: approval_required
+    manifest: manifests/waymo.yaml
+    local_available: false
+    priority: 3
+
+  - id: argoverse2
+    name: "Argoverse 2 Sensor Dataset"
+    tier: primary
+    status: registration_required
+    manifest: manifests/argoverse2.yaml
+    local_available: false
+    priority: 4
+
+  - id: bdd100k
+    name: "BDD100K"
+    tier: primary
+    status: registration_required
+    manifest: manifests/bdd100k.yaml
+    local_available: false
+    priority: 5
+
+  # ── Synthetic / simulation sources ────────────────────────────────────────
+
+  - id: carla
+    name: "CARLA Open-Source Simulator"
+    tier: synthetic
+    status: available
+    manifest: manifests/carla.yaml
+    local_available: false
+    priority: 1
+
+  - id: tartanair
+    name: "TartanAir / TartanGround Simulation Dataset"
+    tier: synthetic
+    status: available
+    manifest: manifests/tartanair.yaml
+    local_available: false
+    priority: 2
+
+  # ── Deprecated / unavailable ──────────────────────────────────────────────
+
+  - id: oxford_robotcar
+    name: "Oxford RobotCar Dataset"
+    tier: deprecated
+    # WITHDRAWN 2026-10-22 — do not attempt download
+    status: unavailable
+    manifest: manifests/oxford_robotcar.yaml
+    local_available: false
+    priority: 99
