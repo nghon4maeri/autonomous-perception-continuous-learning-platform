@@ -113,8 +113,12 @@ secrets/
 *~
 .DS_Store
 
-# Claude Code skills (project-scoped, not shared)
-.claude/
+# Claude Code: ignore only externally-installed skills (npm/npx installs)
+# APCL-authored skills, agents, and rules in .claude/ ARE tracked.
+.claude/skills/nvidia-skill-finder/
+.claude/skills/triton-onnx-model-repository/
+.claude/skills/warp-eval/
+skills-lock.json
 
 # Logs
 *.log
