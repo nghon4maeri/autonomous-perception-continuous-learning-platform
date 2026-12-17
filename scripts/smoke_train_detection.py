@@ -119,10 +119,28 @@ def run(mlflow_uri: str) -> list[tuple[str, str]]:
             os.environ["MLFLOW_TRACKING_URI"] = prev_uri
 
 
-def main(argv: list[str] | None = None) -> int:
+def default_mlflow_uri() -> str:
+    """``$MLFLOW_TRACKING_URI`` if set, else a sqlite DB in a fresh temp dir (never the repo)."""
+    env = os.environ.get("MLFLOW_TRACKING_URI")
+    if env:
+        return env
+    return f"sqlite:///{Path(tempfile.mkdtemp(prefix='apcl_smoke_mlflow_')) / 'mlflow.db'}"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--mlflow-uri", default=f"sqlite:///{REPO_ROOT / 'mlruns' / 'mlflow.db'}")
+    ap.add_argument(
+        "--mlflow-uri", default=None,
+        help="default: $MLFLOW_TRACKING_URI, else a sqlite DB under a temp dir (never the repo)",
+    )
     args = ap.parse_args(argv)
+    if args.mlflow_uri is None:
+        args.mlflow_uri = default_mlflow_uri()
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     logging.basicConfig(level=logging.INFO)
 
     bar = "!" * len(BANNER)

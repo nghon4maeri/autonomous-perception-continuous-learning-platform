@@ -11,7 +11,6 @@ Rules enforced (from mlflow-tracking rules):
 import hashlib
 import logging
 import os
-import platform
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -37,12 +36,33 @@ def require_experiment_prefix(name: str) -> str:
     return name
 
 
+_MEMINFO_PATH = Path("/proc/meminfo")
+_FALLBACK_HARDWARE = "RTX 4060 8GB VRAM, 14GB RAM, Ubuntu 24.04 native"
+
+
+def _ram_gb_label() -> str | None:
+    """Total RAM from /proc/meminfo as e.g. '14GB RAM' (GiB, rounded); None if unreadable."""
+    try:
+        for line in _MEMINFO_PATH.read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                kib = int(line.split()[1])
+                return f"{round(kib / 1024 / 1024)}GB RAM"
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def _hardware_string() -> str:
-    """Build a human-readable hardware description string."""
+    """Hardware description for the ``hardware`` param.
+
+    GPU/RAM may be overridden with $APCL_GPU_NAME / $APCL_RAM_GB. RAM otherwise comes from
+    /proc/meminfo. If it cannot be read, the documented reference string is returned.
+    """
+    ram = os.getenv("APCL_RAM_GB") or _ram_gb_label()
+    if ram is None:
+        return _FALLBACK_HARDWARE
     gpu_name = os.getenv("APCL_GPU_NAME", "RTX 4060 8GB VRAM")
-    ram_gb = os.getenv("APCL_RAM_GB", "16GB RAM")
-    os_desc = f"{platform.system()} {platform.release()}"
-    return f"{gpu_name}, {ram_gb}, {os_desc}"
+    return f"{gpu_name}, {ram}, Ubuntu 24.04 native"
 
 
 ARTIFACT_ROOT_ENV = "APCL_MLFLOW_ARTIFACT_ROOT"
@@ -174,21 +194,67 @@ def archive_run(run_id: str) -> None:
     logger.info("Run %s archived.", run_id)
 
 
+MIN_MAP50_GAIN_PP = 0.5  # the design notes: +0.5 absolute percentage points of mAP50
+
+
+def _check_fraction(name: str, value: float) -> None:
+    if not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
+        raise ValueError(
+            f"{name} must be a fraction in [0, 1] (e.g. 0.505 for 50.5% mAP50), got {value!r}"
+        )
+
+
 def create_promotion_run(
     experiment_name: str,
     source_run_id: str,
-    val_map: float,
-    latency_ms: float,
+    baseline_map50: float,
+    candidate_map50: float,
+    p99_latency_ms: float,
+    latency_budget_ms: float,
     carla_pass: bool,
     rollback_artifact_path: str,
 ) -> str:
-    """Create a separate promotion run per mlflow-tracking rules.
+    """Create a separate promotion run, enforcing the design notes.
+
+    Args:
+        baseline_map50: production model mAP50 on the official KITTI val split, FRACTION 0-1.
+        candidate_map50: candidate mAP50 on the same split/protocol, FRACTION 0-1.
+        p99_latency_ms: candidate p99 latency (batch=1, FP16, RTX 4060, >=100 passes after
+            10 warmup), milliseconds.
+        latency_budget_ms: p99 budget from the design notes for this model, milliseconds.
+
+    Raises:
+        ValueError: any criterion fails (mAP50 gain < +0.5 pp absolute, p99 over budget,
+            CARLA not passed, rollback artifact missing) or inputs are out of range.
 
     Returns the new run_id.
     """
     require_experiment_prefix(experiment_name)
+    _check_fraction("baseline_map50", baseline_map50)
+    _check_fraction("candidate_map50", candidate_map50)
+    if not latency_budget_ms > 0 or not p99_latency_ms > 0:
+        raise ValueError(
+            f"latency budget and p99 must be positive ms, got budget={latency_budget_ms!r}, "
+            f"p99={p99_latency_ms!r}"
+        )
+
+    failures: list[str] = []
+    delta_pp = round((candidate_map50 - baseline_map50) * 100.0, 9)
+    if delta_pp < MIN_MAP50_GAIN_PP - 1e-9:
+        failures.append(
+            f"mAP50 gain {delta_pp:+.3f} pp is below the required +{MIN_MAP50_GAIN_PP} pp "
+            f"(baseline {baseline_map50:.4f}, candidate {candidate_map50:.4f})"
+        )
+    if p99_latency_ms > latency_budget_ms:
+        failures.append(
+            f"p99 latency {p99_latency_ms:.2f} ms exceeds the budget {latency_budget_ms:.2f} ms"
+        )
     if not carla_pass:
-        raise ValueError("CARLA test did not pass — promotion gate failed.")
+        failures.append("CARLA held-out scenario did not pass")
+    if not Path(rollback_artifact_path).is_file():
+        failures.append(f"rollback artifact not found: {rollback_artifact_path}")
+    if failures:
+        raise ValueError("promotion gate failed: " + "; ".join(failures))
 
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
     mlflow.set_tracking_uri(tracking_uri)
@@ -203,7 +269,13 @@ def create_promotion_run(
         run_name="promotion",
         tags={"promotion": "true", "source_run_id": source_run_id},
     ) as run:
-        mlflow.log_metrics({"val_map": val_map, "latency_ms": latency_ms})
+        mlflow.log_artifact(rollback_artifact_path)  # rollback plan BEFORE promoting
+        mlflow.log_metrics({
+            "baseline_map50": baseline_map50,
+            "candidate_map50": candidate_map50,
+            "map50_delta_pp": delta_pp,
+            "p99_latency_ms": p99_latency_ms,
+            "latency_budget_ms": latency_budget_ms,
+        })
         mlflow.log_param("carla_pass", str(carla_pass))
-        mlflow.log_artifact(rollback_artifact_path)
         return run.info.run_id
