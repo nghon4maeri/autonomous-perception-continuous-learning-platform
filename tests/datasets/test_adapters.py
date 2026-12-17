@@ -71,6 +71,10 @@ class TestKITTIDetectionAdapter:
         (self.root / "training" / "velodyne").mkdir(parents=True)
         (self.root / "training" / "calib").mkdir(parents=True)
         (self.root / "training" / "label_2").mkdir(parents=True)
+        # Split lists (3DOP-style ImageSets) — the adapter reads splits from these files
+        (self.root / "ImageSets").mkdir()
+        (self.root / "ImageSets" / "train.txt").write_text("000000\n")
+        (self.root / "ImageSets" / "val.txt").write_text("000001\n")
         write_fake_png(self.root / "training" / "image_2" / "000000.png")
         write_fake_bin(self.root / "training" / "velodyne" / "000000.bin")
         # Minimal calib
@@ -270,6 +274,9 @@ class TestAdapterContract:
             (root / "training" / "calib").mkdir(parents=True)
             (root / "training" / "label_2").mkdir(parents=True)
             (root / "training" / "velodyne").mkdir(parents=True)
+            (root / "ImageSets").mkdir()
+            (root / "ImageSets" / "train.txt").write_text("000000\n")
+            (root / "ImageSets" / "val.txt").write_text("000001\n")
 
             a1 = KITTIDetectionAdapter(root, split="val")
             a2 = KITTIDetectionAdapter(root, split="val")

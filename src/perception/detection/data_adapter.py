@@ -1,15 +1,15 @@
 """KITTI → YOLO format adapter for 2D detection training.
 
 Converts KITTI detection annotations to the directory structure expected by
-the ultralytics training pipeline. Uses the official Chen et al. 2015 split
-(already encoded in KITTIDetectionAdapter) — never creates random frame splits.
+the ultralytics training pipeline. Uses the Chen et al. 2015 (3DOP) split
+(read by KITTIDetectionAdapter from <root>/ImageSets/{train,val}.txt) — never creates random frame splits.
 
 Output layout::
 
     {output_dir}/
       images/
-        train/   # symlinks → training/image_2/{000000-003711}.png
-        val/     # symlinks → training/image_2/{003712-007480}.png
+        train/   # symlinks → training/image_2/ (indices from ImageSets/train.txt)
+        val/     # symlinks → training/image_2/ (indices from ImageSets/val.txt)
       labels/
         train/   # generated YOLO .txt files
         val/

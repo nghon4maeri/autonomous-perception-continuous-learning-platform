@@ -31,6 +31,7 @@ Reference: https://www.cvlibs.net/datasets/kitti/
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -52,13 +53,7 @@ KITTI_CLASSES = [
     "Cyclist", "Tram", "Misc", "DontCare",
 ]
 
-# KITTI official train/val split (by frame index from the 7481 training samples)
-# This is a commonly used split — the official test labels are withheld.
-# Source: Chen et al. 2015 (3DOP). Using this split preserves consistency.
-KITTI_DETECTION_SPLIT = {
-    "train": list(range(0, 3712)),
-    "val":   list(range(3712, 7481)),
-}
+_INDEX_RE = re.compile(r"^\d{6}$")
 
 
 class KITTIDetectionAdapter(DatasetAdapter):
@@ -73,18 +68,62 @@ class KITTIDetectionAdapter(DatasetAdapter):
         return "1.0"
 
     def list_sequences(self) -> list[str]:
-        """KITTI detection has no sequences — frames are independent.
+        """Return the frame indices (6-digit strings) of the current split.
 
-        Returns frame indices as string IDs (zero-padded to 6 digits).
-        Split is enforced at the frame level here because KITTI detection
-        frames are independent drive snippets — adjacent frames in the
-        official dataset do NOT come from the same continuous sequence.
+        KITTI detection has no sequence structure in its files: the 7481 training
+        images are sampled from raw drives, so ADJACENT INDICES CAN COME FROM THE SAME
+        DRIVE and share scene, lighting and camera pose. Splitting by index range
+        therefore leaks drives between train and val.
 
-        IMPORTANT: for tracking task, use KITTITrackingAdapter instead,
-        which enforces sequence-level splits.
+        The split is read from ``<root>/ImageSets/{split}.txt`` (one 6-digit index per
+        line): the Chen et al. 2015 (3DOP) train/val lists, which are interleaved
+        indices that are not contiguous ranges. For train/val both lists are loaded and
+        must be disjoint. ``test`` uses ``ImageSets/test.txt`` if present, otherwise
+        the sorted stems of ``testing/image_2``.
+
+        IMPORTANT: for the tracking task use KITTITrackingAdapter, which splits at
+        sequence level.
         """
-        indices = KITTI_DETECTION_SPLIT.get(self.split, [])
-        return [f"{i:06d}" for i in indices]
+        if self.split in ("train", "val"):
+            train = self._read_split_list("train")
+            val = self._read_split_list("val")
+            overlap = sorted(set(train) & set(val))
+            if overlap:
+                shown = ", ".join(overlap[:10]) + (" ..." if len(overlap) > 10 else "")
+                raise ValueError(
+                    f"KITTI train/val split lists overlap in {len(overlap)} indices "
+                    f"(e.g. {shown}); ImageSets/train.txt and val.txt must be disjoint."
+                )
+            return train if self.split == "train" else val
+        test_list = self.root / "ImageSets" / "test.txt"
+        if test_list.exists():
+            return self._read_split_list("test")
+        image_dir = self.root / "testing" / "image_2"
+        if not image_dir.exists():
+            raise FileNotFoundError(
+                f"No ImageSets/test.txt and no {image_dir}; cannot list the KITTI test split."
+            )
+        return sorted(p.stem for p in image_dir.glob("*.png"))
+
+    def _read_split_list(self, split: str) -> list[str]:
+        path = self.root / "ImageSets" / f"{split}.txt"
+        if not path.exists():
+            raise FileNotFoundError(
+                f"KITTI split list not found: {path}. The detection split is read from "
+                f"<root>/ImageSets/{{train,val}}.txt (the Chen et al. 2015 / 3DOP train/val "
+                f"lists, e.g. as distributed with 3DOP, MonoDLE or OpenPCDet ImageSets). "
+                f"Download them and place them under <root>/ImageSets/; index ranges are "
+                f"NOT an acceptable substitute."
+            )
+        indices: list[str] = []
+        for line in path.read_text().splitlines():
+            idx = line.strip()
+            if not idx:
+                continue
+            if not _INDEX_RE.match(idx):
+                raise ValueError(f"{path}: malformed frame index {idx!r} (expected 6 digits)")
+            indices.append(idx)
+        return indices
 
     def num_frames(self, sequence_id: str) -> int:
         return 1  # detection task: one "sequence" = one frame
