@@ -53,3 +53,40 @@ def test_smoke_logs_one_run_per_tracker(tmp_path, monkeypatch, capsys):
 
 def test_real_mode_requires_root(capsys):
     assert _load().main([]) == 2
+
+
+def test_default_tracker_configs_are_the_shipped_yamls():
+    mod = _load()
+    assert mod.DEFAULT_TRACKER_CONFIGS["bytetrack"].name == "bytetrack_kitti.yaml"
+    assert mod.DEFAULT_TRACKER_CONFIGS["ocsort"].name == "ocsort_kitti.yaml"
+    assert all(p.is_file() for p in mod.DEFAULT_TRACKER_CONFIGS.values())
+
+
+def test_resolve_tracker_config_default_override_and_none(tmp_path):
+    mod = _load()
+    assert mod.resolve_tracker_config("bytetrack", None) == mod.DEFAULT_TRACKER_CONFIGS["bytetrack"]
+    custom = tmp_path / "c.yaml"
+    custom.write_text("track_thresh: 0.3\n")
+    assert mod.resolve_tracker_config("bytetrack", [f"bytetrack={custom}"]) == custom
+    # other trackers keep their default when only one is overridden
+    assert mod.resolve_tracker_config("ocsort", [f"bytetrack={custom}"]) == mod.DEFAULT_TRACKER_CONFIGS["ocsort"]
+    with pytest.raises(ValueError):
+        mod.resolve_tracker_config("bytetrack", ["no-equals-sign"])
+
+
+@pytest.mark.integration
+def test_eval_tracking_passes_config_to_tracker(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLFLOW_DISABLE_AGENT_HINT", "1")
+    mod = _load()
+    seen = {}
+    real = mod.run_tracker_on_split
+
+    def spy(name, adapter, cache, root, config_path=None, **kw):
+        seen[name] = config_path
+        return real(name, adapter, cache, root, config_path=config_path, **kw)
+
+    monkeypatch.setattr(mod, "run_tracker_on_split", spy)
+    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    assert mod.main(["--smoke", "--out-dir", str(tmp_path / "out"), "--mlflow-uri", uri]) == 0
+    assert seen["bytetrack"] == mod.DEFAULT_TRACKER_CONFIGS["bytetrack"]
+    assert seen["ocsort"] == mod.DEFAULT_TRACKER_CONFIGS["ocsort"]

@@ -62,9 +62,24 @@ EXPERIMENT = "apcl/track-a/kitti-tracking"
 SMOKE_EXPERIMENT = "apcl/track-a/smoke-tracking"
 TRACKERS = ("bytetrack", "ocsort")
 CLASSES = ("car", "pedestrian")
+DEFAULT_TRACKER_CONFIGS = {
+    "bytetrack": REPO_ROOT / "configs" / "tracking" / "bytetrack_kitti.yaml",
+    "ocsort": REPO_ROOT / "configs" / "tracking" / "ocsort_kitti.yaml",
+}
 BANNER = "SMOKE ONLY — synthetic fixture, numbers are meaningless, never copy to baseline.json"
 
 logger = logging.getLogger("eval_tracking")
+
+
+def resolve_tracker_config(name: str, overrides: list[str] | None) -> Path | None:
+    """Config YAML for tracker ``name``: an override ``name=path`` wins, else the shipped default."""
+    for item in overrides or []:
+        key, sep, value = item.partition("=")
+        if not sep or not key or not value:
+            raise ValueError(f"--tracker-config must be NAME=PATH, got '{item}'")
+        if key == name:
+            return Path(value)
+    return DEFAULT_TRACKER_CONFIGS.get(name)
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -84,6 +99,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--detections", type=Path, help="cached detections JSON (read, or written if absent)")
     p.add_argument("--detector", type=Path, help="local YOLO weights used only if --detections is absent")
     p.add_argument("--trackers", nargs="+", default=list(TRACKERS))
+    p.add_argument(
+        "--tracker-config", action="append", metavar="NAME=PATH",
+        help="override a tracker's boxmot YAML (repeatable, e.g. ocsort=my.yaml); default: "
+             "configs/tracking/<name>_kitti.yaml",
+    )
     p.add_argument("--out-dir", type=Path, help="results directory (default: a temp dir)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--profile", default="local-dev")
@@ -96,9 +116,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _effective_config_file(tracker_name: str, out_dir: Path) -> Path:
+def _effective_config_file(tracker_name: str, out_dir: Path, config_path: Path | None = None) -> Path:
     """Write the tracker's effective boxmot config as JSON (for hashing and as an artifact)."""
-    inner = TrackerFactory.create(tracker_name, class_names=[])._inner
+    inner = TrackerFactory.create(tracker_name, class_names=[], config_path=config_path)._inner
     path = out_dir / "configs" / f"{tracker_name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(inner.config.to_dict(), sort_keys=True, indent=2))
@@ -164,8 +184,10 @@ def main(argv: list[str] | None = None) -> int:
     dets_sha = file_sha256(dets_path)
 
     trackers_root = out_dir / "trackers"
+    cfg_paths = {n: resolve_tracker_config(n, args.tracker_config) for n in args.trackers}
     for name in args.trackers:
-        run_tracker_on_split(name, adapter, cache, trackers_root)
+        logger.info("tracker %s config: %s", name, cfg_paths[name] or "(boxmot defaults)")
+        run_tracker_on_split(name, adapter, cache, trackers_root, config_path=cfg_paths[name])
     results = evaluate_kitti_tracking(
         adapter.root / "training", trackers_root, args.trackers, split=split, classes=CLASSES
     )
@@ -191,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in args.trackers:
         metrics_json = out_dir / f"metrics_{name}.json"
         metrics_json.write_text(json.dumps(results[name], indent=2, sort_keys=True))
-        cfg_file = _effective_config_file(name, out_dir)
+        cfg_file = _effective_config_file(name, out_dir, cfg_paths[name])
         if use_mlflow:
             with start_apcl_run(
                 experiment, f"{name}-{split}", track="A", dataset=adapter.dataset_id,

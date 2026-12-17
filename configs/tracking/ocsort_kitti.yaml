@@ -1,30 +1,16 @@
-# OC-SORT (Observation-Centric SORT) config for KITTI tracking benchmark
-# Reference: Cao et al. "Observation-Centric SORT: Rethinking SORT for Robust Multi-Object Tracking" (ECCV 2022)
+# OC-SORT config for KITTI tracking benchmark, keys are boxmot 26.0.0 OcSortConfig fields.
+# Reference: Cao et al. "Observation-Centric SORT" (ECCV 2022)
+# Loaded by TrackerFactory.create("ocsort", config_path=...); unknown keys raise ValueError.
+#
+# Old key -> new key:
+#   tracker_type  -> dropped (the tracker is chosen by name in TrackerFactory)
+#   det_thresh, max_age, min_hits, iou_threshold, use_byte, delta_t, inertia -> same names
+#   frame_rate    -> dropped (boxmot OcSort takes no frame rate; KITTI is 10 Hz)
 
-tracker_type: ocsort
-
-# --- Detection thresholds ---
-det_thresh: 0.45            # min detection confidence for OC-SORT association
-
-# --- Track lifecycle ---
-max_age: 30                 # frames before a lost track is deleted (10 Hz → 3 seconds)
-min_hits: 3                 # min consecutive detections before track is confirmed
-
-# --- IoU matching ---
-iou_threshold: 0.3          # lower than ByteTrack — OC-SORT compensates with velocity
-
-# --- OC-SORT specific: Observation-Centric momentum ---
-# OC-SORT corrects the Kalman state using re-found observations, not just predictions.
-# This handles non-linear motion (e.g. turning vehicles, cyclists) better than SORT.
-use_byte: True              # enable BYTE-like second-stage association (hybrid mode)
-delta_t: 3                  # number of frames to look back for velocity estimation
-
-# --- Kalman filter ---
-inertia: 0.2                # momentum weight for velocity smoothing (0=no momentum)
-
-# --- KITTI notes ---
-# OC-SORT generally outperforms ByteTrack on:
-# - Pedestrians making sudden direction changes
-# - Cyclists weaving between cars
-# Use ByteTrack for Car class (linear motion), OC-SORT for Ped/Cyclist
-frame_rate: 10
+det_thresh: 0.45       # min detection confidence
+max_age: 30            # frames before a lost track is deleted (10 Hz -> 3 s)
+min_hits: 3            # detections before a track is confirmed
+iou_threshold: 0.3     # association IoU gate
+use_byte: true         # BYTE-like second-stage association
+delta_t: 3             # lookback frames for velocity estimation
+inertia: 0.2           # velocity momentum weight

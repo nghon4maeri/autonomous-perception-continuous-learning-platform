@@ -1,29 +1,27 @@
-# ByteTrack config for KITTI tracking benchmark
+# ByteTrack config for KITTI tracking benchmark, keys are boxmot 26.0.0 ByteTrackConfig fields.
 # Reference: Zhang et al. "ByteTrack: Multi-Object Tracking by Associating Every Detection Box" (ECCV 2022)
+# Loaded by TrackerFactory.create("bytetrack", config_path=...); unknown keys raise ValueError.
+#
+# Old key -> new key:
+#   tracker_type        -> dropped (the tracker is chosen by name in TrackerFactory, not by the YAML)
+#   track_high_thresh   -> track_thresh
+#   track_low_thresh    -> min_conf
+#   new_track_thresh    -> dropped (boxmot has no separate new-track threshold; it uses track_thresh)
+#   track_buffer        -> max_lost_frames (also max_age, used by the Kalman track state)
+#   match_thresh        -> match_thresh
+#   second_match_thresh -> second_match_thresh
+#   frame_rate          -> dropped (boxmot ByteTrack takes no frame rate; KITTI is 10 Hz, so
+#                          the 30-frame buffer is 3 s of memory)
 
-tracker_type: bytetrack
+# high-confidence detections (first-stage association, also starts new tracks)
+track_thresh: 0.5
+# low-confidence detections (BYTE second stage recovers occluded objects)
+min_conf: 0.1
 
-# --- Detection thresholds ---
-# high_thresh: detections above this go to first-stage association
-# low_thresh:  detections between low_thresh and high_thresh go to second-stage
-#              (the key idea of BYTE — recover occluded objects from low-conf dets)
-track_high_thresh: 0.5
-track_low_thresh: 0.1
-new_track_thresh: 0.6       # min confidence to start a new track
+# frames to keep a lost track alive before deletion
+max_lost_frames: 30
+max_age: 30
 
-# --- Track lifecycle ---
-track_buffer: 30            # frames to keep a lost track alive before deletion
-                            # KITTI tracking is at 10 Hz → 3 seconds of memory
-
-# --- Hungarian matching ---
-match_thresh: 0.8           # IoU threshold for first-stage matching
-second_match_thresh: 0.5    # IoU threshold for second-stage (low-conf) matching
-
-# --- Kalman filter motion model ---
-# KITTI sequences have forward-moving vehicles; standard constant-velocity model
-frame_rate: 10              # KITTI LiDAR+Camera sync rate (Hz)
-
-# --- KITTI-specific notes ---
-# - Car class: use higher track_high_thresh (cars are well-detected by YOLOv8n)
-# - Pedestrian: may need lower thresh due to small appearance
-# - Cyclist: similar to pedestrian, low-conf detections important for BYTE second stage
+# Hungarian matching thresholds
+match_thresh: 0.8
+second_match_thresh: 0.5

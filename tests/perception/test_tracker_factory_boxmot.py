@@ -118,3 +118,22 @@ def test_botsort_yaml_use_embeddings_true_without_reid_is_overridden(tmp_path):
 def test_unknown_tracker_still_rejected():
     with pytest.raises(ValueError, match="Unknown tracker"):
         TrackerFactory.create("sort", class_names=CLASSES)
+
+
+# --- shipped KITTI configs (Task 1.7) ---
+_CFG_DIR = __import__("pathlib").Path(__file__).resolve().parents[2] / "configs" / "tracking"
+
+
+@pytest.mark.parametrize("name,file", [("bytetrack", "bytetrack_kitti.yaml"), ("ocsort", "ocsort_kitti.yaml")])
+def test_shipped_kitti_yaml_loads_through_factory(name, file):
+    tracker = TrackerFactory.create(name, class_names=CLASSES, config_path=_CFG_DIR / file)
+    cfg = tracker._inner.config
+    default = type(cfg)()
+    assert cfg != default  # the YAML really changed something
+
+
+def test_shipped_yaml_with_legacy_key_still_raises(tmp_path):
+    cfg = tmp_path / "legacy.yaml"
+    cfg.write_text((_CFG_DIR / "bytetrack_kitti.yaml").read_text() + "\nframe_rate: 10\n")
+    with pytest.raises(ValueError, match="frame_rate"):
+        TrackerFactory.create("bytetrack", class_names=CLASSES, config_path=cfg)
