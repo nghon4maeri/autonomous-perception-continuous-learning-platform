@@ -1,0 +1,539 @@
+"""Replay a dataset adapter's sequences into Kafka (Plan 13 task 1.1).
+
+Flow per frame::
+
+    SensorFrame (file:// URIs)
+      -> validate_sensor_frame(allow_ingestion_frames=True)   [replay IS ingestion]
+      -> ObjectStore.put_file()  (local file -> s3://apcl-raw/... object_uri, Bronze, immutable)
+      -> apcl.sensor.camera / apcl.sensor.lidar message (timestamp = ORIGINAL frame timestamp)
+
+Rules enforced here:
+- Sequences are replayed one after another, never interleaved; pacing restarts per sequence.
+- Frame k is due at ``t_start + (ts_k - ts_0) * time_scale / speed`` (``speed=inf``: no waiting).
+  ``time_scale`` converts timestamp units to seconds (KITTI/CARLA pseudo-timestamps are frame
+  indices: 0.1 means 10 Hz). Late frames are never "caught up" faster than their due time;
+  the lag is reported in ``ReplayStats.max_lag_s``.
+- Timestamps must not decrease within a sequence (ValueError).
+- Frames failing validation are dead-lettered (``apcl.pipeline.dlq``) and nothing is uploaded.
+- LiDAR whose coordinate_frame is not ``lidar`` (e.g. CARLA's still left-handed ``carla_world``)
+  is NOT published: unconverted Unreal data must not enter Kafka. Camera messages still go out.
+
+CLI::
+
+    python -m src.platform.ingestion.replay_producer --dataset carla --root /data/carla \
+        --dry-run --speed inf
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import tempfile
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from datasets.adapters.schema import CoordinateFrame, SensorFrame
+from datasets.adapters.uri import uri_to_local_path
+from datasets.adapters.validation import validate_sensor_frame
+
+from .kafka_producer import TOPICS
+from .schemas import MessageSchemaError, build_camera_message, build_lidar_message, validate_message
+
+logger = logging.getLogger(__name__)
+
+RAW_BUCKET = "apcl-raw"
+_PENDING_URI = f"s3://{RAW_BUCKET}/pending"  # placeholder for pre-upload validation
+
+
+# --------------------------------------------------------------------------- object stores
+
+
+class ObjectStore(Protocol):
+    """Where replayed sensor files live. Objects are immutable and content-addressed."""
+
+    def put_file(self, local_path: Path, *, dataset_id: str, source: str) -> str:
+        """Store the file and return its ``s3://`` object URI."""
+        ...
+
+    def local_path(self, uri: str) -> Path:
+        """Resolve an ``object_uri`` produced by this store to a readable local file."""
+        ...
+
+
+class InMemoryObjectStore:
+    """Offline store: no bytes are copied, URIs map back to the original local files.
+
+    URI layout: ``s3://apcl-raw/{dataset_id}/{source}/{sha256[:8]}/{filename}``.
+    """
+
+    def __init__(self) -> None:
+        self._paths: dict[str, Path] = {}
+
+    def put_file(self, local_path: Path, *, dataset_id: str, source: str) -> str:
+        path = Path(local_path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:8]
+        uri = f"s3://{RAW_BUCKET}/{dataset_id}/{source}/{digest}/{path.name}"
+        self._paths.setdefault(uri, path)
+        return uri
+
+    def local_path(self, uri: str) -> Path:
+        try:
+            return self._paths[uri]
+        except KeyError:
+            raise KeyError(f"Unknown object_uri (not stored by this store): {uri}") from None
+
+
+class BronzeObjectStore:
+    """MinIO Bronze store (apcl-raw) backed by ``BronzeWriter`` (content-addressed, immutable).
+
+    ``put_file``'s ``dataset_id``/``source`` always win: the writer given at construction is
+    only reused when it targets the same pair, otherwise a writer for that pair is created.
+    """
+
+    def __init__(self, writer: Any = None) -> None:
+        self._writers: dict[tuple[str, str], Any] = {}
+        if writer is not None:
+            self._writers[(writer.dataset_id, writer.source)] = writer
+        self._paths: dict[str, Path] = {}
+
+    def _writer_for(self, dataset_id: str, source: str) -> Any:
+        key = (dataset_id, source)
+        if key not in self._writers:
+            from src.platform.storage.bronze_writer import BronzeWriter
+
+            self._writers[key] = BronzeWriter(dataset_id=dataset_id, source=source)
+        return self._writers[key]
+
+    def put_file(self, local_path: Path, *, dataset_id: str, source: str) -> str:
+        path = Path(local_path)
+        result = self._writer_for(dataset_id, source).write_bytes(path.read_bytes(), path.name)
+        uri = result.object_uri or f"s3://{RAW_BUCKET}/{result.key}"
+        self._paths.setdefault(uri, path)
+        return uri
+
+    def local_path(self, uri: str) -> Path:
+        try:
+            return self._paths[uri]
+        except KeyError:
+            raise KeyError(f"Unknown object_uri (not uploaded by this store): {uri}") from None
+
+
+# --------------------------------------------------------------------------- replay
+
+
+@dataclass
+class ReplayStats:
+    sequence_id: str
+    frames: int  # frames read from the adapter (including dropped ones)
+    messages: int  # camera + lidar messages published
+    dropped: int  # frames dead-lettered (validation failed)
+    max_lag_s: float  # worst lateness vs. the pacing schedule (0.0 = never late)
+    undelivered: int = 0  # messages not confirmed delivered by the final flush
+
+
+def _safe(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "x"
+
+
+class ReplayProducer:
+    """Replays adapter sequences into Kafka with timestamp-faithful pacing.
+
+    Args:
+        adapter: DatasetAdapter (list_sequences_capped / iter_frames / dataset_id).
+        producer: SensorProducer-like (publish_camera, publish_lidar, publish_dlq, flush).
+        object_store: Where sensor files are put; their s3:// URIs go in ``object_uri``.
+        speed: Playback speed multiplier (>0); ``math.inf`` = as fast as possible.
+        time_scale: Seconds per timestamp unit (>0); 0.1 for frame-index timestamps at 10 Hz.
+        source: Bronze ``source`` segment of the object key.
+        clock / sleep: Injectable for deterministic tests.
+    """
+
+    def __init__(
+        self,
+        adapter: Any,
+        producer: Any,
+        object_store: ObjectStore,
+        *,
+        speed: float = 1.0,
+        time_scale: float = 1.0,
+        source: str = "replay",
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if not speed > 0:
+            raise ValueError(f"speed must be > 0 (use math.inf for no pacing), got {speed}")
+        if not time_scale > 0:
+            raise ValueError(f"time_scale must be > 0, got {time_scale}")
+        self.adapter = adapter
+        self.producer = producer
+        self.object_store = object_store
+        self.speed = speed
+        self.time_scale = time_scale
+        self.source = source
+        self._clock = clock
+        self._sleep = sleep
+        self._staging: Path | None = None
+
+    # ------------------------------------------------------------------ staging
+
+    def _stage(self, src: Path, name: str) -> Path:
+        """Give the file a unique, descriptive object name (sequence_frame_sensor.ext).
+
+        Object keys are content-addressed, so two sensors with identical bytes and the same
+        file name (e.g. cam2/000000.png and cam3/000000.png) would collapse onto one URI.
+        The staged entry is a symlink (copy fallback) living until interpreter exit, so URIs
+        stay resolvable via ``object_store.local_path`` after the replay.
+        """
+        if self._staging is None:
+            self._staging = Path(tempfile.mkdtemp(prefix="apcl-replay-"))
+            atexit.register(shutil.rmtree, self._staging, ignore_errors=True)
+        root = self._staging.resolve()
+        dst = root / name
+        # Lexical containment check (never resolve dst: it may be a planted link).
+        if (
+            not name
+            or name in (".", "..")
+            or os.path.normpath(dst) != str(dst)
+            or Path(os.path.normpath(dst)).parent != root
+        ):
+            raise ValueError(f"staging name escapes the staging directory: {name!r}")
+        for attempt in (1, 2):
+            if os.path.lexists(dst):
+                dst.unlink()  # remove the link/file itself; never write through it
+            try:
+                os.symlink(src.resolve(), dst)
+                return dst
+            except FileExistsError:
+                if attempt == 2:
+                    raise
+            except OSError:
+                shutil.copy2(src, dst)  # dst was unlinked above, so nothing is followed
+                return dst
+        return dst  # pragma: no cover
+
+    # ------------------------------------------------------------------ one sequence
+
+    def replay_sequence(self, sequence_id: str) -> ReplayStats:
+        frames = messages = dropped = 0
+        max_lag = 0.0
+        t_start = ts0 = prev_ts = None
+        warned_lidar = False
+        undelivered = 0
+        try:
+            for frame in self.adapter.iter_frames(sequence_id):
+                ts = float(frame.timestamp)
+                frames += 1
+                if not math.isfinite(ts):
+                    dropped += 1
+                    self._dead_letter(frame, [f"timestamp is not finite: {ts}"])
+                    continue
+                if prev_ts is not None and ts < prev_ts:
+                    raise ValueError(
+                        f"Sequence {sequence_id!r}: timestamp order violated at frame "
+                        f"{frame.frame_id} ({ts} < {prev_ts}); temporal order must be preserved"
+                    )
+                prev_ts = ts
+
+                # --- pacing
+                if t_start is None:
+                    t_start, ts0 = self._clock(), ts
+                elif not math.isinf(self.speed):
+                    due = t_start + (ts - ts0) * self.time_scale / self.speed
+                    wait = due - self._clock()
+                    if wait > 0:
+                        self._sleep(wait)
+                    else:
+                        max_lag = max(max_lag, -wait)
+
+                # --- plan: validate frame AND Kafka messages, stage files; nothing uploaded yet
+                items, problems, skipped_lidar = self._plan(frame, sequence_id)
+                if skipped_lidar and not warned_lidar:
+                    logger.warning(
+                        "Sequence %s: lidar coordinate_frame=%s is not 'lidar' (unconverted "
+                        "data); lidar messages are NOT published, cameras only.",
+                        sequence_id,
+                        CoordinateFrame(frame.lidar.coordinate_frame).value,
+                    )
+                    warned_lidar = True
+                if problems:
+                    dropped += 1
+                    self._dead_letter(frame, problems)
+                    continue
+
+                # --- upload + publish
+                for kind, cam_id, staged in items:
+                    uri = self.object_store.put_file(
+                        staged, dataset_id=frame.dataset_id, source=self.source
+                    )
+                    if kind == "camera":
+                        self.producer.publish_camera(
+                            frame.sequence_id, frame.frame_id,
+                            build_camera_message(frame, cam_id, uri),
+                        )
+                    else:
+                        self.producer.publish_lidar(
+                            frame.sequence_id, frame.frame_id, build_lidar_message(frame, uri)
+                        )
+                    messages += 1
+        finally:
+            flushed = self.producer.flush()
+            undelivered = flushed if isinstance(flushed, int) else 0
+        return ReplayStats(sequence_id, frames, messages, dropped, max_lag, undelivered)
+
+    def _plan(
+        self, frame: SensorFrame, sequence_id: str
+    ) -> tuple[list[tuple[str, str | None, Path]], list[str], bool]:
+        """Everything that can fail, before any upload.
+
+        Returns (items, problems, skipped_unconverted_lidar); items are
+        (kind, camera_id, staged_path) in publish order. Any problem drops the whole frame.
+        """
+        # Replay is ingestion: ingestion-only frames (carla_world) are allowed in.
+        problems = validate_sensor_frame(frame, allow_ingestion_frames=True)
+        if problems:
+            return [], problems, False
+
+        sources: list[tuple[str, str | None, Path, str]] = []  # kind, cam, local, name
+        stem = f"{_safe(sequence_id)}_{_safe(frame.frame_id)}"
+        for cam_id, cam in frame.cameras.items():
+            local = self._local_or_none(cam.image_uri)
+            if local is None or not local.is_file():
+                problems.append(
+                    f"camera[{cam_id}] image file not found or unsupported: {cam.image_uri}"
+                )
+            else:
+                sources.append(("camera", cam_id, local, f"{stem}_{_safe(cam_id)}{local.suffix}"))
+
+        skipped_lidar = False
+        if frame.lidar is not None:
+            if CoordinateFrame(frame.lidar.coordinate_frame) is not CoordinateFrame.LIDAR:
+                skipped_lidar = True
+            else:
+                lidar_path = self._local_or_none(frame.lidar.point_cloud_uri)
+                if lidar_path is not None and lidar_path.is_file():
+                    sources.append(("lidar", None, lidar_path, f"{stem}_lidar{lidar_path.suffix}"))
+                else:
+                    logger.debug(
+                        "No lidar file for %s/%s: %s",
+                        sequence_id, frame.frame_id, frame.lidar.point_cloud_uri,
+                    )
+        if problems:
+            return [], problems, skipped_lidar
+
+        # Kafka messages must validate before anything is uploaded.
+        try:
+            for kind, cam_id, _local, _name in sources:
+                if kind == "camera":
+                    msg = build_camera_message(frame, cam_id, _PENDING_URI)
+                    validate_message(TOPICS["camera"], msg)
+                else:
+                    msg = build_lidar_message(frame, _PENDING_URI)
+                    validate_message(TOPICS["lidar"], msg)
+        except MessageSchemaError as exc:
+            return [], [str(exc)], skipped_lidar
+
+        items: list[tuple[str, str | None, Path]] = []
+        try:
+            for kind, cam_id, local, name in sources:
+                items.append((kind, cam_id, self._stage(local, name)))
+        except ValueError as exc:
+            return [], [str(exc)], skipped_lidar
+        return items, [], skipped_lidar
+
+    @staticmethod
+    def _local_or_none(uri: str) -> Path | None:
+        if "#" in uri:  # container formats (e.g. Waymo) are not plain files
+            return None
+        try:
+            return uri_to_local_path(uri)
+        except ValueError:
+            return None
+
+    def _dead_letter(self, frame: SensorFrame, problems: list[str]) -> None:
+        logger.warning(
+            "Dropping frame %s/%s: %s", frame.sequence_id, frame.frame_id, "; ".join(problems)
+        )
+        ts = float(frame.timestamp)
+        payload = {
+            "dataset_id": frame.dataset_id,
+            "sequence_id": frame.sequence_id,
+            "frame_id": frame.frame_id,
+            "timestamp": ts if math.isfinite(ts) else str(ts),
+            "issues": list(problems),
+        }
+        self.producer.publish_dlq(
+            TOPICS["camera"], payload, "validation_failed: " + "; ".join(problems)
+        )
+
+    # ------------------------------------------------------------------ many sequences
+
+    def replay(self, sequence_ids: Sequence[str] | None = None) -> list[ReplayStats]:
+        """Replay sequences strictly one after another (default: the profile-capped list)."""
+        ids = list(sequence_ids) if sequence_ids is not None else self.adapter.list_sequences_capped()
+        return [self.replay_sequence(seq) for seq in ids]
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+class _DryRunProducer:
+    """Validates and counts messages; sends nothing (no confluent_kafka, no broker)."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+
+    def _count(self, topic: str, payload: dict[str, Any]) -> None:
+        validate_message(topic, payload)
+        self.counts[topic] = self.counts.get(topic, 0) + 1
+
+    def publish_camera(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
+        self._count(TOPICS["camera"], payload)
+
+    def publish_lidar(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
+        self._count(TOPICS["lidar"], payload)
+
+    def publish_dlq(
+        self, original_topic: str, original_payload: dict[str, Any], error: str, retry_count: int = 0
+    ) -> None:
+        self.counts[TOPICS["dlq"]] = self.counts.get(TOPICS["dlq"], 0) + 1
+
+    def flush(self, timeout: float = 10.0) -> int:
+        return 0
+
+
+def _build_adapter(dataset: str, root: Path, split: str, profile: str) -> Any:
+    if dataset == "carla":
+        from datasets.adapters.carla.adapter import CARLAAdapter
+
+        return CARLAAdapter(root, split=split, profile=profile)
+    from datasets.adapters.kitti.adapter import KITTITrackingAdapter
+
+    return KITTITrackingAdapter(root, split=split, profile=profile)
+
+
+class _TimeScaleError(ValueError):
+    pass
+
+
+def _resolve_time_scale(args: argparse.Namespace, adapter: Any) -> float:
+    """--time-scale if given, else a per-dataset default (frame-index timestamps need one)."""
+    if args.time_scale is not None:
+        return args.time_scale
+    if args.dataset == "kitti_tracking":
+        return 0.1  # KITTI tracking: frame index at 10 Hz
+    # carla: timestamps are frame numbers; the step is the simulator's fixed_delta_seconds.
+    ids = args.sequence if args.sequence else adapter.list_sequences_capped()
+    deltas: set[float] = set()
+    for seq in ids:
+        meta = Path(adapter.root) / seq / "metadata.json"
+        try:
+            value = json.loads(meta.read_text()).get("fixed_delta_seconds")
+        except (OSError, ValueError):
+            value = None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            deltas.add(float(value))
+        else:
+            deltas.add(math.nan)
+    if len(deltas) == 1 and not math.isnan(next(iter(deltas))):
+        return next(iter(deltas))
+    if math.isinf(args.speed):
+        return 1.0  # pacing is disabled, the scale is irrelevant
+    reason = "differs between runs" if len(deltas) > 1 else "is missing from metadata.json"
+    raise _TimeScaleError(
+        f"--time-scale is required for carla: 'fixed_delta_seconds' {reason} "
+        "(CARLA timestamps are frame numbers). Pass --time-scale or use --speed inf."
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="replay_producer",
+        description="Replay dataset sequences into Kafka (sensor topics) with original pacing.",
+    )
+    parser.add_argument(
+        "--dataset",
+        required=True,
+        choices=["carla", "kitti_tracking"],
+        help="Sequence-structured datasets only (KITTI detection frames are not a time series).",
+    )
+    parser.add_argument("--root", required=True, type=Path, help="Dataset root directory.")
+    parser.add_argument("--split", default="train", choices=["train", "val", "test"])
+    parser.add_argument("--profile", default="local-dev")
+    parser.add_argument(
+        "--sequence", action="append", default=None, help="Sequence id (repeatable); default: all."
+    )
+    parser.add_argument("--speed", type=float, default=1.0, help="Playback speed; 'inf' = no pacing.")
+    parser.add_argument(
+        "--time-scale",
+        type=float,
+        default=None,
+        help="Seconds per timestamp unit. Default: kitti_tracking 0.1 (10 Hz frame index); "
+        "carla: 'fixed_delta_seconds' from the runs' metadata.json (required if absent, "
+        "unless --speed inf).",
+    )
+    parser.add_argument("--source", default="replay", help="Bronze source segment.")
+    parser.add_argument(
+        "--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and count messages without Kafka or MinIO.",
+    )
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        adapter = _build_adapter(args.dataset, args.root, args.split, args.profile)
+        if args.dry_run:
+            producer: Any = _DryRunProducer()
+            store: ObjectStore = InMemoryObjectStore()
+        else:
+            from .kafka_producer import SensorProducer
+
+            producer = SensorProducer(bootstrap_servers=args.bootstrap)
+            store = BronzeObjectStore()
+        time_scale = _resolve_time_scale(args, adapter)
+        replayer = ReplayProducer(
+            adapter,
+            producer,
+            store,
+            speed=args.speed,
+            time_scale=time_scale,
+            source=args.source,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    except _TimeScaleError as exc:
+        parser.error(str(exc))
+    except FileNotFoundError as exc:
+        logger.error("%s", exc)
+        return 1
+
+    stats = replayer.replay(args.sequence)
+    for s in stats:
+        logger.info(
+            "sequence=%s frames=%d messages=%d dropped=%d max_lag_s=%.3f undelivered=%d",
+            s.sequence_id, s.frames, s.messages, s.dropped, s.max_lag_s, s.undelivered,
+        )
+    if args.dry_run:
+        logger.info("dry-run message counts: %s", producer.counts)
+    undelivered = sum(s.undelivered for s in stats)
+    if undelivered > 0:
+        logger.error("%d messages were not delivered", undelivered)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

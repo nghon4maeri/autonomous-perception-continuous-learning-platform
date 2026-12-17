@@ -1,23 +1,9 @@
 """ONNX Runtime inference + Kafka publisher for 2D detection results.
 
-Publishes to topic: apcl.inference.results
-Payload schema::
-
-    {
-        "sequence_id": str,
-        "frame_id": str,
-        "timestamp": float,
-        "model_path": str,
-        "detections": [
-            {
-                "class_id": int,
-                "class_name": str,
-                "confidence": float,
-                "bbox": [x1, y1, x2, y2]  # JSON list; Detection.bbox is a tuple; absolute pixel coords
-            },
-            ...
-        ]
-    }
+Publishes to topic: apcl.inference.results. The payload is built by
+``src.platform.ingestion.schemas.build_inference_message`` and validated against
+``docs/schemas/kafka/apcl.inference.results.schema.json`` by the producer
+(``bbox_2d`` = [x1, y1, x2, y2] absolute pixels, image plane).
 """
 
 from __future__ import annotations
@@ -33,7 +19,8 @@ import numpy as np
 from datasets.adapters.schema import SensorFrame
 from datasets.adapters.uri import uri_to_local_path
 from src.common.types import Detection
-from src.platform.ingestion.kafka_producer import SensorProducer
+from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
+from src.platform.ingestion.schemas import MessageSchemaError, build_inference_message
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +40,16 @@ class InferencePublisher:
         producer:    SensorProducer instance (from src.platform.ingestion).
         imgsz:       Input resolution used during export (must match).
         conf:        Confidence threshold for filtering detections.
+        model:       Model name reported in every message.
+        model_version: Model version reported in every message.
     """
 
     onnx_path: str | Path
     producer: SensorProducer
     imgsz: int = 640
     conf: float = _CONF_THRESHOLD
+    model: str = "yolov8n"
+    model_version: str = "unversioned"
     _sess: Any = field(init=False, default=None)
     _input_name: str = field(init=False, default="")
 
@@ -108,22 +99,22 @@ class InferencePublisher:
         outputs = self._sess.run(None, {self._input_name: blob})
         detections = self._postprocess(outputs, orig_w, orig_h)
 
-        payload = {
-            "sequence_id": frame.sequence_id,
-            "frame_id": frame.frame_id,
-            "timestamp": frame.timestamp,
-            "model_path": str(self.onnx_path),
-            "detections": [
-                {
-                    "class_id": d.class_id,
-                    "class_name": d.class_name,
-                    "confidence": round(d.confidence, 4),
-                    "bbox": [round(v, 2) for v in d.bbox],
-                }
-                for d in detections
-            ],
-        }
-        self.producer.publish_inference_result(frame.sequence_id, frame.frame_id, payload)
+        payload = build_inference_message(
+            sequence_id=frame.sequence_id,
+            frame_id=frame.frame_id,
+            timestamp=frame.timestamp,
+            model=self.model,
+            model_version=self.model_version,
+            detections=detections,
+        )
+        try:
+            self.producer.publish_inference_result(frame.sequence_id, frame.frame_id, payload)
+        except MessageSchemaError as exc:
+            logger.warning(
+                "Inference message for %s/%s failed schema validation, dead-lettered: %s",
+                frame.sequence_id, frame.frame_id, exc,
+            )
+            self.producer.publish_dlq(TOPICS["inference"], payload, str(exc))
         logger.debug("Published %d detections for %s/%s", len(detections), frame.sequence_id, frame.frame_id)
         return detections
 
