@@ -31,6 +31,7 @@ Reference: https://www.cvlibs.net/datasets/kitti/
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -54,6 +55,22 @@ KITTI_CLASSES = [
 ]
 
 _INDEX_RE = re.compile(r"^\d{6}$")
+
+logger = logging.getLogger(__name__)
+
+
+def _intrinsic_from_p2(calib: dict, source: Path | str) -> list[list[float]] | None:
+    """3x3 camera intrinsic ``[[fx,0,cx],[0,fy,cy],[0,0,1]]`` from KITTI's rectified P2.
+
+    P2 is a 3x4 projection ``K [I | t]`` where the 4th column carries the baseline
+    translation of camera 2 (``fx * tx``), not part of K; K is the left 3x3 block.
+    Returns None (and logs a warning) when P2 is absent.
+    """
+    p2 = calib.get("P2")
+    if not p2 or len(p2) != 3 or any(len(row) < 3 for row in p2):
+        logger.warning("No usable P2 in calibration %s; intrinsic_matrix will be None", source)
+        return None
+    return [list(row[:3]) for row in p2]
 
 
 class KITTIDetectionAdapter(DatasetAdapter):
@@ -137,13 +154,14 @@ class KITTIDetectionAdapter(DatasetAdapter):
         label_path = self.root / split_dir / "label_2" / f"{frame_idx}.txt"
 
         calib = self._parse_calib(calib_path)
+        intrinsic = _intrinsic_from_p2(calib, calib_path)
         annotations = self._parse_labels(label_path) if label_path.exists() else []
 
         cam2 = CameraData(
             image_uri=to_file_uri(image_path),
             width=1242,   # nominal KITTI resolution — actual may vary
             height=375,
-            intrinsic_matrix=calib.get("P2_intrinsic"),
+            intrinsic_matrix=intrinsic,
             extrinsic_matrix=calib.get("Tr_velo_to_cam_inv"),
         ) if image_path.exists() else None
 
@@ -284,6 +302,7 @@ class KITTITrackingAdapter(DatasetAdapter):
         label_path = self.root / split_dir / "label_02" / f"{sequence_id}.txt"
 
         calib = self._parse_tracking_calib(calib_path)
+        intrinsic = _intrinsic_from_p2(calib, calib_path)  # once per sequence, not per frame
         label_map = self._parse_tracking_labels(label_path)
 
         for img_path in sorted(image_dir.glob("*.png")):
@@ -293,7 +312,7 @@ class KITTITrackingAdapter(DatasetAdapter):
             cam2 = CameraData(
                 image_uri=to_file_uri(img_path),
                 width=1242, height=375,
-                intrinsic_matrix=calib.get("P2_intrinsic"),
+                intrinsic_matrix=intrinsic,
             )
             lidar = LiDARData(
                 point_cloud_uri=to_file_uri(bin_path),
