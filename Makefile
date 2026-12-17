@@ -25,7 +25,7 @@ lock:  ## Regenerate requirements/dev-cu121.txt (hash-locked, needs uv)
 		-c requirements/constraints-cu121.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
-		--index-strategy unsafe-best-match -o requirements/dev-cu121.txt
+		--index-strategy unsafe-best-match --emit-index-url -o requirements/dev-cu121.txt
 
 test:  ## Full test suite
 	$(PYTHON) -m pytest tests/
