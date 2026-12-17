@@ -5,9 +5,16 @@ Supported trackers:
   - ocsort     : Observation-Centric SORT (Cao et al. ECCV 2022)
   - botsort    : BoT-SORT with optional ReID (Aharon et al. 2022)
 
-boxmot unified API:
-  - Input  : np.ndarray (N, 6)  [x1, y1, x2, y2, conf, cls]  float32
-  - Output : np.ndarray (M, 8)  [x1, y1, x2, y2, track_id, conf, cls, orig_idx]
+boxmot 26.0.0 API (verified against the installed source and by running update()):
+  - Classes : boxmot.ByteTrack, boxmot.OcSort, boxmot.BotSort
+  - Ctor    : ``(config: XConfig | None = None, *, kalman=None, **BoxTrackerOptions)``;
+              BoxTrackerOptions = class_ids, class_names, per_class, is_obb,
+              mask_guidance, edgetam. There is NO ``device`` and NO ``yaml_file``.
+              BotSort additionally takes ``reid: ReIDConfig | AppearanceEncoder | None``.
+  - Configs : boxmot.ByteTrackConfig / OcSortConfig / BotSortConfig, frozen dataclasses
+              (``TrackerConfig.from_mapping`` builds them from a dict).
+  - Input   : np.ndarray (N, 6)  [x1, y1, x2, y2, conf, cls]  float32
+  - Output  : np.ndarray (M, 8)  float64 [x1, y1, x2, y2, track_id, conf, cls, det_ind]
 
 IMPORTANT — dataset-integrity rule:
   tracking_id MUST be a string. Never store integer track IDs in Annotation objects.
@@ -21,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from src.common.types import Detection, TrackedObject
 
@@ -110,6 +118,35 @@ class _BoxmotTracker:
         self._prev_ids = set()
 
 
+# tracker name -> (tracker class name, config class name) in boxmot 26
+_BOXMOT_NAMES = {
+    "bytetrack": ("ByteTrack", "ByteTrackConfig"),
+    "ocsort": ("OcSort", "OcSortConfig"),
+    "botsort": ("BotSort", "BotSortConfig"),
+}
+
+
+def _load_config_values(config_cls: Any, config_path: str | Path | None) -> dict[str, Any]:
+    """Read an optional flat ``key: value`` YAML file; reject unknown keys with ValueError."""
+    if config_path is None:
+        return {}
+    path = Path(config_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Tracker config not found: {path}")
+    values = yaml.safe_load(path.read_text())
+    if values is None:
+        return {}
+    if not isinstance(values, dict):
+        raise ValueError(f"Tracker config {path} must be a YAML mapping of parameter -> value")
+    unknown = sorted(set(values) - set(config_cls.fields()))
+    if unknown:
+        raise ValueError(
+            f"Unknown {config_cls.__name__} parameter(s) in {path}: {', '.join(map(str, unknown))}. "
+            f"Valid: {sorted(config_cls.fields())}"
+        )
+    return values
+
+
 class TrackerFactory:
     """Creates a boxmot tracker by name.
 
@@ -130,6 +167,11 @@ class TrackerFactory:
         device: str = "cpu",
         reid_weights: str | Path | None = None,
     ) -> _BoxmotTracker:
+        """Build a tracker.
+
+        ``device`` only reaches boxmot through ``ReIDConfig`` (BotSort with ReID weights);
+        ByteTrack and OcSort are CPU/NumPy trackers whose constructors have no device.
+        """
         name = name.lower()
         if name not in SUPPORTED_TRACKERS:
             raise ValueError(
@@ -153,33 +195,22 @@ class TrackerFactory:
         device: str,
         reid_weights: str | Path | None,
     ) -> Any:
-        kwargs: dict[str, Any] = {}
-        if device != "cpu":
-            import torch
-            kwargs["device"] = torch.device(device)
+        tracker_name, config_name = _BOXMOT_NAMES[name]
+        tracker_cls = getattr(boxmot, tracker_name)
+        config_cls = getattr(boxmot, config_name)
+        values = _load_config_values(config_cls, config_path)
 
-        if name == "bytetrack":
-            # ByteTrack: no ReID model needed — IoU-only association
-            tracker_cls = getattr(boxmot, "BYTETracker", None) or boxmot.ByteTrack
-            if config_path:
-                return tracker_cls(yaml_file=Path(config_path), **kwargs)
-            return tracker_cls(**kwargs)
+        if name != "botsort":
+            return tracker_cls(config_cls.from_mapping(values))
 
-        elif name == "ocsort":
-            tracker_cls = getattr(boxmot, "OcSort", None) or boxmot.OCSORT
-            if config_path:
-                return tracker_cls(yaml_file=Path(config_path), **kwargs)
-            return tracker_cls(**kwargs)
+        if reid_weights:
+            reid = boxmot.ReIDConfig(Path(reid_weights), device=device, allow_download=False)
+            return tracker_cls(config_cls.from_mapping(values), reid=reid)
 
-        elif name == "botsort":
-            # BoTSORT optionally uses a ReID model for appearance-based association
-            tracker_cls = getattr(boxmot, "BoTSORT", None) or boxmot.BOTSORT
-            if reid_weights:
-                return tracker_cls(reid_weights=Path(reid_weights), **kwargs)
-            # Without ReID weights, BoTSORT degrades to IoU + Kalman (like SORT)
-            logger.warning("BoTSORT running without ReID weights — appearance matching disabled.")
-            if config_path:
-                return tracker_cls(yaml_file=Path(config_path), **kwargs)
-            return tracker_cls(**kwargs)
-
-        raise ValueError(f"Unexpected tracker name: {name}")
+        # No ReID weights: appearance matching must be off, otherwise boxmot lazily builds
+        # (and downloads) its default encoder.
+        if values.get("use_embeddings", False):
+            logger.warning("BotSort use_embeddings=true ignored: no reid_weights given.")
+        logger.warning("BotSort running without ReID weights — appearance matching disabled.")
+        values = {**values, "use_embeddings": False}
+        return tracker_cls(config_cls.from_mapping(values))

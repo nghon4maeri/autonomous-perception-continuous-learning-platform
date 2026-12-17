@@ -1,4 +1,4 @@
-"""Tests for TrackerFactory — mocks boxmot so no installation required."""
+"""Tests for TrackerFactory — mocks boxmot (see test_tracker_factory_boxmot.py for the real API)."""
 
 from unittest.mock import MagicMock, patch
 
@@ -171,16 +171,53 @@ class TestTrackerFactory:
         with patch.dict("sys.modules", {"boxmot": None}), pytest.raises(ImportError, match="boxmot"):
             TrackerFactory.create("bytetrack", class_names=FAKE_CLASSES)
 
-    @pytest.mark.parametrize("name", list(SUPPORTED_TRACKERS))
+    @pytest.mark.parametrize("name", sorted(SUPPORTED_TRACKERS))
     def test_all_supported_trackers_create_wrapper(self, name):
         mock_boxmot = MagicMock()
-        mock_boxmot.BYTETracker = MagicMock(return_value=MagicMock())
+        mock_boxmot.ByteTrack = MagicMock(return_value=MagicMock())
         mock_boxmot.OcSort = MagicMock(return_value=MagicMock())
-        mock_boxmot.BoTSORT = MagicMock(return_value=MagicMock())
+        mock_boxmot.BotSort = MagicMock(return_value=MagicMock())
 
         with patch.dict("sys.modules", {"boxmot": mock_boxmot}):
             tracker = TrackerFactory.create(name, class_names=FAKE_CLASSES)
         assert isinstance(tracker, _BoxmotTracker)
+
+    def test_no_legacy_class_names_are_used(self):
+        """boxmot 26 exposes ByteTrack/OcSort/BotSort only; legacy aliases must not be probed."""
+        mock_boxmot = MagicMock(spec=["ByteTrack", "OcSort", "BotSort", "ByteTrackConfig",
+                                      "OcSortConfig", "BotSortConfig", "ReIDConfig"])
+        for cls in ("ByteTrack", "OcSort", "BotSort"):
+            setattr(mock_boxmot, cls, MagicMock(return_value=MagicMock()))
+        with patch.dict("sys.modules", {"boxmot": mock_boxmot}):
+            for name in sorted(SUPPORTED_TRACKERS):
+                assert isinstance(TrackerFactory.create(name, class_names=FAKE_CLASSES), _BoxmotTracker)
+
+    def test_device_is_never_passed_to_bytetrack_or_ocsort(self):
+        mock_boxmot = MagicMock()
+        with patch.dict("sys.modules", {"boxmot": mock_boxmot}):
+            TrackerFactory.create("bytetrack", class_names=FAKE_CLASSES, device="cuda:0")
+            TrackerFactory.create("ocsort", class_names=FAKE_CLASSES, device="cuda:0")
+        assert "device" not in mock_boxmot.ByteTrack.call_args.kwargs
+        assert "device" not in mock_boxmot.OcSort.call_args.kwargs
+
+    def test_botsort_without_reid_disables_embeddings(self):
+        mock_boxmot = MagicMock()
+        with patch.dict("sys.modules", {"boxmot": mock_boxmot}):
+            TrackerFactory.create("botsort", class_names=FAKE_CLASSES)
+        cfg_kwargs = mock_boxmot.BotSortConfig.from_mapping.call_args.args[0]
+        assert cfg_kwargs["use_embeddings"] is False
+        assert mock_boxmot.BotSort.call_args.kwargs.get("reid") is None
+
+    def test_botsort_with_reid_weights_builds_reid_config(self):
+        mock_boxmot = MagicMock()
+        with patch.dict("sys.modules", {"boxmot": mock_boxmot}):
+            TrackerFactory.create("botsort", class_names=FAKE_CLASSES,
+                                  reid_weights="/w/osnet.pt", device="cuda:0")
+        reid_call = mock_boxmot.ReIDConfig.call_args
+        assert str(reid_call.args[0]) == "/w/osnet.pt"
+        assert reid_call.kwargs["device"] == "cuda:0"
+        assert reid_call.kwargs["allow_download"] is False
+        assert mock_boxmot.BotSort.call_args.kwargs["reid"] is mock_boxmot.ReIDConfig.return_value
 
     def test_supported_trackers_set(self):
         assert "bytetrack" in SUPPORTED_TRACKERS
