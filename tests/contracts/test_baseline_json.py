@@ -16,13 +16,13 @@ def _data():
 
 def test_baseline_parses_and_declares_protocols():
     data = _data()
-    for section in ("detection", "tracking"):
+    for section in ("detection", "tracking", "latency"):
         assert data[section]["experiment"].startswith("apcl/")
         assert "smoke" not in data[section]["experiment"]
         assert data[section]["split"] and data[section]["protocol"]
 
 
-@pytest.mark.parametrize("section", ["detection", "tracking"])
+@pytest.mark.parametrize("section", ["detection", "tracking", "latency"])
 def test_every_entry_has_provenance(section):
     for entry in _data()[section]["entries"]:
         for key in REQUIRED:
