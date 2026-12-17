@@ -23,9 +23,7 @@ where all coords are normalized to [0, 1] by image dimensions.
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
-from typing import Iterator
 
 import yaml
 

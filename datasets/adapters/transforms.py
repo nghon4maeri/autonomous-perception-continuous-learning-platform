@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from typing import Tuple
 
 from .schema import BoundingBox3D, CoordinateFrame
 
 
-def carla_to_ros_point(x: float, y: float, z: float) -> Tuple[float, float, float]:
+def carla_to_ros_point(x: float, y: float, z: float) -> tuple[float, float, float]:
     """Convert a point from carla_world (left-handed) to ROS (right-handed).
 
     Frame in:  carla_world (X fwd, Y right, Z up), meters.

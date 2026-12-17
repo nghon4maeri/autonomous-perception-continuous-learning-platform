@@ -31,11 +31,8 @@ Reference: https://www.cvlibs.net/datasets/kitti/
 
 from __future__ import annotations
 
-import struct
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
-
-import numpy as np
 
 from ..base import DatasetAdapter
 from ..schema import (
@@ -48,7 +45,6 @@ from ..schema import (
     SensorFrame,
 )
 from ..uri import to_file_uri
-
 
 # Official KITTI object detection class names
 KITTI_CLASSES = [
@@ -76,7 +72,7 @@ class KITTIDetectionAdapter(DatasetAdapter):
     def dataset_version(self) -> str:
         return "1.0"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """KITTI detection has no sequences — frames are independent.
 
         Returns frame indices as string IDs (zero-padded to 6 digits).
@@ -134,23 +130,23 @@ class KITTIDetectionAdapter(DatasetAdapter):
             extra={"calibration": calib},
         )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         split_dir = "training" if self.split in ("train", "val") else "testing"
         calib_path = self.root / split_dir / "calib" / f"{sequence_id}.txt"
         return self._parse_calib(calib_path)
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return KITTI_CLASSES
 
     # ------------------------------------------------------------------
     # Private parsers
     # ------------------------------------------------------------------
 
-    def _parse_calib(self, path: Path) -> Dict:
+    def _parse_calib(self, path: Path) -> dict:
         """Parse a KITTI calibration file into matrices."""
         if not path.exists():
             return {}
-        calib: Dict = {}
+        calib: dict = {}
         with open(path) as f:
             for line in f:
                 line = line.strip()
@@ -164,7 +160,7 @@ class KITTIDetectionAdapter(DatasetAdapter):
                     calib[key.strip()] = [nums[i*3:(i+1)*3] for i in range(3)]
         return calib
 
-    def _parse_labels(self, path: Path) -> List[Annotation]:
+    def _parse_labels(self, path: Path) -> list[Annotation]:
         """Parse a KITTI label file into Annotation objects."""
         if not path.exists():
             return []
@@ -185,12 +181,12 @@ class KITTIDetectionAdapter(DatasetAdapter):
                     y_max=float(parts[7]),
                 )
                 # 3D bounding box (height, width, length, x, y, z, yaw in camera frame)
-                h, w, l = float(parts[8]), float(parts[9]), float(parts[10])
+                h, w, length = float(parts[8]), float(parts[9]), float(parts[10])
                 x, y, z = float(parts[11]), float(parts[12]), float(parts[13])
                 yaw = float(parts[14])
                 bbox_3d = BoundingBox3D(
                     center_x=x, center_y=y, center_z=z,
-                    length=l, width=w, height=h,
+                    length=length, width=w, height=h,
                     yaw=yaw,
                     coordinate_frame=CoordinateFrame.CAMERA,
                 )
@@ -226,7 +222,7 @@ class KITTITrackingAdapter(DatasetAdapter):
     def dataset_version(self) -> str:
         return "1.0"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         if self.split == "train":
             indices = self.TRAIN_SEQUENCES
         elif self.split == "val":
@@ -277,17 +273,17 @@ class KITTITrackingAdapter(DatasetAdapter):
                 annotations=label_map.get(int(frame_idx), []),
             )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         calib_path = self.root / "training" / "calib" / f"{sequence_id}.txt"
         return self._parse_tracking_calib(calib_path)
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return KITTI_CLASSES
 
-    def _parse_tracking_calib(self, path: Path) -> Dict:
+    def _parse_tracking_calib(self, path: Path) -> dict:
         if not path.exists():
             return {}
-        calib: Dict = {}
+        calib: dict = {}
         with open(path) as f:
             for line in f:
                 line = line.strip()
@@ -299,9 +295,9 @@ class KITTITrackingAdapter(DatasetAdapter):
                     calib[key.strip()] = [nums[i*4:(i+1)*4] for i in range(3)]
         return calib
 
-    def _parse_tracking_labels(self, path: Path) -> Dict[int, List[Annotation]]:
+    def _parse_tracking_labels(self, path: Path) -> dict[int, list[Annotation]]:
         """Parse tracking label file — returns dict[frame_index -> annotations]."""
-        label_map: Dict[int, List[Annotation]] = {}
+        label_map: dict[int, list[Annotation]] = {}
         if not path.exists():
             return label_map
         with open(path) as f:
@@ -318,12 +314,12 @@ class KITTITrackingAdapter(DatasetAdapter):
                     x_min=float(parts[6]), y_min=float(parts[7]),
                     x_max=float(parts[8]), y_max=float(parts[9]),
                 )
-                h, w, l = float(parts[10]), float(parts[11]), float(parts[12])
+                h, w, length = float(parts[10]), float(parts[11]), float(parts[12])
                 x, y, z = float(parts[13]), float(parts[14]), float(parts[15])
                 yaw = float(parts[16])
                 bbox_3d = BoundingBox3D(
                     center_x=x, center_y=y, center_z=z,
-                    length=l, width=w, height=h, yaw=yaw,
+                    length=length, width=w, height=h, yaw=yaw,
                     coordinate_frame=CoordinateFrame.CAMERA,
                 )
                 class_id = KITTI_CLASSES.index(class_name) if class_name in KITTI_CLASSES else -1

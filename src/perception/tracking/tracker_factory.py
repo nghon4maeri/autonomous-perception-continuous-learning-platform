@@ -160,20 +160,20 @@ class TrackerFactory:
 
         if name == "bytetrack":
             # ByteTrack: no ReID model needed — IoU-only association
-            tracker_cls = getattr(boxmot, "BYTETracker", None) or getattr(boxmot, "ByteTrack")
+            tracker_cls = getattr(boxmot, "BYTETracker", None) or boxmot.ByteTrack
             if config_path:
                 return tracker_cls(yaml_file=Path(config_path), **kwargs)
             return tracker_cls(**kwargs)
 
         elif name == "ocsort":
-            tracker_cls = getattr(boxmot, "OcSort", None) or getattr(boxmot, "OCSORT")
+            tracker_cls = getattr(boxmot, "OcSort", None) or boxmot.OCSORT
             if config_path:
                 return tracker_cls(yaml_file=Path(config_path), **kwargs)
             return tracker_cls(**kwargs)
 
         elif name == "botsort":
             # BoTSORT optionally uses a ReID model for appearance-based association
-            tracker_cls = getattr(boxmot, "BoTSORT", None) or getattr(boxmot, "BOTSORT")
+            tracker_cls = getattr(boxmot, "BoTSORT", None) or boxmot.BOTSORT
             if reid_weights:
                 return tracker_cls(reid_weights=Path(reid_weights), **kwargs)
             # Without ReID weights, BoTSORT degrades to IoU + Kalman (like SORT)

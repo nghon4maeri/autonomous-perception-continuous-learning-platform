@@ -1,11 +1,8 @@
 """Tests for ModelExporter — no live ONNX model needed."""
 
-import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import pytest
 
 from src.perception.detection.exporter import LatencyStats, ModelExporter
 
@@ -75,9 +72,11 @@ class TestModelExporterBenchmark:
         mock_ort.InferenceSession.return_value = self._make_mock_sess(latency_ms=200.0)
 
         exporter = ModelExporter(warmup_runs=1, benchmark_runs=3, imgsz=320)
-        with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
-            with caplog.at_level(logging.WARNING, logger="src.perception.detection.exporter"):
-                stats = exporter._benchmark_onnx(tmp_path / "model.onnx")
+        with (
+            patch.dict("sys.modules", {"onnxruntime": mock_ort}),
+            caplog.at_level(logging.WARNING, logger="src.perception.detection.exporter"),
+        ):
+            stats = exporter._benchmark_onnx(tmp_path / "model.onnx")
 
         # FPS warning should be triggered if fps_p50 < 10
         if stats.fps_p50 < 10.0:

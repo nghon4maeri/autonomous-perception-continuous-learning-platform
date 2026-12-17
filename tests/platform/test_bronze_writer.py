@@ -1,7 +1,7 @@
 """Tests for BronzeWriter — mocks boto3 so no live MinIO needed."""
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -53,7 +53,7 @@ class TestBronzeWriter:
     def test_write_json_serializes_dict(self, mock_s3):
         writer = BronzeWriter(dataset_id="nuscenes", source="real")
         payload = {"frame_id": "000000", "timestamp": 1234567890}
-        result = writer.write_json(payload, "metadata.json")
+        writer.write_json(payload, "metadata.json")
         call_kwargs = mock_s3.put_object.call_args[1]
         body = call_kwargs["Body"].read()
         assert json.loads(body) == payload

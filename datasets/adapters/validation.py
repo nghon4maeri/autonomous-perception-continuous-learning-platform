@@ -6,16 +6,13 @@ schema requirements. Used in the data pipeline and in CI tests.
 
 from __future__ import annotations
 
-from dataclasses import fields
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .schema import (
+    INGESTION_ONLY_FRAMES,
     Annotation,
-    BoundingBox2D,
-    BoundingBox3D,
     CameraData,
     CoordinateFrame,
-    INGESTION_ONLY_FRAMES,
     LiDARData,
     RadarData,
     SensorFrame,
@@ -30,7 +27,7 @@ def validate_sensor_frame(
     frame: SensorFrame,
     strict: bool = False,
     allow_ingestion_frames: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Validate a SensorFrame and return a list of warnings/errors.
 
     Args:
@@ -42,7 +39,7 @@ def validate_sensor_frame(
     Returns:
         A list of human-readable issue descriptions. Empty list = valid.
     """
-    issues: List[str] = []
+    issues: list[str] = []
 
     # Required fields
     if not frame.dataset_id:
@@ -83,7 +80,7 @@ def validate_sensor_frame(
     return issues
 
 
-def _check_frame(path: str, value: Any, allow_ingestion_frames: bool) -> List[str]:
+def _check_frame(path: str, value: Any, allow_ingestion_frames: bool) -> list[str]:
     """Check one coordinate_frame value (case-sensitive, enum members only)."""
     valid = [f.value for f in CoordinateFrame]
     if value is None or value == "":
@@ -100,8 +97,8 @@ def _check_frame(path: str, value: Any, allow_ingestion_frames: bool) -> List[st
     return []
 
 
-def _validate_camera(name: str, cam: CameraData) -> List[str]:
-    issues: List[str] = []
+def _validate_camera(name: str, cam: CameraData) -> list[str]:
+    issues: list[str] = []
     if not cam.image_uri:
         issues.append(f"camera[{name}].image_uri is empty")
     elif not cam.image_uri.startswith("file://"):
@@ -119,8 +116,8 @@ def _validate_camera(name: str, cam: CameraData) -> List[str]:
     return issues
 
 
-def _validate_lidar(lidar: LiDARData, allow_ingestion_frames: bool = False) -> List[str]:
-    issues: List[str] = []
+def _validate_lidar(lidar: LiDARData, allow_ingestion_frames: bool = False) -> list[str]:
+    issues: list[str] = []
     if not lidar.point_cloud_uri:
         issues.append("lidar.point_cloud_uri is empty")
     elif not lidar.point_cloud_uri.startswith("file://"):
@@ -141,20 +138,20 @@ def _validate_lidar(lidar: LiDARData, allow_ingestion_frames: bool = False) -> L
     return issues
 
 
-def _validate_radar(name: str, radar: RadarData, allow_ingestion_frames: bool = False) -> List[str]:
+def _validate_radar(name: str, radar: RadarData, allow_ingestion_frames: bool = False) -> list[str]:
     return _check_frame(f"radar[{name}].coordinate_frame", radar.coordinate_frame,
                         allow_ingestion_frames)
 
 
-def validate_annotation(ann: Annotation, allow_ingestion_frames: bool = False) -> List[str]:
+def validate_annotation(ann: Annotation, allow_ingestion_frames: bool = False) -> list[str]:
     """Validate a single Annotation. Returns a list of issue descriptions."""
     return _validate_annotation(0, ann, allow_ingestion_frames)
 
 
 def _validate_annotation(
     idx: int, ann: Annotation, allow_ingestion_frames: bool = False
-) -> List[str]:
-    issues: List[str] = []
+) -> list[str]:
+    issues: list[str] = []
     if not ann.class_name:
         issues.append(f"annotations[{idx}].class_name is empty")
     if ann.bbox_2d is not None:
@@ -174,13 +171,13 @@ def _validate_annotation(
     return issues
 
 
-def validate_sequence_split_integrity(sequences: List[str], split: str) -> List[str]:
+def validate_sequence_split_integrity(sequences: list[str], split: str) -> list[str]:
     """Check that a list of sequence IDs looks like a proper split.
 
     Flags potential issues but cannot guarantee correctness — the caller
     must cross-check against the official split manifest.
     """
-    issues: List[str] = []
+    issues: list[str] = []
     if not sequences:
         issues.append(f"Split '{split}' is empty — no sequences found")
     seen = set()
@@ -191,11 +188,11 @@ def validate_sequence_split_integrity(sequences: List[str], split: str) -> List[
     return issues
 
 
-def validate_manifest_yaml(manifest: Dict) -> List[str]:
+def validate_manifest_yaml(manifest: dict) -> list[str]:
     """Validate a parsed dataset manifest dict against required fields."""
     required = ["id", "name", "version", "tier", "source_url", "license", "sensors",
                 "annotation_types", "tasks", "access_requirements", "coordinate_frame"]
-    issues: List[str] = []
+    issues: list[str] = []
     for field in required:
         if field not in manifest:
             issues.append(f"Manifest missing required field: '{field}'")

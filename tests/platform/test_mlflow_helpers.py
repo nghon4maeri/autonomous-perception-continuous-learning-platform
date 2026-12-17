@@ -3,7 +3,6 @@
 import pytest
 
 from src.platform.tracking.mlflow_helpers import (
-    archive_run,
     hash_config_file,
     require_experiment_prefix,
 )

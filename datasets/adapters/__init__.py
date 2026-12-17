@@ -4,6 +4,7 @@ Each adapter converts a dataset's native format to the canonical SensorFrame sch
 Import individual adapters directly to avoid importing all optional dependencies.
 """
 
+from .base import DatasetAdapter
 from .schema import (
     Annotation,
     BoundingBox2D,
@@ -16,7 +17,6 @@ from .schema import (
     SensorFrame,
     SensorType,
 )
-from .base import DatasetAdapter
 
 __all__ = [
     "DatasetAdapter",

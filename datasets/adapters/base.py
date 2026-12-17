@@ -13,11 +13,10 @@ from __future__ import annotations
 import hashlib
 import json
 from abc import ABC, abstractmethod
-from dataclasses import asdict
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
 
-from .schema import Annotation, SensorFrame
+from .schema import SensorFrame
 
 
 class DatasetAdapter(ABC):
@@ -63,7 +62,7 @@ class DatasetAdapter(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """Return sequence IDs for the current split.
 
         Sequences are the atomic unit of splitting. Never mix adjacent
@@ -97,7 +96,7 @@ class DatasetAdapter(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         """Return a dict with sensor calibration matrices for the sequence.
 
         Keys should follow the convention:
@@ -112,7 +111,7 @@ class DatasetAdapter(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         """Return class names indexed by class_id."""
 
     def class_id(self, name: str) -> int:
@@ -126,12 +125,12 @@ class DatasetAdapter(ABC):
     # ------------------------------------------------------------------
 
     @property
-    def max_sequences(self) -> Optional[int]:
+    def max_sequences(self) -> int | None:
         """Return a cap on sequences for quick iteration, or None for no cap."""
         caps = {"local-dev": 5, "local-gpu": None, "cloud-scale": None}
         return caps.get(self.profile)
 
-    def list_sequences_capped(self) -> List[str]:
+    def list_sequences_capped(self) -> list[str]:
         """Return sequences, capped by profile for local-dev runs."""
         seqs = self.list_sequences()
         cap = self.max_sequences

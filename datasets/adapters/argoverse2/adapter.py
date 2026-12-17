@@ -28,8 +28,7 @@ Reference: https://www.argoverse.org/av2.html
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from collections.abc import Iterator
 
 from ..base import DatasetAdapter
 from ..schema import (
@@ -67,7 +66,7 @@ class Argoverse2Adapter(DatasetAdapter):
     def dataset_version(self) -> str:
         return "1.0"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """Return log IDs as sequence identifiers."""
         split_dir = self.root / self.split
         if not split_dir.exists():
@@ -82,7 +81,7 @@ class Argoverse2Adapter(DatasetAdapter):
 
     def iter_frames(self, sequence_id: str) -> Iterator[SensorFrame]:
         try:
-            import pandas as pd
+            import pandas  # noqa: F401  (availability check: feather reader needs pandas)
         except ImportError as exc:
             raise ImportError("pandas is required: pip install pandas pyarrow") from exc
 
@@ -107,7 +106,7 @@ class Argoverse2Adapter(DatasetAdapter):
                 coordinate_frame=CoordinateFrame.EGO,
             )
 
-            cameras: Dict = {}
+            cameras: dict = {}
             ring_cameras = [
                 "ring_front_center", "ring_front_left", "ring_front_right",
                 "ring_rear_left", "ring_rear_right", "ring_side_left", "ring_side_right",
@@ -120,7 +119,7 @@ class Argoverse2Adapter(DatasetAdapter):
                         width=2048, height=1550,
                     )
 
-            frame_annotations: List[Annotation] = []
+            frame_annotations: list[Annotation] = []
             if annotations_df is not None:
                 # AV2 annotations are timestamped — filter to current LiDAR sweep
                 frame_df = annotations_df[annotations_df["timestamp_ns"] == timestamp_ns]
@@ -149,7 +148,7 @@ class Argoverse2Adapter(DatasetAdapter):
                 annotations=frame_annotations,
             )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         calib_dir = self.root / self.split / sequence_id / "calibration"
         if not calib_dir.exists():
             return {}
@@ -161,5 +160,5 @@ class Argoverse2Adapter(DatasetAdapter):
         except Exception:
             return {}
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return ARGOVERSE2_CLASSES

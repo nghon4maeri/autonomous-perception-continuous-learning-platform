@@ -35,8 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from collections.abc import Iterator
 
 from ..base import DatasetAdapter
 from ..schema import (
@@ -47,7 +46,6 @@ from ..schema import (
     GPSData,
     IMUData,
     LiDARData,
-    RadarData,
     SensorFrame,
 )
 from ..transforms import carla_to_ros_bbox
@@ -79,7 +77,7 @@ class CARLAAdapter(DatasetAdapter):
             return meta.read_text().strip()
         return "unknown"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """Return 'scenario/run_id' paths as sequence identifiers."""
         sequences = []
         for scenario_dir in sorted(self.root.iterdir()):
@@ -161,7 +159,7 @@ class CARLAAdapter(DatasetAdapter):
                 )
 
             # Annotations
-            annotations: List[Annotation] = []
+            annotations: list[Annotation] = []
             lbl_path = label_dir / f"{frame_id}.json"
             if lbl_path.exists():
                 with open(lbl_path) as f:
@@ -213,12 +211,12 @@ class CARLAAdapter(DatasetAdapter):
                 extra={"scenario": metadata.get("scenario"), "weather": metadata.get("weather")},
             )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         meta_path = self.root / sequence_id / "metadata.json"
         if meta_path.exists():
             with open(meta_path) as f:
                 return json.load(f).get("calibration", {})
         return {}
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return CARLA_CLASSES

@@ -1,19 +1,17 @@
 """Tests for KITTIYOLOAdapter — no actual KITTI dataset required."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-import pytest
 import yaml
 
-from datasets.adapters.schema import Annotation, BoundingBox2D, SensorFrame, CameraData
+from datasets.adapters.schema import Annotation, BoundingBox2D, CameraData, SensorFrame
 from src.perception.detection.data_adapter import (
     KITTI_TO_YOLO,
     YOLO_CLASSES,
     KITTIYOLOAdapter,
     _annotation_to_yolo_line,
 )
-
 
 # ---------------------------------------------------------------------------
 # Unit tests for _annotation_to_yolo_line
@@ -187,7 +185,7 @@ class TestKITTIYOLOAdapterBuild:
 
         label_file = output_dir / "labels" / "train" / "000000.txt"
         assert label_file.exists()
-        lines = [l for l in label_file.read_text().splitlines() if l.strip()]
+        lines = [ln for ln in label_file.read_text().splitlines() if ln.strip()]
         # Only Car should be written, DontCare filtered
         assert len(lines) == 1
         assert lines[0].startswith("0 ")

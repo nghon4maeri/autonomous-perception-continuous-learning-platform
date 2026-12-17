@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,6 @@ import torch
 from src.platform.tracking.mlflow_helpers import (
     hash_config_file,
     log_required_params,
-    log_required_tags,
     start_apcl_run,
 )
 

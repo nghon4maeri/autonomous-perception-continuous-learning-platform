@@ -12,9 +12,9 @@ import hashlib
 import logging
 import os
 import platform
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Generator
 
 import mlflow
 from mlflow.tracking import MlflowClient

@@ -8,8 +8,8 @@ import pytest
 from src.perception.detection.inference_publisher import Detection
 from src.perception.tracking.tracker_factory import (
     SUPPORTED_TRACKERS,
-    TrackerFactory,
     TrackedObject,
+    TrackerFactory,
     _BoxmotTracker,
     _detections_to_numpy,
     _numpy_to_tracked,
@@ -168,9 +168,8 @@ class TestTrackerFactory:
             TrackerFactory.create("deeptrack", class_names=FAKE_CLASSES)
 
     def test_boxmot_import_error_raised_clearly(self):
-        with patch.dict("sys.modules", {"boxmot": None}):
-            with pytest.raises(ImportError, match="boxmot"):
-                TrackerFactory.create("bytetrack", class_names=FAKE_CLASSES)
+        with patch.dict("sys.modules", {"boxmot": None}), pytest.raises(ImportError, match="boxmot"):
+            TrackerFactory.create("bytetrack", class_names=FAKE_CLASSES)
 
     @pytest.mark.parametrize("name", list(SUPPORTED_TRACKERS))
     def test_all_supported_trackers_create_wrapper(self, name):

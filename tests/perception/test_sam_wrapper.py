@@ -3,15 +3,11 @@
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import pytest
 
 from src.perception.segmentation.sam_wrapper import (
-    DEFAULT_MODEL_ID,
     SAMWrapper,
     SegmentationResult,
-    _VRAM_ESTIMATES_MB,
 )
-
 
 # ---------------------------------------------------------------------------
 # SegmentationResult
@@ -145,8 +141,8 @@ class TestUnload:
 
 class TestTrackManager:
     def test_reset_between_sequences_clears_prev_ids(self):
-        from src.perception.tracking.tracker_factory import _BoxmotTracker
         from src.perception.tracking.track_manager import TrackManager
+        from src.perception.tracking.tracker_factory import _BoxmotTracker
 
         inner = MagicMock()
         inner.update.return_value = np.array(
@@ -171,9 +167,10 @@ class TestTrackManager:
 
     def test_sequence_change_without_reset_logs_warning(self, caplog):
         import logging
-        from src.perception.tracking.tracker_factory import _BoxmotTracker
-        from src.perception.tracking.track_manager import TrackManager
+
         from datasets.adapters.schema import CameraData, SensorFrame
+        from src.perception.tracking.track_manager import TrackManager
+        from src.perception.tracking.tracker_factory import _BoxmotTracker
 
         inner = MagicMock()
         inner.update.return_value = np.empty((0, 8), dtype=np.float64)
@@ -197,9 +194,9 @@ class TestTrackManager:
         assert any("reset()" in r.message for r in caplog.records)
 
     def test_annotations_have_string_tracking_id(self):
-        from src.perception.tracking.tracker_factory import _BoxmotTracker
-        from src.perception.tracking.track_manager import TrackManager
         from datasets.adapters.schema import CameraData, SensorFrame
+        from src.perception.tracking.track_manager import TrackManager
+        from src.perception.tracking.tracker_factory import _BoxmotTracker
 
         inner = MagicMock()
         inner.update.return_value = np.array(

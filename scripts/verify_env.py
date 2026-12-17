@@ -19,7 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 REQUIRED_PACKAGES = [
     "torch", "ultralytics", "mlflow", "boto3", "confluent_kafka",

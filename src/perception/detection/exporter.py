@@ -14,7 +14,6 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import mlflow
 import numpy as np
@@ -29,7 +28,7 @@ _FPS_WARNING_THRESHOLD = 10.0
 @dataclass
 class ExportResult:
     onnx_path: Path
-    latency: "LatencyStats"
+    latency: LatencyStats
 
 
 @dataclass
@@ -106,8 +105,10 @@ class ModelExporter:
     def _benchmark_onnx(self, onnx_path: Path) -> LatencyStats:
         try:
             import onnxruntime as ort
-        except ImportError:
-            raise ImportError("onnxruntime is required for benchmarking — pip install onnxruntime")
+        except ImportError as exc:
+            raise ImportError(
+                "onnxruntime is required for benchmarking — pip install onnxruntime"
+            ) from exc
 
         cuda_available = torch.cuda.is_available()
         providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if cuda_available else ["CPUExecutionProvider"]

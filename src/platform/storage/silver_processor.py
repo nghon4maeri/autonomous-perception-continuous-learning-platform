@@ -10,7 +10,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from datasets.adapters.validation import validate_sensor_frame
@@ -85,7 +85,7 @@ class SilverProcessor:
                 "sequence_id": sequence_id,
                 "frame_id": frame_id,
                 "object_uri": f"s3://{self._bucket}/{key}",
-                "written_at": datetime.now(timezone.utc).isoformat(),
+                "written_at": datetime.now(UTC).isoformat(),
             },
         )
         logger.info("Silver write: %s (%d bytes)", key, len(data))

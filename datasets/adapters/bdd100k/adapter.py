@@ -47,8 +47,8 @@ Reference: https://github.com/bdd100k/bdd100k
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
 
 from ..base import DatasetAdapter
 from ..schema import (
@@ -83,7 +83,7 @@ class BDD100KDetectionAdapter(DatasetAdapter):
     def dataset_version(self) -> str:
         return "1.0"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """BDD100K detection: each image is treated as an independent sample."""
         image_dir = self.root / "images" / "100k" / self.split
         if not image_dir.exists():
@@ -115,27 +115,27 @@ class BDD100KDetectionAdapter(DatasetAdapter):
             annotations=annotations,
         )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         # BDD100K does not provide camera calibration
         return {}
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return BDD100K_DET_CLASSES
 
-    def _load_det_labels(self) -> Dict[str, List[dict]]:
+    def _load_det_labels(self) -> dict[str, list[dict]]:
         """Load detection JSON label file, keyed by image name."""
         label_file = self.root / "labels" / "det_20" / f"det_{self.split}.json"
         if not label_file.exists():
             return {}
         with open(label_file) as f:
             data = json.load(f)
-        result: Dict[str, List[dict]] = {}
+        result: dict[str, list[dict]] = {}
         for item in data:
             name = Path(item["name"]).stem
             result[name] = item.get("labels", [])
         return result
 
-    def _get_annotations(self, image_name: str) -> List[Annotation]:
+    def _get_annotations(self, image_name: str) -> list[Annotation]:
         labels_map = self._load_det_labels()
         raw_labels = labels_map.get(image_name, [])
         annotations = []
@@ -172,7 +172,7 @@ class BDD100KTrackingAdapter(DatasetAdapter):
     def dataset_version(self) -> str:
         return "1.0"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         seq_dir = self.root / "images" / "track" / self.split
         if not seq_dir.exists():
             return []
@@ -190,7 +190,7 @@ class BDD100KTrackingAdapter(DatasetAdapter):
             frame_id = img_path.stem
             label_path = label_dir / f"{frame_id}.json" if label_dir.exists() else None
 
-            annotations: List[Annotation] = []
+            annotations: list[Annotation] = []
             if label_path and label_path.exists():
                 with open(label_path) as f:
                     frame_labels = json.load(f)
@@ -220,8 +220,8 @@ class BDD100KTrackingAdapter(DatasetAdapter):
                 annotations=annotations,
             )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         return {}
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return BDD100K_DET_CLASSES

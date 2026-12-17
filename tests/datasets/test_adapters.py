@@ -20,11 +20,10 @@ from pathlib import Path
 import pytest
 
 from datasets.adapters import DatasetAdapter, SensorFrame
-from datasets.adapters.kitti.adapter import KITTIDetectionAdapter, KITTITrackingAdapter
 from datasets.adapters.bdd100k.adapter import BDD100KDetectionAdapter
 from datasets.adapters.carla.adapter import CARLAAdapter
+from datasets.adapters.kitti.adapter import KITTIDetectionAdapter, KITTITrackingAdapter
 from datasets.adapters.validation import validate_sensor_frame
-
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -36,8 +36,8 @@ Reference: https://www.nuscenes.org/
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
 
 from ..base import DatasetAdapter
 from ..schema import (
@@ -45,8 +45,6 @@ from ..schema import (
     BoundingBox3D,
     CameraData,
     CoordinateFrame,
-    GPSData,
-    IMUData,
     LiDARData,
     RadarData,
     SensorFrame,
@@ -93,7 +91,7 @@ class NuScenesAdapter(DatasetAdapter):
             self._nusc = NuScenes(version=self._version, dataroot=str(self.root), verbose=False)
         return self._nusc
 
-    def _get_scene_splits(self) -> Dict[str, List[str]]:
+    def _get_scene_splits(self) -> dict[str, list[str]]:
         """Return official nuScenes scene-name splits."""
         try:
             from nuscenes.utils.splits import create_splits_scenes
@@ -102,7 +100,7 @@ class NuScenesAdapter(DatasetAdapter):
         except ImportError:
             return {"train": [], "val": [], "test": []}
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """Return scene tokens for the current split (official nuScenes splits)."""
         nusc = self._get_nusc()
         scene_splits = self._get_scene_splits()
@@ -129,12 +127,12 @@ class NuScenesAdapter(DatasetAdapter):
             yield self._build_sensor_frame(sample)
             sample_token = sample["next"]
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         # Calibration is per-sample in nuScenes; return metadata for the first sample
         nusc = self._get_nusc()
         scene = nusc.get("scene", sequence_id)
         sample = nusc.get("sample", scene["first_sample_token"])
-        calib: Dict = {}
+        calib: dict = {}
         for sensor_name, sd_token in sample["data"].items():
             sd = nusc.get("sample_data", sd_token)
             cs = nusc.get("calibrated_sensor", sd["calibrated_sensor_token"])
@@ -145,7 +143,7 @@ class NuScenesAdapter(DatasetAdapter):
             }
         return calib
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return NUSCENES_DETECTION_CLASSES
 
     # ------------------------------------------------------------------
@@ -155,9 +153,9 @@ class NuScenesAdapter(DatasetAdapter):
     def _build_sensor_frame(self, sample: dict) -> SensorFrame:
         nusc = self._get_nusc()
 
-        cameras: Dict = {}
-        radar_sensors: Dict = {}
-        lidar: Optional[LiDARData] = None
+        cameras: dict = {}
+        radar_sensors: dict = {}
+        lidar: LiDARData | None = None
 
         for sensor_name, sd_token in sample["data"].items():
             sd = nusc.get("sample_data", sd_token)
@@ -187,7 +185,7 @@ class NuScenesAdapter(DatasetAdapter):
                     extrinsic_matrix=self._cs_to_extrinsic(cs),
                 )
 
-        annotations: List[Annotation] = []
+        annotations: list[Annotation] = []
         if self.split != "test":
             annotations = self._get_annotations(sample)
 
@@ -209,12 +207,11 @@ class NuScenesAdapter(DatasetAdapter):
             extra={"sample_token": sample["token"]},
         )
 
-    def _get_annotations(self, sample: dict) -> List[Annotation]:
+    def _get_annotations(self, sample: dict) -> list[Annotation]:
         nusc = self._get_nusc()
         annotations = []
         for ann_token in sample["anns"]:
             ann = nusc.get("sample_annotation", ann_token)
-            cat_name = ann["category_name"].split(".")[0]  # e.g. "vehicle.car" → "vehicle"
             # Map to detection class
             det_class = self._map_category(ann["category_name"])
             if det_class is None:
@@ -241,7 +238,7 @@ class NuScenesAdapter(DatasetAdapter):
         return annotations
 
     @staticmethod
-    def _map_category(category_name: str) -> Optional[str]:
+    def _map_category(category_name: str) -> str | None:
         mapping = {
             "vehicle.car": "car",
             "vehicle.truck": "truck",
@@ -261,9 +258,8 @@ class NuScenesAdapter(DatasetAdapter):
         return mapping.get(category_name)
 
     @staticmethod
-    def _cs_to_extrinsic(cs: dict) -> Optional[List]:
+    def _cs_to_extrinsic(cs: dict) -> list | None:
         """Convert calibrated_sensor translation+rotation to 4×4 matrix (list form)."""
-        import math
         t = cs.get("translation", [0, 0, 0])
         q = cs.get("rotation", [1, 0, 0, 0])  # [w, x, y, z]
         w, x, y, z = q
@@ -275,7 +271,7 @@ class NuScenesAdapter(DatasetAdapter):
         ]
 
     @staticmethod
-    def _quaternion_translation_to_matrix(translation: list, rotation: list) -> List:
+    def _quaternion_translation_to_matrix(translation: list, rotation: list) -> list:
         w, x, y, z = rotation
         t = translation
         return [

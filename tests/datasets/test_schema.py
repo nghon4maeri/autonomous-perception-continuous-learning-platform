@@ -11,20 +11,15 @@ from datasets.adapters.schema import (
     BoundingBox2D,
     BoundingBox3D,
     CameraData,
-    GPSData,
-    IMUData,
     LiDARData,
     SensorFrame,
-    SensorType,
 )
 from datasets.adapters.validation import (
     ValidationError,
-    validate_annotation,
-    validate_sensor_frame,
     validate_manifest_yaml,
+    validate_sensor_frame,
     validate_sequence_split_integrity,
 )
-
 
 # ---------------------------------------------------------------------------
 # Schema construction

@@ -127,7 +127,7 @@ class InferencePublisher:
         logger.debug("Published %d detections for %s/%s", len(detections), frame.sequence_id, frame.frame_id)
         return detections
 
-    def _preprocess(self, img: "np.ndarray") -> "np.ndarray":
+    def _preprocess(self, img: np.ndarray) -> np.ndarray:
         """Resize, normalize, NHWC→NCHW."""
         import cv2
         resized = cv2.resize(img, (self.imgsz, self.imgsz))

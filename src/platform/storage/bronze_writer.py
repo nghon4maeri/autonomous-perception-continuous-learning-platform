@@ -10,7 +10,7 @@ import io
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from .minio_client import BUCKETS, get_client
@@ -40,7 +40,7 @@ class BronzeWriter:
 
     def write_bytes(self, data: bytes, filename: str, metadata: dict[str, str] | None = None) -> BronzeWriteResult:
         content_hash = hashlib.sha256(data).hexdigest()
-        date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        date_str = datetime.now(UTC).strftime("%Y-%m-%d")
         key = f"{self.dataset_id}/{self.source}/{date_str}/{content_hash[:8]}/{filename}"
 
         client = get_client()
@@ -59,7 +59,7 @@ class BronzeWriter:
                 "content_hash": content_hash,
                 "dataset_id": self.dataset_id,
                 "source": self.source,
-                "ingest_timestamp": datetime.now(timezone.utc).isoformat(),
+                "ingest_timestamp": datetime.now(UTC).isoformat(),
                 **(metadata or {}),
             }
         }

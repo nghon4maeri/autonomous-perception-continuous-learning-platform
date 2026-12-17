@@ -7,12 +7,11 @@ Missing data must be represented as None, never fabricated or zero-filled.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Any, Dict, List, Optional, Union
-import numpy as np
+from enum import StrEnum
+from typing import Any
 
 
-class SensorType(str, Enum):
+class SensorType(StrEnum):
     CAMERA = "camera"
     LIDAR = "lidar"
     RADAR = "radar"
@@ -20,7 +19,7 @@ class SensorType(str, Enum):
     GPS = "gps"
 
 
-class AnnotationType(str, Enum):
+class AnnotationType(StrEnum):
     BBOX_2D = "bbox_2d"
     BBOX_3D = "bbox_3d"
     SEGMENTATION_SEMANTIC = "segmentation_semantic"
@@ -29,7 +28,7 @@ class AnnotationType(str, Enum):
     LANE = "lane"
 
 
-class CoordinateFrame(str, Enum):
+class CoordinateFrame(StrEnum):
     """Canonical coordinate frame identifiers for 3D data.
 
     camera:      X=right, Y=down, Z=forward (optical frame)
@@ -90,10 +89,10 @@ class BoundingBox3D:
     width: float
     height: float
     yaw: float
-    coordinate_frame: Union[CoordinateFrame, str]  # must be a CoordinateFrame value
+    coordinate_frame: CoordinateFrame | str  # must be a CoordinateFrame value
     # Optional velocity for datasets that provide it (nuScenes, Waymo)
-    velocity_x: Optional[float] = None
-    velocity_y: Optional[float] = None
+    velocity_x: float | None = None
+    velocity_y: float | None = None
 
 
 @dataclass
@@ -101,17 +100,17 @@ class Annotation:
     """Single object annotation. Fields not available in the source dataset stay None."""
     class_id: int
     class_name: str
-    bbox_2d: Optional[BoundingBox2D] = None
-    bbox_3d: Optional[BoundingBox3D] = None
+    bbox_2d: BoundingBox2D | None = None
+    bbox_3d: BoundingBox3D | None = None
     # Pixel mask stored as a URI reference — do not hold full masks in memory
-    segmentation_mask_uri: Optional[str] = None
-    tracking_id: Optional[str] = None
+    segmentation_mask_uri: str | None = None
+    tracking_id: str | None = None
     # Source-reported confidence; None when these are ground-truth labels
-    confidence: Optional[float] = None
+    confidence: float | None = None
     # Occlusion level: 0=fully visible, 1=partly occluded, 2=largely occluded (KITTI convention)
-    occlusion: Optional[int] = None
-    truncation: Optional[float] = None
-    extra: Dict[str, Any] = field(default_factory=dict)
+    occlusion: int | None = None
+    truncation: float | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -121,11 +120,11 @@ class CameraData:
     width: int
     height: int
     # 3×3 intrinsic matrix, row-major
-    intrinsic_matrix: Optional[List[List[float]]] = None
+    intrinsic_matrix: list[list[float]] | None = None
     # Distortion coefficients [k1, k2, p1, p2, k3] (OpenCV convention)
-    distortion_coefficients: Optional[List[float]] = None
+    distortion_coefficients: list[float] | None = None
     # 4×4 extrinsic matrix: sensor → ego vehicle
-    extrinsic_matrix: Optional[List[List[float]]] = None
+    extrinsic_matrix: list[list[float]] | None = None
 
 
 @dataclass
@@ -133,42 +132,42 @@ class LiDARData:
     """Single LiDAR scan."""
     point_cloud_uri: str     # URI to .bin / .pcd / .npy file
     point_cloud_format: str  # "kitti_bin" | "pcd" | "npy" | "numpy_structured"
-    num_points: Optional[int] = None
-    coordinate_frame: Union[CoordinateFrame, str] = CoordinateFrame.LIDAR
+    num_points: int | None = None
+    coordinate_frame: CoordinateFrame | str = CoordinateFrame.LIDAR
     # 4×4 extrinsic: lidar → ego vehicle
-    extrinsic_matrix: Optional[List[List[float]]] = None
+    extrinsic_matrix: list[list[float]] | None = None
     # Intensity range, if known
-    intensity_range: Optional[tuple] = None
+    intensity_range: tuple | None = None
 
 
 @dataclass
 class RadarData:
     """Single RADAR scan."""
     radar_uri: str
-    coordinate_frame: Union[CoordinateFrame, str] = CoordinateFrame.RADAR
-    num_detections: Optional[int] = None
-    extrinsic_matrix: Optional[List[List[float]]] = None
+    coordinate_frame: CoordinateFrame | str = CoordinateFrame.RADAR
+    num_detections: int | None = None
+    extrinsic_matrix: list[list[float]] | None = None
 
 
 @dataclass
 class IMUData:
     """Single IMU measurement."""
     # Linear acceleration in m/s² [x, y, z]
-    acceleration: Optional[List[float]] = None
+    acceleration: list[float] | None = None
     # Angular velocity in rad/s [roll_rate, pitch_rate, yaw_rate]
-    angular_velocity: Optional[List[float]] = None
+    angular_velocity: list[float] | None = None
     # Quaternion [w, x, y, z] when available
-    orientation: Optional[List[float]] = None
+    orientation: list[float] | None = None
 
 
 @dataclass
 class GPSData:
     """Single GPS fix."""
-    latitude: Optional[float] = None
-    longitude: Optional[float] = None
-    altitude: Optional[float] = None
+    latitude: float | None = None
+    longitude: float | None = None
+    altitude: float | None = None
     # Speed in m/s when available
-    speed: Optional[float] = None
+    speed: float | None = None
 
 
 @dataclass
@@ -183,14 +182,14 @@ class SensorFrame:
     frame_id: str            # unique frame identifier within the sequence
     timestamp: float         # Unix epoch seconds (float for sub-second precision)
     # Sensor payloads — only populated modalities are non-None
-    cameras: Dict[str, CameraData] = field(default_factory=dict)
-    lidar: Optional[LiDARData] = None
-    radar: Dict[str, RadarData] = field(default_factory=dict)
-    imu: Optional[IMUData] = None
-    gps: Optional[GPSData] = None
+    cameras: dict[str, CameraData] = field(default_factory=dict)
+    lidar: LiDARData | None = None
+    radar: dict[str, RadarData] = field(default_factory=dict)
+    imu: IMUData | None = None
+    gps: GPSData | None = None
     # Ground-truth annotations (may be absent for test splits)
-    annotations: List[Annotation] = field(default_factory=list)
+    annotations: list[Annotation] = field(default_factory=list)
     # Ego-vehicle pose in world frame (4×4 matrix) when available
-    ego_pose: Optional[List[List[float]]] = None
+    ego_pose: list[list[float]] | None = None
     # Free-form metadata for dataset-specific fields
-    extra: Dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)

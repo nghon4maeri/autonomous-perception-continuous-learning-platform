@@ -16,8 +16,7 @@ Reference: https://waymo.com/open/
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from collections.abc import Iterator
 
 from ..base import DatasetAdapter
 from ..schema import (
@@ -25,7 +24,6 @@ from ..schema import (
     BoundingBox3D,
     CameraData,
     CoordinateFrame,
-    IMUData,
     LiDARData,
     SensorFrame,
 )
@@ -50,7 +48,7 @@ class WaymoAdapter(DatasetAdapter):
     def dataset_version(self) -> str:
         return "v2.0"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """Return TFRecord filenames as sequence IDs."""
         split_dir = self.root / self.split
         if not split_dir.exists():
@@ -76,12 +74,11 @@ class WaymoAdapter(DatasetAdapter):
         tfrecord_uri = to_file_uri(tfrecord_path)
         dataset = tf.data.TFRecordDataset(tfrecord_path, compression_type="")
 
-        frame_idx = 0
-        for data in dataset:
+        for frame_idx, data in enumerate(dataset):
             frame = open_dataset.Frame()
             frame.ParseFromString(bytearray(data.numpy()))
 
-            cameras: Dict = {}
+            cameras: dict = {}
             for img in frame.images:
                 name = open_dataset.CameraName.Name.Name(img.name).lower()
                 cameras[name] = CameraData(
@@ -96,7 +93,7 @@ class WaymoAdapter(DatasetAdapter):
                 coordinate_frame=CoordinateFrame.EGO,
             )
 
-            annotations: List[Annotation] = []
+            annotations: list[Annotation] = []
             if self.split != "test":
                 for label in frame.laser_labels:
                     class_id = label.type
@@ -123,11 +120,10 @@ class WaymoAdapter(DatasetAdapter):
                 lidar=lidar,
                 annotations=annotations,
             )
-            frame_idx += 1
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         # Calibration is embedded per-frame in Waymo TFRecords
         return {"note": "Calibration is embedded in each TFRecord frame; use iter_frames()."}
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         return WAYMO_CLASSES

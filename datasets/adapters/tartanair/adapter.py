@@ -31,8 +31,7 @@ Reference: https://tartanair.org/
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from collections.abc import Iterator
 
 import numpy as np
 
@@ -67,7 +66,7 @@ class TartanAirAdapter(DatasetAdapter):
         version_file = self.root / "VERSION"
         return version_file.read_text().strip() if version_file.exists() else "v1"
 
-    def list_sequences(self) -> List[str]:
+    def list_sequences(self) -> list[str]:
         """Return 'env/difficulty/trajectory' as sequence IDs."""
         sequences = []
         for env_dir in sorted(self.root.iterdir()):
@@ -100,7 +99,7 @@ class TartanAirAdapter(DatasetAdapter):
 
         # Load poses: N×7 [tx ty tz qx qy qz qw]
         pose_file = seq_root / "pose_left.txt"
-        poses: Optional[np.ndarray] = None
+        poses: np.ndarray | None = None
         if pose_file.exists():
             poses = np.loadtxt(str(pose_file))
 
@@ -113,7 +112,7 @@ class TartanAirAdapter(DatasetAdapter):
                 width=640, height=480,
                 intrinsic_matrix=TARTANAIR_INTRINSIC,
             )
-            cameras: Dict = {"left": cam_left}
+            cameras: dict = {"left": cam_left}
 
             # Right stereo camera
             right_path = image_right_dir / f"{frame_num:06d}_right.png"
@@ -125,7 +124,7 @@ class TartanAirAdapter(DatasetAdapter):
                 )
 
             # LiDAR (TartanGround only)
-            lidar: Optional[LiDARData] = None
+            lidar: LiDARData | None = None
             bin_path = lidar_dir / f"{frame_num:06d}.bin"
             if bin_path.exists():
                 lidar = LiDARData(
@@ -161,7 +160,7 @@ class TartanAirAdapter(DatasetAdapter):
                 extra={"depth_left_uri": depth_uri},
             )
 
-    def get_calibration(self, sequence_id: str) -> Dict:
+    def get_calibration(self, sequence_id: str) -> dict:
         return {
             "cam_left_intrinsic": TARTANAIR_INTRINSIC,
             "cam_right_intrinsic": TARTANAIR_INTRINSIC,
@@ -170,7 +169,7 @@ class TartanAirAdapter(DatasetAdapter):
             "coordinate_frame": "NED",
         }
 
-    def class_names(self) -> List[str]:
+    def class_names(self) -> list[str]:
         # TartanAir provides semantic segmentation labels (40 classes in some envs)
         # but no object detection annotations — return empty for now
         return []

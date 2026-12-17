@@ -1,8 +1,7 @@
 """Tests for SilverProcessor — mocks boto3 so no live MinIO needed."""
 
-from unittest.mock import MagicMock, patch
 from dataclasses import dataclass
-from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -42,7 +41,7 @@ class TestSilverProcessor:
         result = proc.write_frame(_valid_frame(), sequence_id="seq_001", frame_id="000000")
         assert mock_s3.put_object.called
         assert result.validation_issues == []
-        assert "kitti/train/seq_001/000000.json" == result.key
+        assert result.key == "kitti/train/seq_001/000000.json"
         assert result.object_uri == "s3://apcl-silver/kitti/train/seq_001/000000.json"
 
     def test_write_frame_default_validation_rejects_invalid_frame(self, mock_s3):
