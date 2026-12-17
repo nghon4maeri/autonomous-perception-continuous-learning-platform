@@ -1,0 +1,66 @@
+# APCL developer entry points. Run `make help` for the list.
+# Hardware rule (hardware-constraints rules): `dev-up` starts only the
+# lightweight data plane (Kafka + MinIO + MLflow). Never combine with CARLA/minikube/training.
+
+SHELL := /bin/bash
+PYTHON ?= python
+COMPOSE := docker compose --env-file .env
+TORCH_INDEX := https://download.pytorch.org/whl/cu121
+
+.DEFAULT_GOAL := help
+.PHONY: help install install-locked lock test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps
+
+help:  ## Show targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
+
+install:  ## Editable install with dev + track extras (resolves fresh)
+	$(PYTHON) -m pip install --extra-index-url $(TORCH_INDEX) -e ".[dev,track]"
+
+install-locked:  ## Install exact hash-locked deps, then the package itself
+	$(PYTHON) -m pip install --require-hashes -r requirements/dev-cu121.txt
+	$(PYTHON) -m pip install --no-deps -e .
+
+lock:  ## Regenerate requirements/dev-cu121.txt (hash-locked, needs uv)
+	uv pip compile pyproject.toml --extra dev --extra track \
+		-c requirements/constraints-cu121.txt \
+		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
+		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
+		--index-strategy unsafe-best-match -o requirements/dev-cu121.txt
+
+test:  ## Full test suite
+	$(PYTHON) -m pytest tests/
+
+test-fast:  ## Stop at first failure, quiet, skip service-dependent tests
+	$(PYTHON) -m pytest tests/ -x -q -m "not integration"
+
+lint:  ## Ruff lint
+	$(PYTHON) -m ruff check src/ datasets/ tests/ scripts/
+
+fmt:  ## Ruff autofix
+	$(PYTHON) -m ruff check --fix src/ datasets/ tests/ scripts/
+
+gate:  ## Quality gate: lint + tests, stop on first failure
+	$(PYTHON) -m ruff check src/ && $(PYTHON) -m pytest tests/ -x -q
+
+hooks:  ## Install git pre-commit hooks (ruff, gitleaks, nbstripout)
+	$(PYTHON) -m pre_commit install
+
+doctor:  ## Check GPU/CUDA, RAM, ports, services before dev-up
+	$(PYTHON) scripts/verify_env.py
+
+dev-up: .env  ## Start Kafka + MinIO + MLflow (dev profile)
+	docker network inspect apcl_network >/dev/null 2>&1 || docker network create apcl_network
+	$(COMPOSE) -f configs/docker/kafka-compose.yml up -d
+	$(COMPOSE) -f configs/docker/minio-compose.yml up -d
+	$(COMPOSE) -f configs/docker/mlflow-compose.yml up -d
+
+dev-down:  ## Stop the data plane (keeps volumes)
+	-$(COMPOSE) -f configs/docker/mlflow-compose.yml down
+	-$(COMPOSE) -f configs/docker/minio-compose.yml down
+	-$(COMPOSE) -f configs/docker/kafka-compose.yml down
+
+dev-ps:  ## Show APCL containers and their memory use
+	docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}' $$(docker ps -q --filter name=apcl-) 2>/dev/null || true
+
+.env:
+	@echo "Missing .env — copy .env.example to .env and set real values." >&2; exit 1

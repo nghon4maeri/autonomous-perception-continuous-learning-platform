@@ -61,7 +61,7 @@ def _cuda():
     import torch
     avail = torch.cuda.is_available()
     if not avail:
-        raise RuntimeError("torch.cuda.is_available() = False — WSL2 NVIDIA driver may be missing")
+        raise RuntimeError("torch.cuda.is_available() = False — NVIDIA driver missing? blocker B1")
     return f"CUDA {torch.version.cuda}, device: {torch.cuda.get_device_name(0)}"
 
 
@@ -131,6 +131,36 @@ def _packages():
     if missing:
         raise RuntimeError(f"Missing packages: {missing}")
     return f"{len(REQUIRED_PACKAGES)} packages OK"
+
+
+@check("Heavy workloads not running (CARLA / minikube)", warn_only=True)
+def _heavy_workloads():
+    # hardware-constraints rules: never run CARLA + Kafka + minikube + training together.
+    found = []
+    for pattern in ("CarlaUE4", "CarlaUnreal", "minikube"):
+        if subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0:
+            found.append(pattern)
+    if found:
+        raise RuntimeError(f"Running: {found} — stop them before `make dev-up` or training")
+    return "none running"
+
+
+@check("Data-plane ports free or owned by APCL (9092, 9000, 9001, 5000, 8080)", warn_only=True)
+def _ports():
+    import socket
+    busy = []
+    for port in (9092, 9000, 9001, 5000, 8080):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.3)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                busy.append(port)
+    if not busy:
+        return "all free"
+    names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+                           capture_output=True, text=True).stdout
+    if "apcl-" in names:
+        return f"in use {busy} (APCL containers running)"
+    raise RuntimeError(f"Ports {busy} in use by non-APCL processes")
 
 
 # --- report ---

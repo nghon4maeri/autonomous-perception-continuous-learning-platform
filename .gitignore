@@ -22,9 +22,8 @@ env/
 # Conda
 .conda/
 
-# Jupyter
+# Jupyter — notebooks are tracked; outputs are stripped by the nbstripout pre-commit hook
 .ipynb_checkpoints/
-*.ipynb
 
 # pytest / coverage
 .pytest_cache/
@@ -42,7 +41,8 @@ pyrightconfig.json
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
-Makefile
+# CMake-generated Makefiles live in build dirs; the root Makefile is tracked
+**/build/**/Makefile
 *.o
 *.a
 *.so.*

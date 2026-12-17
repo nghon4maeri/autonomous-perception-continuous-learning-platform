@@ -1,0 +1,42 @@
+# Install once per clone:  make hooks   (= pre-commit install)
+# Run on everything:       pre-commit run --all-files
+# Never bypass with --no-verify.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: ^(src|datasets|tests|scripts)/
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.2
+    hooks:
+      - id: nbstripout
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+        exclude: ^\.claude/
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: end-of-file-fixer
+        files: ^(src|datasets|tests|scripts|configs)/
+      - id: trailing-whitespace
+        files: ^(src|datasets|tests|scripts|configs)/
+
+  - repo: local
+    hooks:
+      # dataset-integrity rules: Oxford RobotCar was withdrawn 2026-10-22 and must not enter pipelines.
+      - id: no-oxford-robotcar-in-code
+        name: no Oxford RobotCar in code/configs
+        language: pygrep
+        entry: '(?i)oxford[_ -]?robotcar'
+        files: ^(src|configs|scripts)/
