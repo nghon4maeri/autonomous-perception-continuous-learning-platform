@@ -1,37 +1,73 @@
 [build-system]
 requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "apcl"
 version = "0.1.0"
 description = "Autonomous Perception & Continuous Learning Platform"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
+# Core: everything imported at module level by src/, datasets/ and the default test suite.
+# Heavier or optional capabilities live in extras below. Exact versions are pinned in
+# requirements/*.txt (hash-locked, see Makefile `lock`).
 dependencies = [
-    # Storage
-    "boto3>=1.35",
-    # Kafka
-    "confluent-kafka>=2.5",
-    # MLflow
-    "mlflow>=2.18",
-    # Data models
-    "pydantic>=2.9",
-    # ML / Vision
-    "torch>=2.5",
-    "torchvision>=0.20",
-    "ultralytics>=8.3",
-    "numpy>=1.26",
-    "opencv-python>=4.10",
-    # Dataset adapters (already in datasets/)
+    # Data models / config
+    "pydantic>=2.9,<3",
     "pyyaml>=6.0",
+    "jsonschema>=4.19",
     "tqdm>=4.67",
+    "numpy>=1.26",
+    # Storage (MinIO via S3 API)
+    "boto3>=1.35",
+    # Streaming
+    "confluent-kafka>=2.5",
+    # Experiment tracking
+    "mlflow>=2.18",
+    # ML / Vision (torch build is chosen by the index used at install time — see Makefile)
+    "torch>=2.5,<3",
+    "torchvision>=0.20,<1",
+    "ultralytics>=8.3,<9",
+    "opencv-python>=4.10,!=4.13.0.90",
+    # ONNX export path (src/perception/detection/exporter.py: opset 17 + simplify)
+    "onnx>=1.17",
+    "onnxsim>=0.4",
+    "onnxruntime>=1.20",
 ]
 
 [project.optional-dependencies]
+# Multi-object tracking (src/perception/tracking). boxmot renames tracker classes between
+# releases → pinned exactly; bump deliberately and re-run tests/perception/test_tracker_factory.py.
+track = [
+    "boxmot==26.0.0",
+]
+# Instance segmentation (src/perception/segmentation/sam_wrapper.py).
+# The PyPI package named "sam2" is an unofficial fork → install the official repo at a pinned commit.
+seg = [
+    "sam2 @ git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4",
+]
+# Tracking evaluation (HOTA/MOTA/IDF1). The PyPI "trackeval" is a fork → official repo, pinned commit.
+eval = [
+    "trackeval @ git+https://github.com/JonathonLuiten/TrackEval.git@12c8791b303e0a0b50f753af204249e622d0281a",
+]
+# Model serving (Plan 7). onnxruntime-gpu replaces onnxruntime only on CUDA hosts.
+serve = [
+    "onnxruntime>=1.20",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+# Drift monitoring (Plan 7d). Evidently changes import paths between major versions → pinned.
+monitor = [
+    "evidently==0.7.23",
+]
+# ROS 2 (Plan 6): rclpy and message packages come from the ROS 2 Jazzy apt install and run on
+# system Python (venv --system-site-packages), not from PyPI. Intentionally empty.
+ros = []
 dev = [
     "pytest>=8.3",
     "pytest-cov>=5.0",
     "ruff>=0.8",
+    "pre-commit>=4.0",
+    "nbstripout>=0.8",
 ]
 
 [tool.setuptools.packages.find]
@@ -41,6 +77,8 @@ include = ["src*", "datasets*"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
 
@@ -50,3 +88,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
+markers = [
+    "integration: needs running services (Kafka/MinIO/MLflow) — deselect with -m 'not integration'",
+    "gpu: needs a working CUDA device",
+]
