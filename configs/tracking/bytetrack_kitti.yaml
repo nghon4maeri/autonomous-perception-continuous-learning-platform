@@ -1,0 +1,29 @@
+# ByteTrack config for KITTI tracking benchmark
+# Reference: Zhang et al. "ByteTrack: Multi-Object Tracking by Associating Every Detection Box" (ECCV 2022)
+
+tracker_type: bytetrack
+
+# --- Detection thresholds ---
+# high_thresh: detections above this go to first-stage association
+# low_thresh:  detections between low_thresh and high_thresh go to second-stage
+#              (the key idea of BYTE — recover occluded objects from low-conf dets)
+track_high_thresh: 0.5
+track_low_thresh: 0.1
+new_track_thresh: 0.6       # min confidence to start a new track
+
+# --- Track lifecycle ---
+track_buffer: 30            # frames to keep a lost track alive before deletion
+                            # KITTI tracking is at 10 Hz → 3 seconds of memory
+
+# --- Hungarian matching ---
+match_thresh: 0.8           # IoU threshold for first-stage matching
+second_match_thresh: 0.5    # IoU threshold for second-stage (low-conf) matching
+
+# --- Kalman filter motion model ---
+# KITTI sequences have forward-moving vehicles; standard constant-velocity model
+frame_rate: 10              # KITTI LiDAR+Camera sync rate (Hz)
+
+# --- KITTI-specific notes ---
+# - Car class: use higher track_high_thresh (cars are well-detected by YOLOv8n)
+# - Pedestrian: may need lower thresh due to small appearance
+# - Cyclist: similar to pedestrian, low-conf detections important for BYTE second stage

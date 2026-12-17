@@ -1,0 +1,44 @@
+# YOLOv8n training config for KITTI detection benchmark
+# Used by YOLOTrainer — hash stored in MLflow as model_config_hash
+# Hardware target: RTX 4060 8GB VRAM (local-dev profile)
+
+# --- Model ---
+model: yolov8n          # nano variant — ~8M params, ~2.5 GB VRAM at batch=16
+
+# --- Training hyperparameters ---
+lr0: 0.01               # initial learning rate (SGD=1E-2, Adam=1E-3)
+lrf: 0.01               # final lr = lr0 * lrf
+momentum: 0.937
+weight_decay: 0.0005
+warmup_epochs: 3.0
+warmup_momentum: 0.8
+warmup_bias_lr: 0.1
+box: 7.5                # box loss gain
+cls: 0.5                # cls loss gain
+dfl: 1.5                # dfl loss gain
+
+# --- Augmentation (conservative for small dev runs) ---
+hsv_h: 0.015
+hsv_s: 0.7
+hsv_v: 0.4
+degrees: 0.0            # no rotation — KITTI cameras are fixed-mount
+translate: 0.1
+scale: 0.5
+shear: 0.0
+perspective: 0.0
+flipud: 0.0             # no vertical flip — road scene
+fliplr: 0.5
+mosaic: 1.0
+mixup: 0.0
+copy_paste: 0.0
+
+# --- Optimizer ---
+optimizer: SGD          # SGD converges better on small KITTI subset
+
+# --- Evaluation ---
+iou: 0.7                # IoU threshold for KITTI Car class (standard)
+conf: 0.001             # low conf during eval for full PR curve
+max_det: 50             # max detections per image (KITTI scenes are sparse)
+
+# --- Classes (must match KITTIYOLOAdapter.YOLO_CLASSES order) ---
+# 0: Car   1: Pedestrian   2: Cyclist

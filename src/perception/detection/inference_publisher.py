@@ -1,0 +1,200 @@
+"""ONNX Runtime inference + Kafka publisher for 2D detection results.
+
+Publishes to topic: apcl.inference.results
+Payload schema::
+
+    {
+        "sequence_id": str,
+        "frame_id": str,
+        "timestamp": float,
+        "model_path": str,
+        "detections": [
+            {
+                "class_id": int,
+                "class_name": str,
+                "confidence": float,
+                "bbox": [x1, y1, x2, y2]  # absolute pixel coords
+            },
+            ...
+        ]
+    }
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from datasets.adapters.schema import SensorFrame
+from src.platform.ingestion.kafka_producer import SensorProducer
+
+logger = logging.getLogger(__name__)
+
+YOLO_CLASSES = ["Car", "Pedestrian", "Cyclist"]
+
+# NMS confidence and IoU thresholds
+_CONF_THRESHOLD = 0.25
+_IOU_THRESHOLD = 0.45
+
+
+@dataclass
+class Detection:
+    class_id: int
+    class_name: str
+    confidence: float
+    bbox: list[float]  # [x1, y1, x2, y2] absolute pixel coords
+
+
+@dataclass
+class InferencePublisher:
+    """Runs ONNX inference on SensorFrame objects and publishes results to Kafka.
+
+    Args:
+        onnx_path:   Path to the exported ONNX model.
+        producer:    SensorProducer instance (from src.platform.ingestion).
+        imgsz:       Input resolution used during export (must match).
+        conf:        Confidence threshold for filtering detections.
+    """
+
+    onnx_path: str | Path
+    producer: SensorProducer
+    imgsz: int = 640
+    conf: float = _CONF_THRESHOLD
+    _sess: Any = field(init=False, default=None)
+    _input_name: str = field(init=False, default="")
+
+    def _ensure_session(self) -> None:
+        if self._sess is not None:
+            return
+        try:
+            import onnxruntime as ort
+            import torch
+        except ImportError as exc:
+            raise ImportError("onnxruntime and torch are required") from exc
+
+        cuda_available = torch.cuda.is_available()
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if cuda_available else ["CPUExecutionProvider"]
+        self._sess = ort.InferenceSession(str(self.onnx_path), providers=providers)
+        self._input_name = self._sess.get_inputs()[0].name
+        logger.info("ONNX session loaded: %s (providers: %s)", self.onnx_path, providers)
+
+    def process_frame(self, frame: SensorFrame) -> list[Detection]:
+        """Run inference on the frame's camera image and publish results to Kafka."""
+        import cv2
+
+        self._ensure_session()
+
+        cam = frame.cameras.get("cam2") or next(iter(frame.cameras.values()), None)
+        if cam is None:
+            logger.warning("Frame %s/%s has no camera data — skipping.", frame.sequence_id, frame.frame_id)
+            return []
+
+        img_path = cam.image_uri
+        img = cv2.imread(str(img_path))
+        if img is None:
+            logger.warning("Cannot read image: %s", img_path)
+            return []
+
+        orig_h, orig_w = img.shape[:2]
+        blob = self._preprocess(img)
+        outputs = self._sess.run(None, {self._input_name: blob})
+        detections = self._postprocess(outputs, orig_w, orig_h)
+
+        payload = {
+            "sequence_id": frame.sequence_id,
+            "frame_id": frame.frame_id,
+            "timestamp": frame.timestamp,
+            "model_path": str(self.onnx_path),
+            "detections": [
+                {
+                    "class_id": d.class_id,
+                    "class_name": d.class_name,
+                    "confidence": round(d.confidence, 4),
+                    "bbox": [round(v, 2) for v in d.bbox],
+                }
+                for d in detections
+            ],
+        }
+        self.producer.publish_inference_result(frame.sequence_id, frame.frame_id, payload)
+        logger.debug("Published %d detections for %s/%s", len(detections), frame.sequence_id, frame.frame_id)
+        return detections
+
+    def _preprocess(self, img: "np.ndarray") -> "np.ndarray":
+        """Resize, normalize, NHWC→NCHW."""
+        import cv2
+        resized = cv2.resize(img, (self.imgsz, self.imgsz))
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        normalized = rgb.astype(np.float32) / 255.0
+        return np.expand_dims(normalized.transpose(2, 0, 1), axis=0)  # (1, 3, H, W)
+
+    def _postprocess(self, outputs: list, orig_w: int, orig_h: int) -> list[Detection]:
+        """Parse YOLOv8 ONNX output: shape (1, 7, N) → detections."""
+        # YOLOv8 ONNX output shape: (batch, 4+nc+1, num_anchors)
+        # or after simplification: (batch, num_anchors, 4+nc)
+        raw = outputs[0]
+        if raw.ndim == 3 and raw.shape[1] < raw.shape[2]:
+            # (1, 7, N) → (1, N, 7)
+            raw = raw.transpose(0, 2, 1)
+
+        detections = []
+        scale_x = orig_w / self.imgsz
+        scale_y = orig_h / self.imgsz
+
+        for pred in raw[0]:  # iterate over anchors
+            x_c, y_c, w, h = pred[0], pred[1], pred[2], pred[3]
+            class_scores = pred[4:]
+            cls_id = int(np.argmax(class_scores))
+            conf = float(class_scores[cls_id])
+
+            if conf < self.conf or cls_id >= len(YOLO_CLASSES):
+                continue
+
+            x1 = (x_c - w / 2) * scale_x
+            y1 = (y_c - h / 2) * scale_y
+            x2 = (x_c + w / 2) * scale_x
+            y2 = (y_c + h / 2) * scale_y
+
+            detections.append(Detection(
+                class_id=cls_id,
+                class_name=YOLO_CLASSES[cls_id],
+                confidence=conf,
+                bbox=[x1, y1, x2, y2],
+            ))
+
+        return self._nms(detections)
+
+    def _nms(self, detections: list[Detection]) -> list[Detection]:
+        """Simple class-wise greedy NMS."""
+        if not detections:
+            return []
+
+        result = []
+        for cls_id in range(len(YOLO_CLASSES)):
+            cls_dets = [d for d in detections if d.class_id == cls_id]
+            cls_dets.sort(key=lambda d: d.confidence, reverse=True)
+            kept = []
+            while cls_dets:
+                best = cls_dets.pop(0)
+                kept.append(best)
+                cls_dets = [d for d in cls_dets if self._iou(best.bbox, d.bbox) < _IOU_THRESHOLD]
+            result.extend(kept)
+        return result
+
+    @staticmethod
+    def _iou(a: list[float], b: list[float]) -> float:
+        ax1, ay1, ax2, ay2 = a
+        bx1, by1, bx2, by2 = b
+        ix1 = max(ax1, bx1)
+        iy1 = max(ay1, by1)
+        ix2 = min(ax2, bx2)
+        iy2 = min(ay2, by2)
+        inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+        if inter == 0:
+            return 0.0
+        area_a = (ax2 - ax1) * (ay2 - ay1)
+        area_b = (bx2 - bx1) * (by2 - by1)
+        return inter / (area_a + area_b - inter + 1e-9)

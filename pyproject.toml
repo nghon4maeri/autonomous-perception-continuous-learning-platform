@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "apcl"
+version = "0.1.0"
+description = "Autonomous Perception & Continuous Learning Platform"
+requires-python = ">=3.12"
+dependencies = [
+    # Storage
+    "boto3>=1.35",
+    # Kafka
+    "confluent-kafka>=2.5",
+    # MLflow
+    "mlflow>=2.18",
+    # Data models
+    "pydantic>=2.9",
+    # ML / Vision
+    "torch>=2.5",
+    "torchvision>=0.20",
+    "ultralytics>=8.3",
+    "numpy>=1.26",
+    "opencv-python>=4.10",
+    # Dataset adapters (already in datasets/)
+    "pyyaml>=6.0",
+    "tqdm>=4.67",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=5.0",
+    "ruff>=0.8",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "datasets*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
