@@ -561,8 +561,9 @@ class TestInferencePublisher:
         (d,) = payload["detections"]
         assert (d["class_id"], d["class_name"]) == (0, "Car")
         assert d["confidence"] == pytest.approx(0.9, abs=1e-3)
-        # 640 -> 64x48 scale (0.1, 0.075): x 27..37, y 15..21
-        assert d["bbox_2d"] == pytest.approx([27.0, 15.0, 37.0, 21.0], abs=0.05)
+        # letterbox 64x48 -> 640x480 (scale 10) padded 80 px top/bottom (task 1.5 bug 2):
+        # x = (320 -/+ 50) / 10 = 27..37, y = (240 -/+ 40 - 80) / 10 = 12..20
+        assert d["bbox_2d"] == pytest.approx([27.0, 12.0, 37.0, 20.0], abs=0.05)
         assert "tracking_id" not in d
         assert "model_path" not in payload and "bbox" not in d  # legacy payload shape is gone
 

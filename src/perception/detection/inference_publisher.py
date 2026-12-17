@@ -31,6 +31,39 @@ _CONF_THRESHOLD = 0.25
 _IOU_THRESHOLD = 0.45
 
 
+_PAD_VALUE = 114  # Ultralytics letterbox gray
+
+
+def letterbox_params(orig_w: int, orig_h: int, size: int) -> tuple[float, int, int, int, int]:
+    """Letterbox geometry for an ``orig_w x orig_h`` image on a ``size x size`` canvas.
+
+    Returns ``(scale, pad_x, pad_y, new_w, new_h)``: the image is resized to ``new_w x new_h``
+    (aspect ratio kept) and pasted at ``(pad_x, pad_y)``, centred, with Ultralytics' rounding.
+    A pure function of the sizes, so preprocess and postprocess always agree.
+    """
+    scale = min(size / orig_h, size / orig_w)
+    new_w, new_h = round(orig_w * scale), round(orig_h * scale)
+    pad_x = round((size - new_w) / 2 - 0.1)
+    pad_y = round((size - new_h) / 2 - 0.1)
+    return scale, pad_x, pad_y, new_w, new_h
+
+
+def letterbox(img: np.ndarray, size: int) -> tuple[np.ndarray, float, tuple[int, int]]:
+    """Resize keeping aspect ratio and pad to ``size x size`` with gray 114 (as in training).
+
+    Returns ``(canvas, scale, (pad_x, pad_y))``. Shared by every inference entry point
+    (publisher now, gateway later) so the geometry is never re-implemented.
+    """
+    import cv2
+
+    h, w = img.shape[:2]
+    scale, pad_x, pad_y, new_w, new_h = letterbox_params(w, h, size)
+    resized = img if (new_w, new_h) == (w, h) else cv2.resize(img, (new_w, new_h))
+    canvas = np.full((size, size, 3), _PAD_VALUE, dtype=np.uint8)
+    canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
+    return canvas, scale, (pad_x, pad_y)
+
+
 @dataclass
 class InferencePublisher:
     """Runs ONNX inference on SensorFrame objects and publishes results to Kafka.
@@ -119,10 +152,10 @@ class InferencePublisher:
         return detections
 
     def _preprocess(self, img: np.ndarray) -> np.ndarray:
-        """Resize, normalize, NHWC→NCHW."""
+        """Letterbox (aspect kept, gray 114 pad), BGR→RGB, normalize, HWC→NCHW."""
         import cv2
-        resized = cv2.resize(img, (self.imgsz, self.imgsz))
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        padded, _scale, _pad = letterbox(img, self.imgsz)
+        rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
         normalized = rgb.astype(np.float32) / 255.0
         return np.expand_dims(normalized.transpose(2, 0, 1), axis=0)  # (1, 3, H, W)
 
@@ -136,8 +169,8 @@ class InferencePublisher:
             raw = raw.transpose(0, 2, 1)
 
         detections = []
-        scale_x = orig_w / self.imgsz
-        scale_y = orig_h / self.imgsz
+        # Undo the letterbox: subtract the padding, divide by the scale, clip to the image.
+        scale, pad_x, pad_y, _, _ = letterbox_params(orig_w, orig_h, self.imgsz)
 
         for pred in raw[0]:  # iterate over anchors
             x_c, y_c, w, h = pred[0], pred[1], pred[2], pred[3]
@@ -148,10 +181,12 @@ class InferencePublisher:
             if conf < self.conf or cls_id >= len(YOLO_CLASSES):
                 continue
 
-            x1 = (x_c - w / 2) * scale_x
-            y1 = (y_c - h / 2) * scale_y
-            x2 = (x_c + w / 2) * scale_x
-            y2 = (y_c + h / 2) * scale_y
+            x1 = min(max((x_c - w / 2 - pad_x) / scale, 0.0), float(orig_w))
+            y1 = min(max((y_c - h / 2 - pad_y) / scale, 0.0), float(orig_h))
+            x2 = min(max((x_c + w / 2 - pad_x) / scale, 0.0), float(orig_w))
+            y2 = min(max((y_c + h / 2 - pad_y) / scale, 0.0), float(orig_h))
+            if x2 <= x1 or y2 <= y1:  # lies entirely in the padding
+                continue
 
             detections.append(Detection(
                 class_id=cls_id,
