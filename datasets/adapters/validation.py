@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+
 from .schema import (
     INGESTION_ONLY_FRAMES,
     Annotation,
@@ -97,6 +99,28 @@ def _check_frame(path: str, value: Any, allow_ingestion_frames: bool) -> list[st
     return []
 
 
+def _check_extrinsic(path: str, mat: Any) -> list[str]:
+    """Extrinsic must be None or a numeric 4x4 homogeneous matrix (last row 0,0,0,1)."""
+    if mat is None:
+        return []
+    try:
+        arr = np.asarray(mat, dtype=float)
+    except (TypeError, ValueError):
+        return [f"{path}.extrinsic_matrix must be a numeric 4×4 matrix"]
+    if arr.shape != (4, 4):
+        return [f"{path}.extrinsic_matrix must be 4×4 (got shape {arr.shape})"]
+    if not np.all(np.isfinite(arr)):
+        return [f"{path}.extrinsic_matrix contains non-finite values"]
+    if not np.allclose(arr[3], [0.0, 0.0, 0.0, 1.0], rtol=0.0, atol=1e-9):
+        return [f"{path}.extrinsic_matrix last row must be [0,0,0,1] (got {arr[3].tolist()})"]
+    rot = arr[:3, :3]
+    if (not np.allclose(rot @ rot.T, np.eye(3), rtol=0.0, atol=1e-6)
+            or not np.isclose(np.linalg.det(rot), 1.0, rtol=0.0, atol=1e-6)):
+        return [f"{path}.extrinsic_matrix is not a rigid transform "
+                f"(rotation block must satisfy R·Rᵀ=I and det(R)=+1)"]
+    return []
+
+
 def _validate_camera(name: str, cam: CameraData) -> list[str]:
     issues: list[str] = []
     if not cam.image_uri:
@@ -107,6 +131,7 @@ def _validate_camera(name: str, cam: CameraData) -> list[str]:
         issues.append(f"camera[{name}].width={cam.width} must be positive")
     if cam.height <= 0:
         issues.append(f"camera[{name}].height={cam.height} must be positive")
+    issues.extend(_check_extrinsic(f"camera[{name}]", cam.extrinsic_matrix))
     if cam.intrinsic_matrix is not None:
         mat = cam.intrinsic_matrix
         if len(mat) != 3 or any(len(row) != 3 for row in mat):
@@ -133,14 +158,15 @@ def _validate_lidar(lidar: LiDARData, allow_ingestion_frames: bool = False) -> l
         )
     if lidar.num_points is not None and lidar.num_points < 0:
         issues.append(f"lidar.num_points={lidar.num_points} must be non-negative")
+    issues.extend(_check_extrinsic("lidar", lidar.extrinsic_matrix))
     issues.extend(_check_frame("lidar.coordinate_frame", lidar.coordinate_frame,
                                allow_ingestion_frames))
     return issues
 
 
 def _validate_radar(name: str, radar: RadarData, allow_ingestion_frames: bool = False) -> list[str]:
-    return _check_frame(f"radar[{name}].coordinate_frame", radar.coordinate_frame,
-                        allow_ingestion_frames)
+    return _check_extrinsic(f"radar[{name}]", radar.extrinsic_matrix) + _check_frame(
+        f"radar[{name}].coordinate_frame", radar.coordinate_frame, allow_ingestion_frames)
 
 
 def validate_annotation(ann: Annotation, allow_ingestion_frames: bool = False) -> list[str]:

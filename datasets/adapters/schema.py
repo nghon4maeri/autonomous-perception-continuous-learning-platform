@@ -113,6 +113,19 @@ class Annotation:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _check_extrinsic_shape(owner: str, mat: object) -> None:
+    """Raise ValueError unless ``mat`` is None or a 4x4 nested sequence (shape only;
+    rigidity is checked in validate_sensor_frame)."""
+    if mat is None:
+        return
+    try:
+        ok = len(mat) == 4 and all(len(row) == 4 for row in mat)  # type: ignore[arg-type]
+    except TypeError:
+        ok = False
+    if not ok:
+        raise ValueError(f"{owner}.extrinsic_matrix must be 4×4 (sensor → ego), got {mat!r}")
+
+
 @dataclass
 class CameraData:
     """Single camera frame."""
@@ -125,6 +138,9 @@ class CameraData:
     distortion_coefficients: list[float] | None = None
     # 4×4 extrinsic matrix: sensor → ego vehicle
     extrinsic_matrix: list[list[float]] | None = None
+
+    def __post_init__(self) -> None:
+        _check_extrinsic_shape("CameraData", self.extrinsic_matrix)
 
 
 @dataclass
@@ -139,6 +155,9 @@ class LiDARData:
     # Intensity range, if known
     intensity_range: tuple | None = None
 
+    def __post_init__(self) -> None:
+        _check_extrinsic_shape("LiDARData", self.extrinsic_matrix)
+
 
 @dataclass
 class RadarData:
@@ -147,6 +166,9 @@ class RadarData:
     coordinate_frame: CoordinateFrame | str = CoordinateFrame.RADAR
     num_detections: int | None = None
     extrinsic_matrix: list[list[float]] | None = None
+
+    def __post_init__(self) -> None:
+        _check_extrinsic_shape("RadarData", self.extrinsic_matrix)
 
 
 @dataclass

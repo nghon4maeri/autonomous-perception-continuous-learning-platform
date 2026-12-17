@@ -47,6 +47,10 @@ from ..schema import (
     SensorFrame,
 )
 from ..uri import to_file_uri
+from .calib import kitti_extrinsics, parse_kitti_calib_file
+
+__all__ = ["KITTIDetectionAdapter", "KITTITrackingAdapter", "kitti_extrinsics",
+           "parse_kitti_calib_file"]
 
 # Official KITTI object detection class names
 KITTI_CLASSES = [
@@ -157,19 +161,22 @@ class KITTIDetectionAdapter(DatasetAdapter):
         intrinsic = _intrinsic_from_p2(calib, calib_path)
         annotations = self._parse_labels(label_path) if label_path.exists() else []
 
+        # ego = Velodyne frame; 4x4 sensor -> ego (see datasets/adapters/kitti/calib.py)
+        cam2_to_ego, lidar_to_ego = kitti_extrinsics(calib)
+
         cam2 = CameraData(
             image_uri=to_file_uri(image_path),
             width=1242,   # nominal KITTI resolution — actual may vary
             height=375,
             intrinsic_matrix=intrinsic,
-            extrinsic_matrix=calib.get("Tr_velo_to_cam_inv"),
+            extrinsic_matrix=cam2_to_ego,
         ) if image_path.exists() else None
 
         lidar = LiDARData(
             point_cloud_uri=to_file_uri(lidar_path),
             point_cloud_format="kitti_bin",
             coordinate_frame=CoordinateFrame.LIDAR,
-            extrinsic_matrix=calib.get("Tr_velo_to_cam"),
+            extrinsic_matrix=lidar_to_ego,
         ) if lidar_path.exists() else None
 
         cameras = {}
@@ -200,22 +207,8 @@ class KITTIDetectionAdapter(DatasetAdapter):
     # ------------------------------------------------------------------
 
     def _parse_calib(self, path: Path) -> dict:
-        """Parse a KITTI calibration file into matrices."""
-        if not path.exists():
-            return {}
-        calib: dict = {}
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if not line or ":" not in line:
-                    continue
-                key, _, vals = line.partition(":")
-                nums = [float(x) for x in vals.split()]
-                if len(nums) == 12:
-                    calib[key.strip()] = [nums[i*4:(i+1)*4] for i in range(3)]
-                elif len(nums) == 9:
-                    calib[key.strip()] = [nums[i*3:(i+1)*3] for i in range(3)]
-        return calib
+        """Parse a KITTI calibration file into matrices (shared robust parser)."""
+        return parse_kitti_calib_file(path)
 
     def _parse_labels(self, path: Path) -> list[Annotation]:
         """Parse a KITTI label file into Annotation objects."""
@@ -288,14 +281,17 @@ class KITTITrackingAdapter(DatasetAdapter):
             indices = list(range(0, 29))
         return [f"{i:04d}" for i in indices]
 
+    def _split_dir(self) -> str:
+        return "training" if self.split in ("train", "val") else "testing"
+
     def num_frames(self, sequence_id: str) -> int:
-        image_dir = self.root / "training" / "image_02" / sequence_id
+        image_dir = self.root / self._split_dir() / "image_02" / sequence_id
         if not image_dir.exists():
             return 0
         return len(list(image_dir.glob("*.png")))
 
     def iter_frames(self, sequence_id: str) -> Iterator[SensorFrame]:
-        split_dir = "training" if self.split in ("train", "val") else "testing"
+        split_dir = self._split_dir()
         image_dir = self.root / split_dir / "image_02" / sequence_id
         lidar_dir = self.root / split_dir / "velodyne" / sequence_id
         calib_path = self.root / split_dir / "calib" / f"{sequence_id}.txt"
@@ -303,6 +299,7 @@ class KITTITrackingAdapter(DatasetAdapter):
 
         calib = self._parse_tracking_calib(calib_path)
         intrinsic = _intrinsic_from_p2(calib, calib_path)  # once per sequence, not per frame
+        cam2_to_ego, lidar_to_ego = kitti_extrinsics(calib)  # ego = Velodyne frame
         label_map = self._parse_tracking_labels(label_path)
 
         for img_path in sorted(image_dir.glob("*.png")):
@@ -313,12 +310,13 @@ class KITTITrackingAdapter(DatasetAdapter):
                 image_uri=to_file_uri(img_path),
                 width=1242, height=375,
                 intrinsic_matrix=intrinsic,
+                extrinsic_matrix=cam2_to_ego,
             )
             lidar = LiDARData(
                 point_cloud_uri=to_file_uri(bin_path),
                 point_cloud_format="kitti_bin",
                 coordinate_frame=CoordinateFrame.LIDAR,
-                extrinsic_matrix=calib.get("Tr_velo_to_cam"),
+                extrinsic_matrix=lidar_to_ego,
             ) if bin_path.exists() else None
 
             yield SensorFrame(
@@ -332,26 +330,16 @@ class KITTITrackingAdapter(DatasetAdapter):
             )
 
     def get_calibration(self, sequence_id: str) -> dict:
-        calib_path = self.root / "training" / "calib" / f"{sequence_id}.txt"
+        calib_path = self.root / self._split_dir() / "calib" / f"{sequence_id}.txt"
         return self._parse_tracking_calib(calib_path)
 
     def class_names(self) -> list[str]:
         return KITTI_CLASSES
 
     def _parse_tracking_calib(self, path: Path) -> dict:
-        if not path.exists():
-            return {}
-        calib: dict = {}
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if not line or ":" not in line:
-                    continue
-                key, _, vals = line.partition(":")
-                nums = [float(x) for x in vals.split()]
-                if len(nums) == 12:
-                    calib[key.strip()] = [nums[i*4:(i+1)*4] for i in range(3)]
-        return calib
+        """Parse a tracking calib file (shared parser; unverified text format, see
+        ``parse_kitti_calib_file``)."""
+        return parse_kitti_calib_file(path)
 
     def _parse_tracking_labels(self, path: Path) -> dict[int, list[Annotation]]:
         """Parse tracking label file — returns dict[frame_index -> annotations]."""
