@@ -2,7 +2,7 @@
 
 Publishes to topic: apcl.inference.results. The payload is built by
 ``src.platform.ingestion.schemas.build_inference_message`` and validated against
-``docs/schemas/kafka/apcl.inference.results.schema.json`` by the producer
+``schemas/kafka/apcl.inference.results.schema.json`` by the producer
 (``bbox_2d`` = [x1, y1, x2, y2] absolute pixels, image plane).
 """
 

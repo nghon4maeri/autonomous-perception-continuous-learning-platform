@@ -132,6 +132,10 @@ temp/
 # Upstream clones of vendored Claude skills (installed copies live in .claude/skills/)
 .claude/vendor/
 
+# Local-only working docs (plans, proposals, progress, prompts) — never pushed.
+# Published documentation lives in references/ (per part / tech stack / feature).
+docs/
+
 # Track APCL-authored Claude Code configurations
 # (ECC plugin files are managed by claude plugin commands, not git)
 !.claude/skills/apcl-*/

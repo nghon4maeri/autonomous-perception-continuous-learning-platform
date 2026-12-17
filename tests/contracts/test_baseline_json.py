@@ -1,4 +1,4 @@
-"""docs/benchmarks/baseline.json integrity: no number without provenance (mlflow-tracking rules)."""
+"""benchmarks/baseline.json integrity: no number without provenance (mlflow-tracking rules)."""
 
 import json
 import math
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-BASELINE = Path(__file__).resolve().parents[2] / "docs" / "benchmarks" / "baseline.json"
+BASELINE = Path(__file__).resolve().parents[2] / "benchmarks" / "baseline.json"
 REQUIRED = ("model_or_tracker", "metric", "value", "mlflow_run_id", "split_hash", "seed")
 
 

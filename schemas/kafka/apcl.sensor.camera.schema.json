@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.sensor.camera/1.0",
+  "title": "apcl.sensor.camera message",
+  "description": "One camera frame. object_uri is the MinIO (s3://) location; SensorFrame image_uri (file://) never appears on the wire.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "timestamp", "dataset_id", "sequence_id", "frame_id",
+    "camera_id", "object_uri", "width", "height", "coordinate_frame"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "timestamp": {"type": "number", "minimum": 0, "description": "Original frame timestamp (Unix epoch seconds, or dataset pseudo-timestamp)."},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "sequence_id": {"type": "string", "minLength": 1},
+    "frame_id": {"type": "string", "minLength": 1},
+    "camera_id": {"type": "string", "minLength": 1},
+    "object_uri": {"type": "string", "pattern": "^s3://"},
+    "width": {"type": "integer", "minimum": 1},
+    "height": {"type": "integer", "minimum": 1},
+    "coordinate_frame": {"const": "camera"},
+    "intrinsic_matrix": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "items": {
+        "type": "array", "minItems": 3, "maxItems": 3,
+        "items": {"type": "number"}
+      }
+    }
+  }
+}

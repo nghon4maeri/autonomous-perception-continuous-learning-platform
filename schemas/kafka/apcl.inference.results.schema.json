@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.inference.results/1.0",
+  "title": "apcl.inference.results message",
+  "description": "Per-frame detections. bbox_2d is absolute pixels (x1, y1, x2, y2), image plane. tracking_id, when present, MUST be a string.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "timestamp", "sequence_id", "frame_id",
+    "model", "model_version", "detections"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "timestamp": {"type": "number", "minimum": 0},
+    "sequence_id": {"type": "string", "minLength": 1},
+    "frame_id": {"type": "string", "minLength": 1},
+    "model": {"type": "string", "minLength": 1},
+    "model_version": {"type": "string", "minLength": 1},
+    "detections": {"type": "array", "items": {"$ref": "#/$defs/detection"}}
+  },
+  "$defs": {
+    "detection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class_id", "class_name", "confidence", "bbox_2d"],
+      "properties": {
+        "class_id": {"type": "integer"},
+        "class_name": {"type": "string"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "bbox_2d": {
+          "type": "array", "minItems": 4, "maxItems": 4,
+          "items": {"type": "number"}
+        },
+        "tracking_id": {"type": "string", "minLength": 1},
+        "bbox_3d": {"$ref": "#/$defs/bbox_3d"}
+      }
+    },
+    "bbox_3d": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "center_x", "center_y", "center_z", "length", "width", "height", "yaw",
+        "coordinate_frame"
+      ],
+      "properties": {
+        "center_x": {"type": "number"},
+        "center_y": {"type": "number"},
+        "center_z": {"type": "number"},
+        "length": {"type": "number"},
+        "width": {"type": "number"},
+        "height": {"type": "number"},
+        "yaw": {"type": "number"},
+        "coordinate_frame": {
+          "enum": ["camera", "lidar", "radar", "ego", "base_link", "odom", "map"],
+          "description": "CoordinateFrame minus carla_world (ingestion-only, never on the wire)."
+        }
+      }
+    }
+  }
+}

@@ -21,7 +21,7 @@ from src.common.types import Detection, TrackedObject
 from src.platform.ingestion.kafka_producer import TOPICS
 from tests.helpers import FakeKafkaClient, FakeOnnxSession, write_png
 
-SCHEMA_DIR = Path(__file__).resolve().parents[2] / "docs" / "schemas" / "kafka"
+SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schemas" / "kafka"
 ALL_TOPICS = sorted(TOPICS.values())
 SENSOR_AND_INFERENCE = ["apcl.sensor.camera", "apcl.sensor.lidar", "apcl.inference.results"]
 

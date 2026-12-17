@@ -1,0 +1,32 @@
+{
+  "$comment": "APCL Phase 1 baselines. Every number MUST carry mlflow_run_id + split + protocol (mlflow-tracking rules). Smoke/fixture runs are never recorded here.",
+  "schema_version": "1.0",
+  "status": "blocked",
+  "blockers": [
+    "B1: CUDA unavailable (no NVIDIA driver)",
+    "B2: KITTI object + tracking data not on disk"
+  ],
+  "hardware": null,
+  "git_commit": null,
+  "detection": {
+    "experiment": "apcl/track-a/kitti-detection",
+    "spec": "experiments/yolov8n-vs-yolo11n-kitti/spec.yaml",
+    "split": "val (KITTI object, Chen et al. 2015 ImageSets/val.txt)",
+    "protocol": "ultralytics-val mAP@0.5 and mAP@0.5:0.95 — not official KITTI R40",
+    "entries": []
+  },
+  "tracking": {
+    "experiment": "apcl/track-a/kitti-tracking",
+    "split": "val (KITTI tracking, sequence-level seqmap)",
+    "protocol": "TrackEval Kitti2DBox HOTA/CLEAR/Identity, classes car+pedestrian, same cached detections for all trackers",
+    "entries": []
+  },
+  "entry_format": {
+    "model_or_tracker": "string",
+    "metric": "string",
+    "value": "number",
+    "mlflow_run_id": "string (required)",
+    "split_hash": "string (required)",
+    "seed": "integer"
+  }
+}

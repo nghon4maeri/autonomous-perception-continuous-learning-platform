@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.pipeline.events/1.0",
+  "title": "apcl.pipeline.events message",
+  "type": "object",
+  "required": ["schema_version", "timestamp", "event_type", "severity", "details"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "timestamp": {"type": "number", "minimum": 0},
+    "event_type": {"enum": ["drift_detected", "promotion_approved", "model_deployed"]},
+    "severity": {"enum": ["info", "warning", "error"]},
+    "details": {"type": "object"}
+  }
+}

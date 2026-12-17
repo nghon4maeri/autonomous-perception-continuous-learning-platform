@@ -1,6 +1,6 @@
 """Kafka message contracts: schema loading, validation and message builders.
 
-The JSON Schema files in ``docs/schemas/kafka/<topic>.schema.json`` are the source of truth
+The JSON Schema files in ``schemas/kafka/<topic>.schema.json`` are the source of truth
 (the design notes only illustrates them). Producers validate every payload with
 ``validate_message`` before it reaches the broker.
 
@@ -27,7 +27,7 @@ from src.common.types import Detection, TrackedObject
 
 SCHEMA_VERSION = "1.0"
 
-_SCHEMA_DIR = Path(__file__).resolve().parents[3] / "docs" / "schemas" / "kafka"
+_SCHEMA_DIR = Path(__file__).resolve().parents[3] / "schemas" / "kafka"
 
 
 class MessageSchemaError(ValueError):

@@ -25,7 +25,7 @@ class SensorProducer:
     """Publishes schema-validated messages to Kafka.
 
     Every ``publish_*`` call validates the payload against the JSON Schema of its topic
-    (``docs/schemas/kafka``) BEFORE producing; an invalid payload raises
+    (``schemas/kafka``) BEFORE producing; an invalid payload raises
     ``MessageSchemaError`` and nothing is sent. ``validate=False`` disables this (tests only).
 
     Args:

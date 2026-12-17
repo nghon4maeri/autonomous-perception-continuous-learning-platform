@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.sensor.lidar/1.0",
+  "title": "apcl.sensor.lidar message",
+  "description": "One LiDAR scan. object_uri is the MinIO (s3://) location.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "timestamp", "dataset_id", "sequence_id", "frame_id",
+    "object_uri", "point_cloud_format", "coordinate_frame"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "timestamp": {"type": "number", "minimum": 0},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "sequence_id": {"type": "string", "minLength": 1},
+    "frame_id": {"type": "string", "minLength": 1},
+    "object_uri": {"type": "string", "pattern": "^s3://"},
+    "point_cloud_format": {"type": "string", "minLength": 1},
+    "coordinate_frame": {"const": "lidar"}
+  }
+}

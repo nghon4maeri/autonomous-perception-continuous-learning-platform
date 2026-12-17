@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.pipeline.dlq/1.0",
+  "title": "apcl.pipeline.dlq message (dead letter queue)",
+  "description": "original_payload is free-form on purpose: a dead letter is, by definition, a payload that may violate its own topic schema.",
+  "type": "object",
+  "required": ["schema_version", "timestamp", "original_topic", "original_payload", "error", "retry_count"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "timestamp": {"type": "number", "minimum": 0},
+    "original_topic": {"type": "string", "minLength": 1},
+    "original_payload": {"type": "object"},
+    "error": {"type": "string", "minLength": 1},
+    "retry_count": {"type": "integer", "minimum": 0}
+  }
+}
