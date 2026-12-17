@@ -142,7 +142,7 @@ class TestKITTIYOLOAdapterBuild:
                 SensorFrame(
                     dataset_id="kitti", sequence_id="detection", frame_id="000000",
                     timestamp=0.0,
-                    cameras={"cam2": CameraData(image_uri=str(tmp_path / "000000.png"), width=1242, height=375)},
+                    cameras={"cam2": CameraData(image_uri=(tmp_path / "000000.png").as_uri(), width=1242, height=375)},
                     annotations=[
                         Annotation(class_id=0, class_name="Car",
                                    bbox_2d=BoundingBox2D(100, 50, 300, 200)),
@@ -172,7 +172,7 @@ class TestKITTIYOLOAdapterBuild:
                 SensorFrame(
                     dataset_id="kitti", sequence_id="detection", frame_id="000000",
                     timestamp=0.0,
-                    cameras={"cam2": CameraData(image_uri="/tmp/fake.png", width=1242, height=375)},
+                    cameras={"cam2": CameraData(image_uri="file:///tmp/fake.png", width=1242, height=375)},
                     annotations=[
                         Annotation(class_id=-1, class_name="DontCare",
                                    bbox_2d=BoundingBox2D(0, 0, 10, 10)),

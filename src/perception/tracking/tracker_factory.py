@@ -17,32 +17,16 @@ IMPORTANT — dataset-integrity rule:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from src.perception.detection.inference_publisher import Detection
+from src.common.types import Detection, TrackedObject
 
 logger = logging.getLogger(__name__)
 
 SUPPORTED_TRACKERS = frozenset({"bytetrack", "ocsort", "botsort"})
-
-
-@dataclass
-class TrackedObject:
-    """Single tracked object output from the tracker.
-
-    track_id is ALWAYS a string to satisfy dataset-integrity rules.
-    """
-
-    track_id: str           # str — dataset-integrity rule: tracking_id must be a string
-    class_id: int
-    class_name: str
-    confidence: float
-    bbox: list[float]       # [x1, y1, x2, y2] absolute pixel coords
-    is_new: bool = False    # first frame this track is confirmed
 
 
 def _detections_to_numpy(detections: list[Detection]) -> np.ndarray:
@@ -77,7 +61,7 @@ def _numpy_to_tracked(
             class_id=cls_id,
             class_name=cls_name,
             confidence=conf,
-            bbox=[x1, y1, x2, y2],
+            bbox=(x1, y1, x2, y2),
             is_new=track_id not in prev_ids,
         ))
     return result
@@ -134,7 +118,7 @@ class TrackerFactory:
         tracker = TrackerFactory.create("bytetrack", class_names=YOLO_CLASSES)
         for frame in sequence:
             detections = publisher.process_frame(frame)
-            img = cv2.imread(frame.cameras["cam2"].image_uri)
+            img = cv2.imread(str(uri_to_local_path(frame.cameras["cam2"].image_uri)))
             tracks = tracker.update(detections, img)
     """
 

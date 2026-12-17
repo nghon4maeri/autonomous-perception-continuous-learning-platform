@@ -44,12 +44,14 @@ from ..schema import (
     Annotation,
     BoundingBox3D,
     CameraData,
+    CoordinateFrame,
     GPSData,
     IMUData,
     LiDARData,
     RadarData,
     SensorFrame,
 )
+from ..uri import to_file_uri
 
 # nuScenes detection class names (23 categories, condensed to 10 for detection)
 NUSCENES_DETECTION_CLASSES = [
@@ -165,7 +167,7 @@ class NuScenesAdapter(DatasetAdapter):
             if sensor_name.startswith("CAM_"):
                 intrinsic = cs.get("camera_intrinsic", [])
                 cameras[sensor_name] = CameraData(
-                    image_uri=str(filepath),
+                    image_uri=to_file_uri(filepath),
                     width=sd.get("width", 1600),
                     height=sd.get("height", 900),
                     intrinsic_matrix=intrinsic if intrinsic else None,
@@ -173,15 +175,15 @@ class NuScenesAdapter(DatasetAdapter):
                 )
             elif sensor_name == "LIDAR_TOP":
                 lidar = LiDARData(
-                    point_cloud_uri=str(filepath),
+                    point_cloud_uri=to_file_uri(filepath),
                     point_cloud_format="nuscenes_pcd",
-                    coordinate_frame="lidar",
+                    coordinate_frame=CoordinateFrame.LIDAR,
                     extrinsic_matrix=self._cs_to_extrinsic(cs),
                 )
             elif sensor_name.startswith("RADAR_"):
                 radar_sensors[sensor_name] = RadarData(
-                    radar_uri=str(filepath),
-                    coordinate_frame="radar",
+                    radar_uri=to_file_uri(filepath),
+                    coordinate_frame=CoordinateFrame.RADAR,
                     extrinsic_matrix=self._cs_to_extrinsic(cs),
                 )
 
@@ -226,7 +228,7 @@ class NuScenesAdapter(DatasetAdapter):
                 length=ann["size"][1],
                 height=ann["size"][2],
                 yaw=self._quaternion_to_yaw(ann["rotation"]),
-                coordinate_frame="ego",
+                coordinate_frame=CoordinateFrame.EGO,
                 velocity_x=ann.get("velocity", [None, None])[0] if ann.get("velocity") else None,
                 velocity_y=ann.get("velocity", [None, None])[1] if ann.get("velocity") else None,
             )

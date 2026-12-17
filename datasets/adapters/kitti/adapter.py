@@ -43,9 +43,11 @@ from ..schema import (
     BoundingBox2D,
     BoundingBox3D,
     CameraData,
+    CoordinateFrame,
     LiDARData,
     SensorFrame,
 )
+from ..uri import to_file_uri
 
 
 # Official KITTI object detection class names
@@ -103,7 +105,7 @@ class KITTIDetectionAdapter(DatasetAdapter):
         annotations = self._parse_labels(label_path) if label_path.exists() else []
 
         cam2 = CameraData(
-            image_uri=str(image_path),
+            image_uri=to_file_uri(image_path),
             width=1242,   # nominal KITTI resolution — actual may vary
             height=375,
             intrinsic_matrix=calib.get("P2_intrinsic"),
@@ -111,9 +113,9 @@ class KITTIDetectionAdapter(DatasetAdapter):
         ) if image_path.exists() else None
 
         lidar = LiDARData(
-            point_cloud_uri=str(lidar_path),
+            point_cloud_uri=to_file_uri(lidar_path),
             point_cloud_format="kitti_bin",
-            coordinate_frame="lidar",
+            coordinate_frame=CoordinateFrame.LIDAR,
             extrinsic_matrix=calib.get("Tr_velo_to_cam"),
         ) if lidar_path.exists() else None
 
@@ -190,7 +192,7 @@ class KITTIDetectionAdapter(DatasetAdapter):
                     center_x=x, center_y=y, center_z=z,
                     length=l, width=w, height=h,
                     yaw=yaw,
-                    coordinate_frame="camera",
+                    coordinate_frame=CoordinateFrame.CAMERA,
                 )
                 class_id = KITTI_CLASSES.index(class_name) if class_name in KITTI_CLASSES else -1
                 annotations.append(Annotation(
@@ -254,14 +256,14 @@ class KITTITrackingAdapter(DatasetAdapter):
             bin_path = lidar_dir / f"{frame_idx}.bin"
 
             cam2 = CameraData(
-                image_uri=str(img_path),
+                image_uri=to_file_uri(img_path),
                 width=1242, height=375,
                 intrinsic_matrix=calib.get("P2_intrinsic"),
             )
             lidar = LiDARData(
-                point_cloud_uri=str(bin_path),
+                point_cloud_uri=to_file_uri(bin_path),
                 point_cloud_format="kitti_bin",
-                coordinate_frame="lidar",
+                coordinate_frame=CoordinateFrame.LIDAR,
                 extrinsic_matrix=calib.get("Tr_velo_to_cam"),
             ) if bin_path.exists() else None
 
@@ -322,7 +324,7 @@ class KITTITrackingAdapter(DatasetAdapter):
                 bbox_3d = BoundingBox3D(
                     center_x=x, center_y=y, center_z=z,
                     length=l, width=w, height=h, yaw=yaw,
-                    coordinate_frame="camera",
+                    coordinate_frame=CoordinateFrame.CAMERA,
                 )
                 class_id = KITTI_CLASSES.index(class_name) if class_name in KITTI_CLASSES else -1
                 ann = Annotation(

@@ -31,6 +31,7 @@ import yaml
 
 from datasets.adapters.kitti.adapter import KITTIDetectionAdapter
 from datasets.adapters.schema import Annotation, SensorFrame
+from datasets.adapters.uri import uri_to_local_path
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,11 @@ class KITTIYOLOAdapter:
         logger.info("YOLO dataset ready: %s", yaml_path)
         return yaml_path
 
+    @staticmethod
+    def _image_path(uri: str) -> Path:
+        """file:// URI -> Path. Raises ValueError for anything else (dataset-integrity URI rule)."""
+        return uri_to_local_path(uri)
+
     def _build_split(self, split: str) -> None:
         adapter = KITTIDetectionAdapter(root=self.kitti_root, split=split, profile=self.profile)
         sequences = adapter.list_sequences_capped()
@@ -125,7 +131,7 @@ class KITTIYOLOAdapter:
                 label_lines = self._frame_to_label_lines(frame, img_w, img_h)
 
                 # Symlink image (avoid copying ~20 GB)
-                src_img = Path(frame.cameras["cam2"].image_uri)
+                src_img = self._image_path(frame.cameras["cam2"].image_uri)
                 dst_img = img_dir / f"{frame.frame_id}.png"
                 if src_img.exists() and not dst_img.exists():
                     dst_img.symlink_to(src_img)

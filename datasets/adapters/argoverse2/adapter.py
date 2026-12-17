@@ -36,9 +36,11 @@ from ..schema import (
     Annotation,
     BoundingBox3D,
     CameraData,
+    CoordinateFrame,
     LiDARData,
     SensorFrame,
 )
+from ..uri import to_file_uri
 
 ARGOVERSE2_CLASSES = [
     "REGULAR_VEHICLE", "PEDESTRIAN", "BICYCLIST", "MOTORCYCLIST",
@@ -100,9 +102,9 @@ class Argoverse2Adapter(DatasetAdapter):
             ts = timestamp_ns / 1e9  # nanoseconds → seconds
 
             lidar = LiDARData(
-                point_cloud_uri=str(feather_path),
+                point_cloud_uri=to_file_uri(feather_path),
                 point_cloud_format="feather",
-                coordinate_frame="ego",
+                coordinate_frame=CoordinateFrame.EGO,
             )
 
             cameras: Dict = {}
@@ -114,7 +116,7 @@ class Argoverse2Adapter(DatasetAdapter):
                 img_path = cam_base / cam_name / f"{timestamp_ns}.jpg"
                 if img_path.exists():
                     cameras[cam_name] = CameraData(
-                        image_uri=str(img_path),
+                        image_uri=to_file_uri(img_path),
                         width=2048, height=1550,
                     )
 
@@ -129,7 +131,7 @@ class Argoverse2Adapter(DatasetAdapter):
                         center_x=row["tx_m"], center_y=row["ty_m"], center_z=row["tz_m"],
                         length=row["length_m"], width=row["width_m"], height=row["height_m"],
                         yaw=row["qz"],  # simplified; full rotation available in quaternion columns
-                        coordinate_frame="ego",
+                        coordinate_frame=CoordinateFrame.EGO,
                     )
                     frame_annotations.append(Annotation(
                         class_id=class_id, class_name=cat,

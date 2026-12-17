@@ -15,8 +15,8 @@ from typing import Any
 import numpy as np
 
 from datasets.adapters.schema import Annotation, BoundingBox2D, SensorFrame
-from src.perception.detection.inference_publisher import Detection
-from src.perception.tracking.tracker_factory import TrackedObject, _BoxmotTracker
+from src.common.types import Detection, TrackedObject
+from src.perception.tracking.tracker_factory import _BoxmotTracker
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ class TrackManager:
         for seq_id in adapter.list_sequences():
             manager.reset()   # critical: reset between sequences
             for frame in adapter.iter_frames(seq_id):
-                img = cv2.imread(frame.cameras["cam2"].image_uri)
+                img = cv2.imread(str(uri_to_local_path(frame.cameras["cam2"].image_uri)))
                 result = manager.process_frame(frame, img)
     """
 

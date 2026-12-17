@@ -34,6 +34,7 @@ Reference: https://carla.readthedocs.io/
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
@@ -42,12 +43,17 @@ from ..schema import (
     Annotation,
     BoundingBox3D,
     CameraData,
+    CoordinateFrame,
     GPSData,
     IMUData,
     LiDARData,
     RadarData,
     SensorFrame,
 )
+from ..transforms import carla_to_ros_bbox
+from ..uri import to_file_uri
+
+logger = logging.getLogger(__name__)
 
 CARLA_CLASSES = [
     "Vehicle", "Walker", "TrafficLight", "TrafficSign",
@@ -113,18 +119,22 @@ class CARLAAdapter(DatasetAdapter):
 
             # Camera
             cam = CameraData(
-                image_uri=str(img_path),
+                image_uri=to_file_uri(img_path),
                 width=metadata.get("camera", {}).get("width", 1920),
                 height=metadata.get("camera", {}).get("height", 1080),
                 intrinsic_matrix=metadata.get("camera", {}).get("intrinsic"),
             )
 
             # LiDAR
+            # CARLA LiDAR point clouds are still left-handed Unreal data (Y=right); this
+            # adapter does not load/flip points. Tag them CARLA_WORLD (= "unconverted Unreal
+            # data", ingestion-only) so validate_sensor_frame() blocks them from Silver/fusion
+            # until a loader applies y -> -y and re-tags them LIDAR.
             bin_path = lidar_dir / f"{frame_id}.bin"
             lidar = LiDARData(
-                point_cloud_uri=str(bin_path),
+                point_cloud_uri=to_file_uri(bin_path),
                 point_cloud_format="kitti_bin",
-                coordinate_frame="lidar",
+                coordinate_frame=CoordinateFrame.CARLA_WORLD,
             ) if bin_path.exists() else None
 
             # IMU
@@ -161,20 +171,33 @@ class CARLAAdapter(DatasetAdapter):
                     class_id = CARLA_CLASSES.index(class_name) if class_name in CARLA_CLASSES else -1
                     loc = obj.get("location", {})
                     ext = obj.get("extent", {})
-                    bbox_3d = BoundingBox3D(
-                        center_x=loc.get("x", 0.0),
-                        center_y=loc.get("y", 0.0),
-                        center_z=loc.get("z", 0.0),
-                        length=ext.get("x", 0.0) * 2,
-                        width=ext.get("y", 0.0) * 2,
-                        height=ext.get("z", 0.0) * 2,
-                        yaw=obj.get("rotation", {}).get("yaw", 0.0),
-                        coordinate_frame="world",
-                    )
+                    rot = obj.get("rotation", {})
+                    bbox_3d = None
+                    if (all(k in loc for k in "xyz") and all(k in ext for k in "xyz")
+                            and "yaw" in rot):
+                        # CARLA native: left-handed carla_world, rotation.yaw in degrees.
+                        carla_box = BoundingBox3D(
+                            center_x=loc["x"],
+                            center_y=loc["y"],
+                            center_z=loc["z"],
+                            length=ext["x"] * 2,
+                            width=ext["y"] * 2,
+                            height=ext["z"] * 2,
+                            yaw=rot["yaw"],
+                            coordinate_frame=CoordinateFrame.CARLA_WORLD,
+                        )
+                        # -> ROS map frame (right-handed, yaw radians)
+                        bbox_3d = carla_to_ros_bbox(carla_box, yaw_in_degrees=True)
+                    else:
+                        logger.warning(
+                            "CARLA actor %s in %s/%s missing location/extent/rotation.yaw; "
+                            "keeping annotation without bbox_3d (no fabricated geometry)",
+                            obj.get("id"), sequence_id, frame_id,
+                        )
                     annotations.append(Annotation(
                         class_id=class_id, class_name=class_name,
                         bbox_3d=bbox_3d,
-                        tracking_id=str(obj.get("id", "")),
+                        tracking_id=str(obj["id"]) if "id" in obj else None,
                     ))
 
             yield SensorFrame(

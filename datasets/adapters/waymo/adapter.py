@@ -24,10 +24,12 @@ from ..schema import (
     Annotation,
     BoundingBox3D,
     CameraData,
+    CoordinateFrame,
     IMUData,
     LiDARData,
     SensorFrame,
 )
+from ..uri import to_file_uri
 
 WAYMO_CLASSES = ["unknown", "vehicle", "pedestrian", "sign", "cyclist"]
 
@@ -71,6 +73,7 @@ class WaymoAdapter(DatasetAdapter):
             ) from exc
 
         tfrecord_path = str(self.root / self.split / f"{sequence_id}.tfrecord")
+        tfrecord_uri = to_file_uri(tfrecord_path)
         dataset = tf.data.TFRecordDataset(tfrecord_path, compression_type="")
 
         frame_idx = 0
@@ -82,14 +85,15 @@ class WaymoAdapter(DatasetAdapter):
             for img in frame.images:
                 name = open_dataset.CameraName.Name.Name(img.name).lower()
                 cameras[name] = CameraData(
-                    image_uri=f"waymo://{sequence_id}/{frame_idx}/{name}",
+                    image_uri=f"{tfrecord_uri}#frame={frame_idx}&sensor={name}",
                     width=1920, height=1280,
                 )
 
             lidar = LiDARData(
-                point_cloud_uri=f"waymo://{sequence_id}/{frame_idx}/lidar_top",
+                point_cloud_uri=f"{tfrecord_uri}#frame={frame_idx}&sensor=lidar_top",
                 point_cloud_format="waymo_range_image",
-                coordinate_frame="vehicle",
+                # Waymo vehicle frame (X fwd, Y left, Z up) == canonical ego frame.
+                coordinate_frame=CoordinateFrame.EGO,
             )
 
             annotations: List[Annotation] = []
@@ -102,7 +106,7 @@ class WaymoAdapter(DatasetAdapter):
                         center_x=box.center_x, center_y=box.center_y, center_z=box.center_z,
                         length=box.length, width=box.width, height=box.height,
                         yaw=box.heading,
-                        coordinate_frame="vehicle",
+                        coordinate_frame=CoordinateFrame.EGO,
                     )
                     annotations.append(Annotation(
                         class_id=class_id, class_name=class_name,

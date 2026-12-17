@@ -13,7 +13,7 @@ Payload schema::
                 "class_id": int,
                 "class_name": str,
                 "confidence": float,
-                "bbox": [x1, y1, x2, y2]  # absolute pixel coords
+                "bbox": [x1, y1, x2, y2]  # JSON list; Detection.bbox is a tuple; absolute pixel coords
             },
             ...
         ]
@@ -23,6 +23,7 @@ Payload schema::
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ from typing import Any
 import numpy as np
 
 from datasets.adapters.schema import SensorFrame
+from datasets.adapters.uri import uri_to_local_path
+from src.common.types import Detection
 from src.platform.ingestion.kafka_producer import SensorProducer
 
 logger = logging.getLogger(__name__)
@@ -39,14 +42,6 @@ YOLO_CLASSES = ["Car", "Pedestrian", "Cyclist"]
 # NMS confidence and IoU thresholds
 _CONF_THRESHOLD = 0.25
 _IOU_THRESHOLD = 0.45
-
-
-@dataclass
-class Detection:
-    class_id: int
-    class_name: str
-    confidence: float
-    bbox: list[float]  # [x1, y1, x2, y2] absolute pixel coords
 
 
 @dataclass
@@ -84,8 +79,6 @@ class InferencePublisher:
 
     def process_frame(self, frame: SensorFrame) -> list[Detection]:
         """Run inference on the frame's camera image and publish results to Kafka."""
-        import cv2
-
         self._ensure_session()
 
         cam = frame.cameras.get("cam2") or next(iter(frame.cameras.values()), None)
@@ -93,7 +86,18 @@ class InferencePublisher:
             logger.warning("Frame %s/%s has no camera data — skipping.", frame.sequence_id, frame.frame_id)
             return []
 
-        img_path = cam.image_uri
+        # One unusable frame must not abort the sequence: warn and skip (URI policy, ADR-014).
+        if "#" in cam.image_uri:
+            logger.warning("Container image URIs are not supported yet (frame %s/%s): %s",
+                           frame.sequence_id, frame.frame_id, cam.image_uri)
+            return []
+        try:
+            img_path = uri_to_local_path(cam.image_uri)  # file:// -> local Path
+        except ValueError as exc:
+            logger.warning("Skipping frame %s/%s: %s", frame.sequence_id, frame.frame_id, exc)
+            return []
+        import cv2
+
         img = cv2.imread(str(img_path))
         if img is None:
             logger.warning("Cannot read image: %s", img_path)
@@ -162,7 +166,7 @@ class InferencePublisher:
                 class_id=cls_id,
                 class_name=YOLO_CLASSES[cls_id],
                 confidence=conf,
-                bbox=[x1, y1, x2, y2],
+                bbox=(x1, y1, x2, y2),
             ))
 
         return self._nms(detections)
@@ -185,7 +189,7 @@ class InferencePublisher:
         return result
 
     @staticmethod
-    def _iou(a: list[float], b: list[float]) -> float:
+    def _iou(a: Sequence[float], b: Sequence[float]) -> float:
         ax1, ay1, ax2, ay2 = a
         bx1, by1, bx2, by2 = b
         ix1 = max(ax1, bx1)

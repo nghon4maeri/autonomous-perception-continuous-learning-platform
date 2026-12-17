@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 
@@ -27,6 +27,35 @@ class AnnotationType(str, Enum):
     SEGMENTATION_INSTANCE = "segmentation_instance"
     KEYPOINT = "keypoint"
     LANE = "lane"
+
+
+class CoordinateFrame(str, Enum):
+    """Canonical coordinate frame identifiers for 3D data.
+
+    camera:      X=right, Y=down, Z=forward (optical frame)
+    lidar:       sensor frame of the LiDAR (dataset-specific axes, see manifest)
+    radar:       sensor frame of the RADAR
+    ego:         ego/vehicle frame (X fwd, Y left, Z up)
+    base_link / odom / map: ROS frames, right-handed, X fwd, Y left, Z up
+                 (REP-103 axes, REP-105 hierarchy)
+    carla_world: Unreal Engine left-handed data (X fwd, Y right, Z up, yaw in
+                 degrees) not yet converted — world boxes and raw CARLA sensor
+                 clouds alike. May only exist during ingestion; it must be
+                 converted (see transforms.carla_to_ros_bbox) before fusion
+                 or storage in Silver.
+    """
+    CAMERA = "camera"
+    LIDAR = "lidar"
+    RADAR = "radar"
+    EGO = "ego"
+    BASE_LINK = "base_link"
+    ODOM = "odom"
+    MAP = "map"
+    CARLA_WORLD = "carla_world"
+
+
+# Frames that are only legal while a frame is being ingested.
+INGESTION_ONLY_FRAMES = frozenset({CoordinateFrame.CARLA_WORLD})
 
 
 @dataclass
@@ -61,7 +90,7 @@ class BoundingBox3D:
     width: float
     height: float
     yaw: float
-    coordinate_frame: str  # e.g. "ego", "lidar", "camera"
+    coordinate_frame: Union[CoordinateFrame, str]  # must be a CoordinateFrame value
     # Optional velocity for datasets that provide it (nuScenes, Waymo)
     velocity_x: Optional[float] = None
     velocity_y: Optional[float] = None
@@ -105,7 +134,7 @@ class LiDARData:
     point_cloud_uri: str     # URI to .bin / .pcd / .npy file
     point_cloud_format: str  # "kitti_bin" | "pcd" | "npy" | "numpy_structured"
     num_points: Optional[int] = None
-    coordinate_frame: str = "lidar"
+    coordinate_frame: Union[CoordinateFrame, str] = CoordinateFrame.LIDAR
     # 4×4 extrinsic: lidar → ego vehicle
     extrinsic_matrix: Optional[List[List[float]]] = None
     # Intensity range, if known
@@ -116,7 +145,7 @@ class LiDARData:
 class RadarData:
     """Single RADAR scan."""
     radar_uri: str
-    coordinate_frame: str = "radar"
+    coordinate_frame: Union[CoordinateFrame, str] = CoordinateFrame.RADAR
     num_detections: Optional[int] = None
     extrinsic_matrix: Optional[List[List[float]]] = None
 

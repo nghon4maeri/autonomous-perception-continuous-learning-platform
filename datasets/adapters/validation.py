@@ -14,7 +14,10 @@ from .schema import (
     BoundingBox2D,
     BoundingBox3D,
     CameraData,
+    CoordinateFrame,
+    INGESTION_ONLY_FRAMES,
     LiDARData,
+    RadarData,
     SensorFrame,
 )
 
@@ -23,12 +26,18 @@ class ValidationError(Exception):
     """Raised when a SensorFrame fails schema validation."""
 
 
-def validate_sensor_frame(frame: SensorFrame, strict: bool = False) -> List[str]:
+def validate_sensor_frame(
+    frame: SensorFrame,
+    strict: bool = False,
+    allow_ingestion_frames: bool = False,
+) -> List[str]:
     """Validate a SensorFrame and return a list of warnings/errors.
 
     Args:
         frame:  The SensorFrame to validate.
         strict: If True, any warning is raised as ValidationError.
+        allow_ingestion_frames: If True, ingestion-only frames (carla_world)
+            are accepted. Leave False for anything past ingestion.
 
     Returns:
         A list of human-readable issue descriptions. Empty list = valid.
@@ -56,11 +65,15 @@ def validate_sensor_frame(frame: SensorFrame, strict: bool = False) -> List[str]
 
     # Validate lidar
     if frame.lidar is not None:
-        issues.extend(_validate_lidar(frame.lidar))
+        issues.extend(_validate_lidar(frame.lidar, allow_ingestion_frames))
+
+    # Validate radar
+    for name, radar in frame.radar.items():
+        issues.extend(_validate_radar(name, radar, allow_ingestion_frames))
 
     # Validate annotations
     for i, ann in enumerate(frame.annotations):
-        issues.extend(_validate_annotation(i, ann))
+        issues.extend(_validate_annotation(i, ann, allow_ingestion_frames))
 
     if strict and issues:
         raise ValidationError(
@@ -70,10 +83,29 @@ def validate_sensor_frame(frame: SensorFrame, strict: bool = False) -> List[str]
     return issues
 
 
+def _check_frame(path: str, value: Any, allow_ingestion_frames: bool) -> List[str]:
+    """Check one coordinate_frame value (case-sensitive, enum members only)."""
+    valid = [f.value for f in CoordinateFrame]
+    if value is None or value == "":
+        return [f"{path} is not set (must be one of {valid})"]
+    try:
+        frame = CoordinateFrame(value)
+    except ValueError:
+        return [f"{path}={value!r} is not a valid CoordinateFrame (must be one of {valid})"]
+    if frame in INGESTION_ONLY_FRAMES and not allow_ingestion_frames:
+        return [
+            f"{path}={frame.value!r} is ingestion-only; convert to a ROS frame "
+            f"(e.g. carla_to_ros_bbox) before fusion/storage"
+        ]
+    return []
+
+
 def _validate_camera(name: str, cam: CameraData) -> List[str]:
     issues: List[str] = []
     if not cam.image_uri:
         issues.append(f"camera[{name}].image_uri is empty")
+    elif not cam.image_uri.startswith("file://"):
+        issues.append(f"camera[{name}].image_uri must start with file:// (got {cam.image_uri!r})")
     if cam.width <= 0:
         issues.append(f"camera[{name}].width={cam.width} must be positive")
     if cam.height <= 0:
@@ -87,10 +119,14 @@ def _validate_camera(name: str, cam: CameraData) -> List[str]:
     return issues
 
 
-def _validate_lidar(lidar: LiDARData) -> List[str]:
+def _validate_lidar(lidar: LiDARData, allow_ingestion_frames: bool = False) -> List[str]:
     issues: List[str] = []
     if not lidar.point_cloud_uri:
         issues.append("lidar.point_cloud_uri is empty")
+    elif not lidar.point_cloud_uri.startswith("file://"):
+        issues.append(
+            f"lidar.point_cloud_uri must start with file:// (got {lidar.point_cloud_uri!r})"
+        )
     valid_formats = {"kitti_bin", "pcd", "npy", "numpy_structured", "nuscenes_pcd",
                      "waymo_range_image", "feather"}
     if lidar.point_cloud_format not in valid_formats:
@@ -100,15 +136,24 @@ def _validate_lidar(lidar: LiDARData) -> List[str]:
         )
     if lidar.num_points is not None and lidar.num_points < 0:
         issues.append(f"lidar.num_points={lidar.num_points} must be non-negative")
+    issues.extend(_check_frame("lidar.coordinate_frame", lidar.coordinate_frame,
+                               allow_ingestion_frames))
     return issues
 
 
-def validate_annotation(ann: Annotation) -> List[str]:
+def _validate_radar(name: str, radar: RadarData, allow_ingestion_frames: bool = False) -> List[str]:
+    return _check_frame(f"radar[{name}].coordinate_frame", radar.coordinate_frame,
+                        allow_ingestion_frames)
+
+
+def validate_annotation(ann: Annotation, allow_ingestion_frames: bool = False) -> List[str]:
     """Validate a single Annotation. Returns a list of issue descriptions."""
-    return _validate_annotation(0, ann)
+    return _validate_annotation(0, ann, allow_ingestion_frames)
 
 
-def _validate_annotation(idx: int, ann: Annotation) -> List[str]:
+def _validate_annotation(
+    idx: int, ann: Annotation, allow_ingestion_frames: bool = False
+) -> List[str]:
     issues: List[str] = []
     if not ann.class_name:
         issues.append(f"annotations[{idx}].class_name is empty")
@@ -124,6 +169,8 @@ def _validate_annotation(idx: int, ann: Annotation) -> List[str]:
         for dim, val in [("length", b.length), ("width", b.width), ("height", b.height)]:
             if val <= 0:
                 issues.append(f"annotations[{idx}].bbox_3d.{dim}={val} must be positive")
+        issues.extend(_check_frame(f"annotations[{idx}].bbox_3d.coordinate_frame",
+                                   b.coordinate_frame, allow_ingestion_frames))
     return issues
 
 

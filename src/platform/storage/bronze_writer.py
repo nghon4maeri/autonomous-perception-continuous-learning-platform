@@ -24,6 +24,7 @@ class BronzeWriteResult:
     content_hash: str
     size_bytes: int
     already_existed: bool
+    object_uri: str = ""  # s3://apcl-raw/<key> (MinIO location; not a SensorFrame URI)
 
 
 @dataclass
@@ -47,7 +48,8 @@ class BronzeWriter:
         try:
             client.head_object(Bucket=self._bucket, Key=key)
             logger.debug("Bronze object already exists, skipping write: %s", key)
-            return BronzeWriteResult(key=key, content_hash=content_hash, size_bytes=len(data), already_existed=True)
+            return BronzeWriteResult(key=key, content_hash=content_hash, size_bytes=len(data), already_existed=True,
+                                    object_uri=f"s3://{self._bucket}/{key}")
         except client.exceptions.ClientError as exc:
             if exc.response["Error"]["Code"] != "404":
                 raise
@@ -70,7 +72,8 @@ class BronzeWriter:
             **extra_args,
         )
         logger.info("Bronze write: %s (%d bytes)", key, len(data))
-        return BronzeWriteResult(key=key, content_hash=content_hash, size_bytes=len(data), already_existed=False)
+        return BronzeWriteResult(key=key, content_hash=content_hash, size_bytes=len(data), already_existed=False,
+                                  object_uri=f"s3://{self._bucket}/{key}")
 
     def write_json(self, obj: Any, filename: str, metadata: dict[str, str] | None = None) -> BronzeWriteResult:
         data = json.dumps(obj, separators=(",", ":")).encode()

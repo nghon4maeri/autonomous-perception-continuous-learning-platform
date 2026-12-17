@@ -39,9 +39,11 @@ import numpy as np
 from ..base import DatasetAdapter
 from ..schema import (
     CameraData,
+    CoordinateFrame,
     LiDARData,
     SensorFrame,
 )
+from ..uri import to_file_uri
 
 # TartanAir uses NED (North-East-Down) coordinate frame
 # Camera intrinsics are fixed across TartanAir:
@@ -107,7 +109,7 @@ class TartanAirAdapter(DatasetAdapter):
             frame_num = int(frame_id.split("_")[0])
 
             cam_left = CameraData(
-                image_uri=str(img_path),
+                image_uri=to_file_uri(img_path),
                 width=640, height=480,
                 intrinsic_matrix=TARTANAIR_INTRINSIC,
             )
@@ -117,7 +119,7 @@ class TartanAirAdapter(DatasetAdapter):
             right_path = image_right_dir / f"{frame_num:06d}_right.png"
             if right_path.exists():
                 cameras["right"] = CameraData(
-                    image_uri=str(right_path),
+                    image_uri=to_file_uri(right_path),
                     width=640, height=480,
                     intrinsic_matrix=TARTANAIR_INTRINSIC,
                 )
@@ -127,9 +129,9 @@ class TartanAirAdapter(DatasetAdapter):
             bin_path = lidar_dir / f"{frame_num:06d}.bin"
             if bin_path.exists():
                 lidar = LiDARData(
-                    point_cloud_uri=str(bin_path),
+                    point_cloud_uri=to_file_uri(bin_path),
                     point_cloud_format="kitti_bin",
-                    coordinate_frame="lidar",
+                    coordinate_frame=CoordinateFrame.LIDAR,
                 )
 
             # Ego pose from pose file
@@ -146,7 +148,7 @@ class TartanAirAdapter(DatasetAdapter):
                 ]
 
             # Depth URI (available but stored as npy — reference by URI only)
-            depth_uri = str(depth_left_dir / f"{frame_num:06d}_left_depth.npy")
+            depth_uri = to_file_uri(depth_left_dir / f"{frame_num:06d}_left_depth.npy")
 
             yield SensorFrame(
                 dataset_id=self.dataset_id,
@@ -164,6 +166,7 @@ class TartanAirAdapter(DatasetAdapter):
             "cam_left_intrinsic": TARTANAIR_INTRINSIC,
             "cam_right_intrinsic": TARTANAIR_INTRINSIC,
             "baseline_m": 0.25,  # 25 cm stereo baseline (TartanAir v1)
+            # Calibration metadata only (native NED); NOT a CoordinateFrame/bbox frame.
             "coordinate_frame": "NED",
         }
 

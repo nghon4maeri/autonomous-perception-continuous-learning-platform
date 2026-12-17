@@ -57,6 +57,7 @@ from ..schema import (
     CameraData,
     SensorFrame,
 )
+from ..uri import to_file_uri
 
 BDD100K_DET_CLASSES = [
     "pedestrian", "rider", "car", "truck", "bus",
@@ -97,7 +98,7 @@ class BDD100KDetectionAdapter(DatasetAdapter):
         annotations = self._get_annotations(sequence_id)
 
         cam = CameraData(
-            image_uri=str(image_path),
+            image_uri=to_file_uri(image_path),
             width=1280, height=720,
         ) if image_path.exists() else None
 
@@ -209,7 +210,7 @@ class BDD100KTrackingAdapter(DatasetAdapter):
                         tracking_id=str(lbl.get("id", "")),
                     ))
 
-            cam = CameraData(image_uri=str(img_path), width=1280, height=720)
+            cam = CameraData(image_uri=to_file_uri(img_path), width=1280, height=720)
             yield SensorFrame(
                 dataset_id=self.dataset_id,
                 sequence_id=sequence_id,
