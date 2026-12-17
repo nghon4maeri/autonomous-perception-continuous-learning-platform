@@ -77,6 +77,27 @@ def _intrinsic_from_p2(calib: dict, source: Path | str) -> list[list[float]] | N
     return [list(row[:3]) for row in p2]
 
 
+def _kitti_bbox_3d(
+    class_name: str, h: float, w: float, length: float,
+    x: float, y: float, z: float, yaw: float,
+) -> BoundingBox3D | None:
+    """3D box in the rectified camera frame, or None for 2D-only rows.
+
+    KITTI ``DontCare`` rows mark ignore regions in the image and carry sentinel
+    3D values (dims -1 or -1000, location -1000 or -1). Any row with a
+    non-positive dimension has no real 3D box either. Returning None keeps the
+    2D box (needed as an ignore region at evaluation) without emitting an
+    invalid 3D annotation.
+    """
+    if class_name == "DontCare" or min(h, w, length) <= 0:
+        return None
+    return BoundingBox3D(
+        center_x=x, center_y=y, center_z=z,
+        length=length, width=w, height=h, yaw=yaw,
+        coordinate_frame=CoordinateFrame.CAMERA,
+    )
+
+
 class KITTIDetectionAdapter(DatasetAdapter):
     """Adapter for KITTI 2D/3D object detection task."""
 
@@ -234,12 +255,7 @@ class KITTIDetectionAdapter(DatasetAdapter):
                 h, w, length = float(parts[8]), float(parts[9]), float(parts[10])
                 x, y, z = float(parts[11]), float(parts[12]), float(parts[13])
                 yaw = float(parts[14])
-                bbox_3d = BoundingBox3D(
-                    center_x=x, center_y=y, center_z=z,
-                    length=length, width=w, height=h,
-                    yaw=yaw,
-                    coordinate_frame=CoordinateFrame.CAMERA,
-                )
+                bbox_3d = _kitti_bbox_3d(class_name, h, w, length, x, y, z, yaw)
                 class_id = KITTI_CLASSES.index(class_name) if class_name in KITTI_CLASSES else -1
                 annotations.append(Annotation(
                     class_id=class_id,
@@ -363,11 +379,7 @@ class KITTITrackingAdapter(DatasetAdapter):
                 h, w, length = float(parts[10]), float(parts[11]), float(parts[12])
                 x, y, z = float(parts[13]), float(parts[14]), float(parts[15])
                 yaw = float(parts[16])
-                bbox_3d = BoundingBox3D(
-                    center_x=x, center_y=y, center_z=z,
-                    length=length, width=w, height=h, yaw=yaw,
-                    coordinate_frame=CoordinateFrame.CAMERA,
-                )
+                bbox_3d = _kitti_bbox_3d(class_name, h, w, length, x, y, z, yaw)
                 class_id = KITTI_CLASSES.index(class_name) if class_name in KITTI_CLASSES else -1
                 ann = Annotation(
                     class_id=class_id, class_name=class_name,
