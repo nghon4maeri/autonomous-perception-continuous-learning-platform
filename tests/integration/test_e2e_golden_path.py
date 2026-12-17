@@ -75,7 +75,8 @@ def _run_golden_path(tmp_path: Path, producer: Any, fetch: Fetch, *, strict_orde
 
     cv2 = pytest.importorskip("cv2")
     pytest.importorskip("boxmot")
-    from src.perception.detection.inference_publisher import YOLO_CLASSES, InferencePublisher
+    from src.perception.detection.data_adapter import YOLO_CLASSES
+    from src.perception.detection.inference_publisher import InferencePublisher
     from src.perception.tracking.track_manager import TrackManager
     from src.perception.tracking.tracker_factory import TrackerFactory
 

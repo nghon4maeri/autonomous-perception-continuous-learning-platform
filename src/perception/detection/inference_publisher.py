@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 
@@ -19,16 +20,37 @@ import numpy as np
 from datasets.adapters.schema import SensorFrame
 from datasets.adapters.uri import uri_to_local_path
 from src.common.types import Detection, TrackedObject
+from src.perception.detection.data_adapter import YOLO_CLASSES  # single source of the default list
 from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
 from src.platform.ingestion.schemas import MessageSchemaError, build_inference_message
 
 logger = logging.getLogger(__name__)
 
-YOLO_CLASSES = ["Car", "Pedestrian", "Cyclist"]
-
 # NMS confidence and IoU thresholds
 _CONF_THRESHOLD = 0.25
 _IOU_THRESHOLD = 0.45
+
+
+def _output_layout(shape: Sequence[Any]) -> tuple[int, int]:
+    """Resolve a YOLOv8/11 detect output shape to ``(channels_axis, nc)``.
+
+    Accepts ``(1, 4+nc, N)`` (axis 1) and ``(1, N, 4+nc)`` (axis 2). As in ``_postprocess``,
+    the smaller of the two dims is ``4+nc``. Used by both the class-count check and the
+    postprocess transpose so they cannot disagree. Raises ValueError("unsupported output
+    layout") for anything else, e.g. an end-to-end/NMS export ``(1, 300, 6)``.
+    """
+    dims = list(shape)
+    if len(dims) != 3 or dims[0] != 1 or not all(isinstance(d, Integral) for d in dims):
+        raise ValueError(f"unsupported output layout {dims}: expected (1, 4+nc, N) or (1, N, 4+nc)")
+    axis = 1 if dims[1] < dims[2] else 2
+    channels = int(dims[axis])
+    if channels <= 4 or (axis == 2 and channels == 6):
+        # axis 2 with 6 channels = (x1, y1, x2, y2, conf, cls) rows of an end-to-end export
+        raise ValueError(
+            f"unsupported output layout {dims}: expected raw (1, 4+nc, N) or (1, N, 4+nc) "
+            "predictions (end-to-end/NMS exports are not supported)"
+        )
+    return axis, channels - 4
 
 
 _PAD_VALUE = 114  # Ultralytics letterbox gray
@@ -75,6 +97,8 @@ class InferencePublisher:
         conf:        Confidence threshold for filtering detections.
         model:       Model name reported in every message.
         model_version: Model version reported in every message.
+        class_names: Class id -> name list. Defaults to ``data_adapter.YOLO_CLASSES``. Its length
+                     must equal the model's ``nc`` (checked when the ONNX session is ready).
     """
 
     onnx_path: str | Path
@@ -83,11 +107,55 @@ class InferencePublisher:
     conf: float = _CONF_THRESHOLD
     model: str = "yolov8n"
     model_version: str = "unversioned"
+    class_names: Sequence[str] | None = None
     _sess: Any = field(init=False, default=None)
     _input_name: str = field(init=False, default="")
+    _declared_checked: bool = field(init=False, default=False)
+    _classes_checked: bool = field(init=False, default=False)  # a real output shape was checked
+
+    def __post_init__(self) -> None:
+        self.class_names = list(YOLO_CLASSES if self.class_names is None else self.class_names)
+
+    def _verify_nc(self, shape: Sequence[Any], where: str) -> None:
+        _axis, nc = _output_layout(shape)
+        if nc != len(self.class_names):
+            raise ValueError(
+                f"Model {where} output shape {list(shape)} implies nc={nc} classes, but class_names "
+                f"has {len(self.class_names)} entries ({list(self.class_names)})"
+            )
+
+    def _check_declared_shape(self) -> None:
+        """Check nc from the session's declared output shape, when it is fully static.
+
+        A dynamic/unknown shape is skipped with a WARNING; the first real ``run()`` output is
+        then checked in ``_check_actual_shape`` instead.
+        """
+        get_outputs = getattr(self._sess, "get_outputs", None)
+        try:
+            shape = list(get_outputs()[0].shape) if get_outputs else None
+        except (TypeError, IndexError, AttributeError):
+            shape = None
+        if shape is None or len(shape) != 3 or not all(isinstance(d, Integral) for d in shape[1:]):
+            logger.warning(
+                "Skipping static class-count check: declared output shape %s is dynamic or "
+                "unknown; the first inference output will be checked instead.", shape,
+            )
+        else:
+            self._verify_nc(shape, "declared")
+        self._declared_checked = True
+
+    def _check_actual_shape(self, outputs: Sequence[Any]) -> None:
+        """Check nc from the first real output; only then is the class check complete."""
+        shape = getattr(outputs[0], "shape", None)
+        if shape is None:
+            raise ValueError("Cannot verify class count: model output has no shape")
+        self._verify_nc(tuple(shape), "actual")
+        self._classes_checked = True
 
     def _ensure_session(self) -> None:
         if self._sess is not None:
+            if not self._declared_checked:
+                self._check_declared_shape()
             return
         try:
             import onnxruntime as ort
@@ -100,6 +168,7 @@ class InferencePublisher:
         self._sess = ort.InferenceSession(str(self.onnx_path), providers=providers)
         self._input_name = self._sess.get_inputs()[0].name
         logger.info("ONNX session loaded: %s (providers: %s)", self.onnx_path, providers)
+        self._check_declared_shape()
 
     def load_image(self, frame: SensorFrame) -> np.ndarray | None:
         """Read the frame's camera image (BGR); None, with a warning, if it is unusable."""
@@ -131,6 +200,8 @@ class InferencePublisher:
         orig_h, orig_w = img.shape[:2]
         blob = self._preprocess(img)
         outputs = self._sess.run(None, {self._input_name: blob})
+        if not self._classes_checked:
+            self._check_actual_shape(outputs)
         return self._postprocess(outputs, orig_w, orig_h)
 
     def publish(
@@ -186,8 +257,9 @@ class InferencePublisher:
         # YOLOv8 ONNX output shape: (batch, 4+nc+1, num_anchors)
         # or after simplification: (batch, num_anchors, 4+nc)
         raw = outputs[0]
-        if raw.ndim == 3 and raw.shape[1] < raw.shape[2]:
-            # (1, 7, N) → (1, N, 7)
+        axis, _nc = _output_layout(raw.shape)
+        if axis == 1:
+            # (1, 4+nc, N) → (1, N, 4+nc)
             raw = raw.transpose(0, 2, 1)
 
         detections = []
@@ -200,7 +272,7 @@ class InferencePublisher:
             cls_id = int(np.argmax(class_scores))
             conf = float(class_scores[cls_id])
 
-            if conf < self.conf or cls_id >= len(YOLO_CLASSES):
+            if conf < self.conf or cls_id >= len(self.class_names):
                 continue
 
             x1 = min(max((x_c - w / 2 - pad_x) / scale, 0.0), float(orig_w))
@@ -212,7 +284,7 @@ class InferencePublisher:
 
             detections.append(Detection(
                 class_id=cls_id,
-                class_name=YOLO_CLASSES[cls_id],
+                class_name=self.class_names[cls_id],
                 confidence=conf,
                 bbox=(x1, y1, x2, y2),
             ))
@@ -225,7 +297,7 @@ class InferencePublisher:
             return []
 
         result = []
-        for cls_id in range(len(YOLO_CLASSES)):
+        for cls_id in range(len(self.class_names)):
             cls_dets = [d for d in detections if d.class_id == cls_id]
             cls_dets.sort(key=lambda d: d.confidence, reverse=True)
             kept = []

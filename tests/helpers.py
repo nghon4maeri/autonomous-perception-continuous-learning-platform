@@ -221,24 +221,61 @@ class FakeClock:
 
 
 class FakeOnnxSession:
-    """Returns crafted YOLOv8 raw output of shape (1, 4+3, N): rows cx, cy, w, h, 3 class scores.
+    """Returns crafted YOLOv8 raw output of shape (1, 4+nc, N), nc=3 by default: rows cx, cy, w, h, 3 class scores.
 
     `boxes_per_call(call_index)` returns a list of (cx, cy, w, h, class_id, score) in 640-px
     input coordinates. Remaining anchors are all-zero (score 0 -> filtered by conf threshold).
     """
 
-    N_ANCHORS = 8
+    N_ANCHORS = 16  # > 4+nc so postprocess detects the (1, 4+nc, N) layout
 
-    def __init__(self, boxes_per_call) -> None:
+    def __init__(
+        self,
+        boxes_per_call,
+        n_classes: int = 3,
+        output_shape: list | None = None,
+        transposed: bool = False,
+    ) -> None:
         self._boxes_per_call = boxes_per_call
+        self.n_classes = n_classes
+        self.transposed = transposed  # emit (1, N, 4+nc) instead of (1, 4+nc, N)
+        # What get_outputs() reports (may hold str/None dims). If it is fully static, run() also
+        # emits exactly that shape; otherwise run() emits the real n_classes/transposed layout.
+        self._output_shape = output_shape
         self.calls = 0
+
+    def _static_shape(self) -> tuple[int, ...] | None:
+        shp = self._output_shape
+        if shp is not None and len(shp) == 3 and all(isinstance(d, (int, np.integer)) for d in shp):
+            return tuple(int(d) for d in shp)
+        return None
+
+    def get_outputs(self) -> list[Any]:
+        shape = self._output_shape
+        if shape is None:
+            c, n = 4 + self.n_classes, self.N_ANCHORS
+            shape = [1, n, c] if self.transposed else [1, c, n]
+        return [type("NodeArg", (), {"name": "output0", "shape": shape})()]
 
     def run(self, _output_names: Any, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
         (blob,) = feeds.values()
         assert blob.ndim == 4 and blob.shape[0] == 1 and blob.shape[1] == 3
-        out = np.zeros((1, 7, self.N_ANCHORS), dtype=np.float32)
+        static = self._static_shape()
+        if static is not None:
+            channels_last = static[1] > static[2]
+            n_cls = min(static[1], static[2]) - 4
+            out = np.zeros(static, dtype=np.float32)
+        else:
+            channels_last = self.transposed
+            n_cls = self.n_classes
+            c, n = 4 + n_cls, self.N_ANCHORS
+            out = np.zeros((1, n, c) if channels_last else (1, c, n), dtype=np.float32)
         for i, (cx, cy, w, h, cls, score) in enumerate(self._boxes_per_call(self.calls)):
-            out[0, :4, i] = (cx, cy, w, h)
-            out[0, 4 + cls, i] = score
+            if channels_last:
+                out[0, i, :4] = (cx, cy, w, h)
+                out[0, i, 4 + cls] = score
+            else:
+                out[0, :4, i] = (cx, cy, w, h)
+                out[0, 4 + cls, i] = score
         self.calls += 1
         return [out]

@@ -69,6 +69,16 @@ class TrackManager:
     publisher: Any | None = None     # InferencePublisher (optional)
     _current_sequence_id: str = field(init=False, default="")
 
+    def __post_init__(self) -> None:
+        pub_names = getattr(self.publisher, "class_names", None)
+        trk_names = getattr(self.tracker, "class_names", None)
+        if isinstance(pub_names, (list, tuple)) and isinstance(trk_names, (list, tuple)) \
+                and list(pub_names) != list(trk_names):
+            raise ValueError(
+                f"Tracker class names {list(trk_names)} != publisher class names {list(pub_names)}; "
+                "build the tracker with class_names=publisher.class_names"
+            )
+
     def reset(self) -> None:
         """Must be called between sequences to prevent track ID bleed-over."""
         self.tracker.reset()

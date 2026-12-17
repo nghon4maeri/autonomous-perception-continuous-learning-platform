@@ -88,6 +88,10 @@ class _BoxmotTracker:
         self._class_names = class_names
         self._prev_ids: set[str] = set()
 
+    @property
+    def class_names(self) -> list[str]:
+        return list(self._class_names)
+
     def update(self, detections: list[Detection], img: np.ndarray) -> list[TrackedObject]:
         """Update tracker with new detections.
 
@@ -154,7 +158,7 @@ class TrackerFactory:
 
     Usage::
 
-        tracker = TrackerFactory.create("bytetrack", class_names=YOLO_CLASSES)
+        tracker = TrackerFactory.create("bytetrack", class_names=publisher.class_names)
         for frame in sequence:
             detections = publisher.process_frame(frame)
             img = cv2.imread(str(uri_to_local_path(frame.cameras["cam2"].image_uri)))
