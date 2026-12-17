@@ -21,6 +21,7 @@ MLflow rules (mlflow-tracking rules):
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import subprocess
@@ -227,6 +228,7 @@ class YOLOTrainer:
         project_dir: str | Path = "runs/detect",
         hardware: str | None = None,
         val_split_hash: str | None = None,
+        weights: str | Path | None = None,
     ) -> TrainResult:
         # Fail fast, before any MLflow run exists.
         validate_source(source, experiment_name)
@@ -236,6 +238,16 @@ class YOLOTrainer:
                 "(adapter.compute_split_hash('val')); it identifies the evaluation data."
             )
         project_dir = Path(project_dir).resolve()  # Ultralytics treats relative projects as under runs_dir
+        weights_sha256: str | None = None
+        if weights is not None:
+            weights = Path(weights).expanduser().resolve()
+            if not weights.is_file():
+                raise FileNotFoundError(f"weights override not found: {weights}")
+            h = hashlib.sha256()
+            with weights.open("rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(block)
+            weights_sha256 = h.hexdigest()
         file_cfg = _load_config(config_path, self.model_name)
         if extra_params:
             _check_keys(extra_params, "extra_params")
@@ -266,7 +278,10 @@ class YOLOTrainer:
             cfg.update(extra_params)
         cfg = _apply_hardware_caps(cfg, profile_cfg, cuda_available, self.profile)
 
-        weights = f"{self.model_name}.pt" if pretrained else f"{self.model_name}.yaml"
+        if weights is not None:
+            weights_arg = str(weights)  # exact local file: Ultralytics must not auto-download
+        else:
+            weights_arg = f"{self.model_name}.pt" if pretrained else f"{self.model_name}.yaml"
         if hardware is None:
             # The helper's default names the GPU; on a CPU run that would misdescribe the run.
             base = _hardware_string()
@@ -289,7 +304,8 @@ class YOLOTrainer:
             )
             mlflow.log_params({
                 "model": self.model_name,
-                "weights": weights,
+                "weights": Path(weights_arg).name,
+                **({"weights_sha256": weights_sha256} if weights_sha256 else {}),
                 "git_commit": _git_commit(),
                 "eval_protocol": EVAL_PROTOCOL,
                 **({"val_split_hash": val_split_hash} if val_split_hash else {}),
@@ -299,7 +315,7 @@ class YOLOTrainer:
             })
             mlflow.log_artifact(str(config_path))
 
-            model = YOLO(weights)
+            model = YOLO(weights_arg)
             t0 = time.monotonic()
             with _ultralytics_mlflow_off():
                 results = model.train(

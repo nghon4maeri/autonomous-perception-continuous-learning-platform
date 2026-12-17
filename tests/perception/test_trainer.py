@@ -209,3 +209,23 @@ def test_epochs_override(env):
     _train(tmp_path, cfg, extra_params={"epochs": 1, "imgsz": 64})
     kwargs = _FakeYOLO.instances[-1].train_kwargs
     assert kwargs["epochs"] == 1 and kwargs["imgsz"] == 64
+
+
+def test_weights_override_loads_exact_file_and_logs_sha256(env):
+    import hashlib
+
+    tmp_path, cfg = env
+    w = tmp_path / "custom" / "yolov8n.pt"
+    w.parent.mkdir()
+    w.write_bytes(b"pretend-weights")
+    result = _train(tmp_path, cfg, weights=w)
+    assert _FakeYOLO.instances[-1].weights == str(w)
+    params = _run(result).data.params
+    assert params["weights_sha256"] == hashlib.sha256(b"pretend-weights").hexdigest()
+
+
+def test_weights_override_missing_file_fails_before_run(env):
+    tmp_path, cfg = env
+    with pytest.raises(FileNotFoundError):
+        _train(tmp_path, cfg, weights=tmp_path / "nope.pt")
+    assert not _FakeYOLO.instances
