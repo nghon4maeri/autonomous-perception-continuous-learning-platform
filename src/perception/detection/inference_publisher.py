@@ -18,7 +18,7 @@ import numpy as np
 
 from datasets.adapters.schema import SensorFrame
 from datasets.adapters.uri import uri_to_local_path
-from src.common.types import Detection
+from src.common.types import Detection, TrackedObject
 from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
 from src.platform.ingestion.schemas import MessageSchemaError, build_inference_message
 
@@ -101,37 +101,45 @@ class InferencePublisher:
         self._input_name = self._sess.get_inputs()[0].name
         logger.info("ONNX session loaded: %s (providers: %s)", self.onnx_path, providers)
 
-    def process_frame(self, frame: SensorFrame) -> list[Detection]:
-        """Run inference on the frame's camera image and publish results to Kafka."""
-        self._ensure_session()
-
+    def load_image(self, frame: SensorFrame) -> np.ndarray | None:
+        """Read the frame's camera image (BGR); None, with a warning, if it is unusable."""
         cam = frame.cameras.get("cam2") or next(iter(frame.cameras.values()), None)
         if cam is None:
             logger.warning("Frame %s/%s has no camera data — skipping.", frame.sequence_id, frame.frame_id)
-            return []
+            return None
 
         # One unusable frame must not abort the sequence: warn and skip (URI policy, ADR-014).
         if "#" in cam.image_uri:
             logger.warning("Container image URIs are not supported yet (frame %s/%s): %s",
                            frame.sequence_id, frame.frame_id, cam.image_uri)
-            return []
+            return None
         try:
             img_path = uri_to_local_path(cam.image_uri)  # file:// -> local Path
         except ValueError as exc:
             logger.warning("Skipping frame %s/%s: %s", frame.sequence_id, frame.frame_id, exc)
-            return []
+            return None
         import cv2
 
         img = cv2.imread(str(img_path))
         if img is None:
             logger.warning("Cannot read image: %s", img_path)
-            return []
+        return img
 
+    def infer(self, frame: SensorFrame, img: np.ndarray) -> list[Detection]:
+        """Run the model on an already loaded BGR image. Does NOT publish."""
+        self._ensure_session()
         orig_h, orig_w = img.shape[:2]
         blob = self._preprocess(img)
         outputs = self._sess.run(None, {self._input_name: blob})
-        detections = self._postprocess(outputs, orig_w, orig_h)
+        return self._postprocess(outputs, orig_w, orig_h)
 
+    def publish(
+        self,
+        frame: SensorFrame,
+        detections: Sequence[Detection],
+        tracks: Sequence[TrackedObject] | None = None,
+    ) -> None:
+        """Publish one apcl.inference.results message; ``tracks`` add a string ``tracking_id``."""
         payload = build_inference_message(
             sequence_id=frame.sequence_id,
             frame_id=frame.frame_id,
@@ -139,6 +147,7 @@ class InferencePublisher:
             model=self.model,
             model_version=self.model_version,
             detections=detections,
+            tracks=tracks,
         )
         try:
             self.producer.publish_inference_result(frame.sequence_id, frame.frame_id, payload)
@@ -149,6 +158,19 @@ class InferencePublisher:
             )
             self.producer.publish_dlq(TOPICS["inference"], payload, str(exc))
         logger.debug("Published %d detections for %s/%s", len(detections), frame.sequence_id, frame.frame_id)
+
+    def process_frame(self, frame: SensorFrame) -> list[Detection]:
+        """No-tracker path: load image, infer, publish detections (no ``tracking_id``).
+
+        With a tracker use ``TrackManager``, which calls ``infer`` -> tracker -> ``publish``
+        once so that the message carries ``tracking_id``.
+        """
+        self._ensure_session()
+        img = self.load_image(frame)
+        if img is None:
+            return []
+        detections = self.infer(frame, img)
+        self.publish(frame, detections)
         return detections
 
     def _preprocess(self, img: np.ndarray) -> np.ndarray:

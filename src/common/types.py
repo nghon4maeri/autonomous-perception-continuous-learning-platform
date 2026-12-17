@@ -56,6 +56,10 @@ class TrackedObject:
     """2D tracker output. track_id is ALWAYS str (dataset-integrity rule).
 
     bbox = (x1, y1, x2, y2) absolute pixels, image plane.
+    det_index = row of the input detection list this track was associated with in the same
+    update (boxmot's ``det_ind`` column), or None when unknown; used to attach ``tracking_id``
+    to the right detection when publishing (the tracker's bbox is Kalman-smoothed, so it is
+    not equal to the detection's bbox).
     """
 
     track_id: str
@@ -64,6 +68,7 @@ class TrackedObject:
     confidence: float
     bbox: tuple[float, float, float, float]
     is_new: bool = False
+    det_index: int | None = None
 
     def __post_init__(self) -> None:
         tid = str(self.track_id)

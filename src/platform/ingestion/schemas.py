@@ -155,22 +155,27 @@ def build_inference_message(
 ) -> dict[str, Any]:
     """apcl.inference.results payload (bbox_2d: absolute pixels x1, y1, x2, y2, image plane).
 
-    ``tracking_id`` (always a string) is taken from the track with identical bbox and class_id;
-    detections without such a track omit the key.
+    ``tracking_id`` (always a string) is taken from the track associated with the detection:
+    by ``TrackedObject.det_index`` (row in ``detections``) when the tracker reports it, else by
+    identical bbox and class_id. Detections without a track omit the key.
     """
     track_ids: dict[tuple[int, tuple[float, ...]], str] = {}
+    by_index: dict[int, str] = {}
     for t in tracks or ():
         track_ids.setdefault((t.class_id, tuple(t.bbox)), str(t.track_id))
+        di = getattr(t, "det_index", None)
+        if di is not None and 0 <= di < len(detections):
+            by_index.setdefault(di, str(t.track_id))
 
     dets: list[dict[str, Any]] = []
-    for d in detections:
+    for i, d in enumerate(detections):
         item: dict[str, Any] = {
             "class_id": int(d.class_id),
             "class_name": d.class_name,
             "confidence": _clamp_unit(float(d.confidence)),
             "bbox_2d": [float(v) for v in d.bbox],
         }
-        tid = track_ids.get((d.class_id, tuple(d.bbox)))
+        tid = by_index.get(i) or track_ids.get((d.class_id, tuple(d.bbox)))
         if tid is not None:
             item["tracking_id"] = tid
         dets.append(item)

@@ -64,6 +64,7 @@ def _numpy_to_tracked(
         conf = float(row[5])
         cls_id = int(row[6])
         cls_name = class_names[cls_id] if cls_id < len(class_names) else f"cls{cls_id}"
+        det_index = int(row[7]) if len(row) > 7 and row[7] >= 0 else None
         result.append(TrackedObject(
             track_id=track_id,
             class_id=cls_id,
@@ -71,6 +72,7 @@ def _numpy_to_tracked(
             confidence=conf,
             bbox=(x1, y1, x2, y2),
             is_new=track_id not in prev_ids,
+            det_index=det_index,
         ))
     return result
 

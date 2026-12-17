@@ -97,9 +97,12 @@ class TrackManager:
 
         detections: list[Detection] = []
         if self.publisher is not None:
-            detections = self.publisher.process_frame(frame)
+            detections = self.publisher.infer(frame, img)  # infer only; publish after tracking
 
         tracks = self.tracker.update(detections, img)
+        if self.publisher is not None:
+            # one message per frame, with the tracker's string ids attached to the detections
+            self.publisher.publish(frame, detections, tracks)
         annotations = [_tracked_to_annotation(t) for t in tracks]
 
         return SequenceTrackResult(
