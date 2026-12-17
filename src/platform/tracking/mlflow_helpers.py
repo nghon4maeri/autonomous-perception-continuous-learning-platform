@@ -45,6 +45,23 @@ def _hardware_string() -> str:
     return f"{gpu_name}, {ram_gb}, {os_desc}"
 
 
+ARTIFACT_ROOT_ENV = "APCL_MLFLOW_ARTIFACT_ROOT"
+
+
+def _artifact_location(experiment_name: str) -> str | None:
+    """Artifact location for a new experiment, or None for MLflow's default.
+
+    With a sqlite/file tracking URI MLflow puts artifacts under ``./mlruns`` of the current
+    working directory. Setting ``$APCL_MLFLOW_ARTIFACT_ROOT`` (tests set it to a tmp dir)
+    keeps artifacts next to the tracking store instead of in the repo.
+    """
+    root = os.getenv(ARTIFACT_ROOT_ENV)
+    if not root:
+        return None
+    slug = experiment_name.replace("/", "__")
+    return (Path(root).expanduser().resolve() / slug).as_uri()
+
+
 def hash_config_file(config_path: str | Path) -> str:
     """Return SHA-256 hex digest of a config file."""
     data = Path(config_path).read_bytes()
@@ -139,7 +156,7 @@ def start_apcl_run(
     client = MlflowClient()
     experiment = client.get_experiment_by_name(experiment_name)
     if experiment is None:
-        client.create_experiment(experiment_name)
+        client.create_experiment(experiment_name, artifact_location=_artifact_location(experiment_name))
         logger.info("Created MLflow experiment: %s", experiment_name)
 
     with mlflow.start_run(experiment_id=client.get_experiment_by_name(experiment_name).experiment_id, run_name=run_name, tags=tags or {}) as run:

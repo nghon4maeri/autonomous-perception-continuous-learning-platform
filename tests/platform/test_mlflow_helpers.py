@@ -46,3 +46,17 @@ class TestHashConfigFile:
         h = hash_config_file(cfg)
         assert len(h) == 64
         assert all(c in "0123456789abcdef" for c in h)
+
+
+def test_artifact_root_env_keeps_artifacts_out_of_cwd(tmp_path, monkeypatch):
+    import mlflow
+    from mlflow.tracking import MlflowClient
+
+    from src.platform.tracking.mlflow_helpers import start_apcl_run
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'm.db'}")
+    monkeypatch.setenv("APCL_MLFLOW_ARTIFACT_ROOT", str(tmp_path / "art"))
+    with start_apcl_run("apcl/track-a/kitti-detection", "r", track="A", dataset="kitti", split="train") as run:
+        mlflow.log_text("x", "x.txt")
+    uri = MlflowClient().get_run(run.info.run_id).info.artifact_uri
+    assert uri.startswith((tmp_path / "art").as_uri())
