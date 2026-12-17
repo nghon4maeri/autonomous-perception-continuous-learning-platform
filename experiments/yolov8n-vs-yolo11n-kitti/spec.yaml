@@ -1,0 +1,61 @@
+# Experiment spec — written BEFORE any training (apcl-research-experiment-design skill).
+# the design notes Plan 2: run YOLOv8n vs YOLO11n on the same split before choosing the default;
+# do not claim either is better before measuring.
+experiment:
+  name: yolov8n-vs-yolo11n-kitti
+  status: draft            # draft | running | complete | negative — blocked: CUDA (B1) + KITTI not downloaded (B2)
+  hypothesis: >
+    On the KITTI 2D detection val split (3DOP ImageSets/val.txt), YOLO11n reaches a mAP@0.5
+    at least equal to YOLOv8n trained with the same recipe, at no higher batch-1 latency on the
+    RTX 4060. Direction and size of any difference are unknown until measured; a null or negative
+    result is a valid outcome and will be logged as such.
+  dataset: kitti           # datasets/registry.yaml
+  task: detection-2d
+  classes: [Car, Pedestrian, Cyclist]   # KITTIYOLOAdapter.YOLO_CLASSES
+  split:
+    train: ImageSets/train.txt   # Chen et al. 2015 (3DOP) list, supplied with the KITTI download
+    eval: ImageSets/val.txt      # never the KITTI test server split during development
+  split_hash: null               # filled by adapter.compute_split_hash() and logged before training
+  baseline:
+    method: YOLOv8n (Ultralytics), COCO-pretrained, fine-tuned with configs/detection/yolov8n_kitti.yaml
+    published_result: null       # no comparable published KITTI number for this recipe — APCL measures its own
+  variants:
+    - id: yolov8n
+      weights: yolov8n.pt
+    - id: yolo11n
+      weights: yolo11n.pt
+  controlled_variables:          # identical across variants — only the architecture changes
+    - split lists and split_hash
+    - training config file (hyperparameters, augmentation) except the model name
+    - epochs, imgsz, batch (profile local-gpu)
+    - seed
+    - hardware and software lockfile (requirements/dev-cu121.txt)
+  seeds: [42, 43, 44]            # 3 seeds per variant to estimate seed noise before comparing
+  metrics:
+    - name: mAP50
+      definition: Ultralytics val mAP@IoU=0.5, all classes, on ImageSets/val.txt (not the official KITTI R40 protocol)
+    - name: mAP50_95
+      definition: Ultralytics val mAP@IoU=0.5:0.95
+    - name: ap50_per_class
+      definition: per-class AP@0.5 (Car, Pedestrian, Cyclist), saved in eval_results.json
+    - name: latency_ms_p50 / p99
+      definition: ONNX Runtime batch=1, imgsz=640, warmup 10 + 100 timed runs (ModelExporter.benchmark), same device
+  decision_rule: >
+    Prefer YOLO11n as default only if mean mAP50 over seeds is >= YOLOv8n's and the difference
+    exceeds the seed spread (max-min across seeds), with latency p50 within +10%. Otherwise keep YOLOv8n.
+  hardware: RTX 4060 Laptop 8GB VRAM, 16GB RAM, Ubuntu 24.04 (native kernel 7.0 — not WSL2)
+  config_path: configs/detection/yolov8n_kitti.yaml
+  mlflow_experiment: apcl/track-a/kitti-detection
+  smoke_experiment: apcl/track-a/smoke-detection   # CPU/fixture runs only — never cited as results
+  required_mlflow_logging:
+    params: [split_hash, seed, hardware, dataset_id, profile, model_config_hash, git_commit, eval_protocol]
+    tags: [track=A, dataset=kitti, split=train, source=real]
+    artifacts: [best.pt and model.onnx, eval_results.json, config file]
+  expected_outputs:
+    - one MLflow run per (variant, seed), 6 runs
+    - docs/benchmarks/baseline.json entries for the chosen default, each number with mlflow_run_id
+  limitations:
+    - Ultralytics mAP is not the official KITTI 2D benchmark metric (difficulty levels, R40); numbers are internal only.
+    - 3DOP split lists come from the community, not the KITTI authors; recorded via split_hash.
+    - Single GPU, laptop thermals may affect latency; latency measured on the same device for both variants.
+    - KITTI license (CC BY-NC-SA 3.0): internal research use only.

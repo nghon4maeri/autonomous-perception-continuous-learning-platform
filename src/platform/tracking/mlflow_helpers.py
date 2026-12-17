@@ -77,14 +77,36 @@ def log_required_params(
     )
 
 
-def log_required_tags(track: str, dataset: str, split: str, source: str = "real") -> None:
+_VALID_SOURCES = frozenset({"real", "carla", "fixture"})
+
+
+def validate_source(source: str, experiment_name: str | None = None, allow_fixture: bool = False) -> str:
+    """Validate the ``source`` tag. ``fixture`` (synthetic test data) is only allowed in
+    smoke experiments (name contains '/smoke-') or with ``allow_fixture=True``."""
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"tag 'source' must be 'real', 'carla' or 'fixture' — got '{source}'")
+    if source == "fixture" and not (allow_fixture or "/smoke-" in (experiment_name or "")):
+        raise ValueError(
+            "source='fixture' is only allowed in smoke experiments "
+            f"(name containing '/smoke-', e.g. apcl/track-a/smoke-detection) — got '{experiment_name}'"
+        )
+    return source
+
+
+def log_required_tags(
+    track: str,
+    dataset: str,
+    split: str,
+    source: str = "real",
+    experiment_name: str | None = None,
+    allow_fixture: bool = False,
+) -> None:
     """Log required APCL tags to the active MLflow run."""
     if track not in {"A", "B", "C"}:
         raise ValueError(f"tag 'track' must be 'A', 'B', or 'C' — got '{track}'")
     if split not in {"train", "val", "test"}:
         raise ValueError(f"tag 'split' must be 'train', 'val', or 'test' — got '{split}'")
-    if source not in {"real", "carla"}:
-        raise ValueError(f"tag 'source' must be 'real' or 'carla' — got '{source}'")
+    validate_source(source, experiment_name, allow_fixture)
     mlflow.set_tags({"track": track, "dataset": dataset, "split": split, "source": source})
 
 
@@ -97,6 +119,7 @@ def start_apcl_run(
     split: str,
     source: str = "real",
     tags: dict | None = None,
+    allow_fixture: bool = False,
 ) -> Generator[mlflow.ActiveRun, None, None]:
     """Context manager that creates a validated APCL MLflow run.
 
@@ -108,6 +131,7 @@ def start_apcl_run(
             # training code
     """
     require_experiment_prefix(experiment_name)
+    validate_source(source, experiment_name, allow_fixture)  # before any run/experiment is created
 
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
     mlflow.set_tracking_uri(tracking_uri)
@@ -119,7 +143,10 @@ def start_apcl_run(
         logger.info("Created MLflow experiment: %s", experiment_name)
 
     with mlflow.start_run(experiment_id=client.get_experiment_by_name(experiment_name).experiment_id, run_name=run_name, tags=tags or {}) as run:
-        log_required_tags(track=track, dataset=dataset, split=split, source=source)
+        log_required_tags(
+            track=track, dataset=dataset, split=split, source=source,
+            experiment_name=experiment_name, allow_fixture=allow_fixture,
+        )
         yield run
 
 

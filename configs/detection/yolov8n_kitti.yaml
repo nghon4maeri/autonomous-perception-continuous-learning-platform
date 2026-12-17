@@ -3,7 +3,7 @@
 # Hardware target: RTX 4060 8GB VRAM (local-dev profile)
 
 # --- Model ---
-model: yolov8n          # nano variant — ~8M params, ~2.5 GB VRAM at batch=16
+model: yolov8n          # nano variant (smallest YOLOv8)
 
 # --- Training hyperparameters ---
 lr0: 0.01               # initial learning rate (SGD=1E-2, Adam=1E-3)
@@ -36,7 +36,7 @@ copy_paste: 0.0
 optimizer: SGD          # SGD converges better on small KITTI subset
 
 # --- Evaluation ---
-iou: 0.7                # IoU threshold for KITTI Car class (standard)
+iou: 0.7                # NMS IoU threshold used during validation (Ultralytics default; not a per-class KITTI threshold)
 conf: 0.001             # low conf during eval for full PR curve
 max_det: 50             # max detections per image (KITTI scenes are sparse)
 

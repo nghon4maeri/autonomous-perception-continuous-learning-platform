@@ -1,34 +1,78 @@
 """YOLOv8/v11 trainer with MLflow integration and hardware-safe profile configs.
 
-Hardware constraints (RTX 4060 8GB VRAM, 16GB RAM, Ubuntu 24.04 WSL2):
-- Always check CUDA availability before training — WSL2 passthrough may fail silently.
+Hardware constraints (RTX 4060 8GB VRAM, 16GB RAM, native Ubuntu 24.04 — not WSL2):
+- Always check CUDA availability before training and log which device is used.
+- If CUDA is unavailable (blocker B1) fall back to CPU with a warning and record
+  the CPU device in the MLflow ``hardware`` param — never crash silently.
 - Cap batch size per profile to stay within VRAM budget (peak 7.5 GB).
 - Never run training simultaneously with CARLA or Kubernetes.
 
-MLflow rules:
+Hyperparameters: profile defaults < YAML config file < ``extra_params``. The config
+may only contain known Ultralytics train arguments (explicit allow-list) plus an
+optional ``model`` key that must equal ``model_name``; architecture is selected by
+the weights file, never passed to ``model.train()``.
+
+MLflow rules (mlflow-tracking rules):
 - Experiment must be under "apcl/" prefix.
-- Log the 6 required params BEFORE training starts.
-- Log split hash, seed, hardware string.
+- Log the 6 required params (plus git_commit, eval_protocol) BEFORE training starts.
+- Artifacts: best.pt, eval_results.json (per-class AP), the config file.
+- source="fixture" is only accepted for ``apcl/.../smoke-*`` experiments.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import mlflow
+import numpy as np
 import torch
+import yaml
 
 from src.platform.tracking.mlflow_helpers import (
+    _hardware_string,
     hash_config_file,
     log_required_params,
     start_apcl_run,
+    validate_source,
 )
 
 logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+EVAL_PROTOCOL = (
+    "ultralytics-val mAP@0.5 and mAP@0.5:0.95 on split val (KITTI ImageSets/val.txt) "
+    "— not official KITTI R40"
+)
+
+# Ultralytics train/val hyperparameters a config file (or extra_params) may set.
+# Arguments the trainer controls itself (data, device, project, name, seed,
+# deterministic, exist_ok, verbose, pretrained, model) are deliberately excluded.
+_ALLOWED_TRAIN_KEYS = frozenset({
+    # schedule / data loading
+    "epochs", "time", "patience", "batch", "imgsz", "cache", "workers", "save", "save_period",
+    "rect", "cos_lr", "close_mosaic", "amp", "fraction", "profile", "freeze",
+    "single_cls", "multi_scale", "val", "plots", "nbs", "overlap_mask", "mask_ratio", "dropout",
+    # optimizer
+    "optimizer", "lr0", "lrf", "momentum", "weight_decay", "warmup_epochs", "warmup_momentum",
+    "warmup_bias_lr",
+    # loss gains
+    "box", "cls", "dfl", "pose", "kobj", "label_smoothing",
+    # augmentation
+    "hsv_h", "hsv_s", "hsv_v", "degrees", "translate", "scale", "shear", "perspective",
+    "flipud", "fliplr", "bgr", "mosaic", "mixup", "cutmix", "copy_paste", "copy_paste_mode",
+    "auto_augment", "erasing", "crop_fraction",
+    # validation
+    "iou", "conf", "max_det", "half", "dnn",
+})
 
 # Profile-aware training configurations.
 # batch is halved on CPU to avoid RAM exhaustion.
@@ -56,15 +100,97 @@ _PROFILE_CONFIGS: dict[str, dict[str, Any]] = {
     },
 }
 
-
 @dataclass
 class TrainResult:
     run_id: str
     save_dir: Path
-    best_weights: Path | None
+    best_weights: Path
     metrics: dict[str, float]
     cuda_used: bool
     duration_s: float
+
+
+def _git_commit() -> str:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True,
+            text=True, timeout=10, check=True,
+        )
+        return out.stdout.strip() or "unknown"
+    except Exception:  # noqa: BLE001 — provenance is best-effort, never fatal
+        return "unknown"
+
+
+def _check_keys(params: dict[str, Any], origin: str) -> None:
+    for key in params:
+        if key not in _ALLOWED_TRAIN_KEYS:
+            raise ValueError(
+                f"Unknown or trainer-controlled train hyperparameter {key!r} in {origin}. "
+                f"Allowed keys: {sorted(_ALLOWED_TRAIN_KEYS)}"
+            )
+    if "fraction" in params and params["fraction"] != 1.0:
+        raise ValueError(
+            f"'fraction' must be 1.0 (got {params['fraction']!r} in {origin}): it changes the "
+            "training data without changing split_hash."
+        )
+
+
+def _apply_hardware_caps(
+    cfg: dict[str, Any], profile_cfg: dict[str, Any], cuda_available: bool, profile: str
+) -> dict[str, Any]:
+    """Re-apply resource caps after config/extra_params were merged. ``profile_cfg`` is the
+    effective profile default (already CPU-adjusted); values may go below it, never above."""
+    out = dict(cfg)
+    for key in ("batch", "workers"):
+        if out[key] > profile_cfg[key]:
+            logger.warning("%s=%s exceeds the %s profile cap; capped to %s",
+                           key, out[key], profile, profile_cfg[key])
+            out[key] = profile_cfg[key]
+    if out.get("cache") and (not cuda_available or profile == "local-dev"):
+        logger.warning("cache=%r disabled on %s (RAM constraint)", out["cache"],
+                       "CPU" if not cuda_available else "local-dev")
+        out["cache"] = False
+    return out
+
+
+def _load_config(config_path: str | Path, model_name: str) -> dict[str, Any]:
+    raw = yaml.safe_load(Path(config_path).read_text()) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{config_path}: config must be a YAML mapping")
+    raw = dict(raw)
+    cfg_model = raw.pop("model", None)
+    if cfg_model is not None and cfg_model != model_name:
+        raise ValueError(
+            f"Config {config_path} is for model {cfg_model!r} but trainer model_name is "
+            f"{model_name!r}; use the matching config."
+        )
+    _check_keys(raw, str(config_path))
+    return raw
+
+
+@contextmanager
+def _ultralytics_mlflow_off() -> Iterator[None]:
+    """Disable Ultralytics' own MLflow callback while training; APCL logs the run itself.
+
+    The callback (ultralytics 8.4.x reads SETTINGS per trainer) would otherwise try to
+    re-log params into our run and upload extra files. In-memory only (never persisted); restored afterwards.
+    """
+    try:
+        from ultralytics.utils import SETTINGS
+    except ImportError:  # e.g. test doubles without ultralytics.utils
+        yield
+        return
+    previous = dict.get(SETTINGS, "mlflow")
+    # dict.__setitem__ bypasses SettingsManager/JSONDict._save: in memory only, nothing written to disk.
+    dict.__setitem__(SETTINGS, "mlflow", False)
+    try:
+        yield
+    finally:
+        dict.__setitem__(SETTINGS, "mlflow", previous)
+
+
+def _mean(x: Any) -> float:
+    return float(np.mean(x))
 
 
 @dataclass
@@ -95,28 +221,63 @@ class YOLOTrainer:
         config_path: str | Path,
         seed: int = 42,
         extra_params: dict[str, Any] | None = None,
+        *,
+        pretrained: bool = True,
+        source: str = "real",
+        project_dir: str | Path = "runs/detect",
+        hardware: str | None = None,
+        val_split_hash: str | None = None,
     ) -> TrainResult:
+        # Fail fast, before any MLflow run exists.
+        validate_source(source, experiment_name)
+        if source == "real" and not val_split_hash:
+            raise ValueError(
+                "val_split_hash is required for source='real' runs "
+                "(adapter.compute_split_hash('val')); it identifies the evaluation data."
+            )
+        project_dir = Path(project_dir).resolve()  # Ultralytics treats relative projects as under runs_dir
+        file_cfg = _load_config(config_path, self.model_name)
+        if extra_params:
+            _check_keys(extra_params, "extra_params")
+
         from ultralytics import YOLO
 
         cuda_available = torch.cuda.is_available()
         if not cuda_available:
             logger.warning(
                 "torch.cuda.is_available() = False — training on CPU. "
-                "WSL2 NVIDIA driver may not be loaded. Training will be very slow."
+                "Check the NVIDIA driver / CUDA build; training will be very slow."
             )
-        device = 0 if cuda_available else "cpu"
+            device: int | str = "cpu"
+            device_desc = "device=cpu (CUDA unavailable)"
+        else:
+            device = 0
+            device_desc = f"device=cuda:0 ({torch.cuda.get_device_name(0)})"
+        logger.info("Training device: %s", device_desc)
 
+        # precedence: profile defaults < config hyperparams < extra_params
         cfg = dict(_PROFILE_CONFIGS.get(self.profile, _PROFILE_CONFIGS["local-dev"]))
         if not cuda_available:
             cfg["batch"] = max(1, cfg["batch"] // 2)  # halve batch for CPU RAM
             cfg["cache"] = False
-
+        profile_cfg = dict(cfg)
+        cfg.update(file_cfg)
         if extra_params:
             cfg.update(extra_params)
+        cfg = _apply_hardware_caps(cfg, profile_cfg, cuda_available, self.profile)
+
+        weights = f"{self.model_name}.pt" if pretrained else f"{self.model_name}.yaml"
+        if hardware is None:
+            # The helper's default names the GPU; on a CPU run that would misdescribe the run.
+            base = _hardware_string()
+            if not cuda_available:
+                base = base.replace(os.getenv("APCL_GPU_NAME", "RTX 4060 8GB VRAM"), "CPU-only")
+            hardware = f"{base}, {device_desc}"
+        hardware_str = hardware
 
         with start_apcl_run(
             experiment_name, run_name,
-            track="A", dataset="kitti", split="train",
+            track="A", dataset="kitti", split="train", source=source,
         ) as run:
             log_required_params(
                 split_hash=split_hash,
@@ -124,44 +285,66 @@ class YOLOTrainer:
                 dataset_id="kitti",
                 profile=self.profile,
                 model_config_hash=hash_config_file(config_path),
+                hardware=hardware_str,
             )
             mlflow.log_params({
                 "model": self.model_name,
+                "weights": weights,
+                "git_commit": _git_commit(),
+                "eval_protocol": EVAL_PROTOCOL,
+                **({"val_split_hash": val_split_hash} if val_split_hash else {}),
                 "device": str(device),
                 "cuda": cuda_available,
                 **{f"train_{k}": v for k, v in cfg.items()},
             })
             mlflow.log_artifact(str(config_path))
 
-            model = YOLO(f"{self.model_name}.pt")
+            model = YOLO(weights)
             t0 = time.monotonic()
-            results = model.train(
-                data=str(dataset_yaml),
-                epochs=cfg["epochs"],
-                batch=cfg["batch"],
-                imgsz=cfg["imgsz"],
-                workers=cfg["workers"],
-                cache=cfg["cache"],
-                device=device,
-                seed=seed,
-                project="runs/detect",
-                name=run_name,
-                exist_ok=True,
-                verbose=False,
-            )
+            with _ultralytics_mlflow_off():
+                results = model.train(
+                    **cfg,
+                    data=str(dataset_yaml),
+                    device=device,
+                    seed=seed,
+                    deterministic=True,
+                    project=str(project_dir),
+                    name=run_name,
+                    exist_ok=True,
+                    verbose=False,
+                )
             duration_s = time.monotonic() - t0
 
-            metrics = self._extract_metrics(results)
-            mlflow.log_metrics(metrics)
-            mlflow.log_metric("train_duration_s", duration_s)
+            # Ultralytics ships its own MLflow callback that may end/replace the active run.
+            active = mlflow.active_run()
+            if active is None or active.info.run_id != run.info.run_id:
+                raise RuntimeError(
+                    "The active MLflow run changed during model.train() (Ultralytics' built-in "
+                    "MLflow callback?); metrics and artifacts would not reach the APCL run."
+                )
 
-            save_dir = Path(results.save_dir)
+            metrics = self._extract_metrics(results)
+            if metrics:
+                mlflow.log_metrics(metrics)
+            mlflow.log_metric("train_duration_s", duration_s)
+            mlflow.log_dict(
+                self._eval_results(
+                    results, self.model_name, val_split_hash, split_hash, seed, metrics
+                ),
+                "eval_results.json",
+            )
+
+            trainer_obj = getattr(model, "trainer", None)
+            real_dir = getattr(trainer_obj, "save_dir", None) or getattr(results, "save_dir", None)
+            if real_dir is None:
+                raise RuntimeError("Cannot determine the Ultralytics save_dir (no trainer.save_dir/results.save_dir).")
+            save_dir = Path(real_dir)
             best_weights = save_dir / "weights" / "best.pt"
-            if best_weights.exists():
-                mlflow.log_artifact(str(best_weights))
-            else:
-                best_weights = None
-                logger.warning("best.pt not found in %s", save_dir)
+            if not best_weights.exists():
+                raise RuntimeError(
+                    f"best.pt not found in {save_dir}; a weights artifact is required (mlflow-tracking rules)."
+                )
+            mlflow.log_artifact(str(best_weights))
 
             return TrainResult(
                 run_id=run.info.run_id,
@@ -174,12 +357,41 @@ class YOLOTrainer:
 
     @staticmethod
     def _extract_metrics(results: Any) -> dict[str, float]:
+        """Only metrics actually reported by Ultralytics; absent ones are omitted."""
         rd = getattr(results, "results_dict", {}) or {}
+        mapping = {
+            "mAP50": "metrics/mAP50(B)",
+            "mAP50_95": "metrics/mAP50-95(B)",
+            "precision": "metrics/precision(B)",
+            "recall": "metrics/recall(B)",
+            "box_loss": "train/box_loss",
+            "cls_loss": "train/cls_loss",
+        }
+        return {name: float(rd[key]) for name, key in mapping.items() if key in rd}
+
+    @staticmethod
+    def _eval_results(
+        results: Any, model_name: str, val_split_hash: str | None, train_split_hash: str,
+        seed: int, metrics: dict[str, float],
+    ) -> dict[str, Any]:
+        per_class: dict[str, dict[str, float]] = {}
+        box = getattr(results, "box", None)
+        names = getattr(results, "names", None) or {}
+        if box is not None:
+            # Only classes present in the val set appear in ap_class_index.
+            for pos, cls_idx in enumerate(box.ap_class_index):
+                name = names.get(int(cls_idx), str(int(cls_idx)))
+                per_class[name] = {
+                    "ap50": _mean(box.ap50[pos]),
+                    "ap50_95": _mean(box.ap[pos]),
+                }
         return {
-            "mAP50": float(rd.get("metrics/mAP50(B)", 0.0)),
-            "mAP50_95": float(rd.get("metrics/mAP50-95(B)", 0.0)),
-            "precision": float(rd.get("metrics/precision(B)", 0.0)),
-            "recall": float(rd.get("metrics/recall(B)", 0.0)),
-            "box_loss": float(rd.get("train/box_loss", 0.0)),
-            "cls_loss": float(rd.get("train/cls_loss", 0.0)),
+            "model": model_name,
+            "split": "val",
+            "split_hash": val_split_hash,
+            "train_split_hash": train_split_hash,
+            "protocol": EVAL_PROTOCOL,
+            "seed": seed,
+            "metrics": metrics,
+            "per_class": per_class,
         }
