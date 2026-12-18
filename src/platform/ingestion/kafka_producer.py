@@ -49,7 +49,8 @@ class SensorProducer:
     ) -> None:
         self.bootstrap_servers = bootstrap_servers
         self.validate = validate
-        self.delivery_errors = 0
+        self.delivery_errors = 0  # since the last flush() (reset there)
+        self.delivery_errors_total = 0  # monotonic, never reset (metrics read deltas)
         if client is not None:
             self._producer = client
             return
@@ -81,6 +82,7 @@ class SensorProducer:
     def _on_delivery(self, err: Any, msg: Any) -> None:
         if err:
             self.delivery_errors += 1
+            self.delivery_errors_total += 1
             logger.error("Kafka delivery failed: %s", err)
         else:
             logger.debug("Kafka delivered to %s [%d] @ %d", msg.topic(), msg.partition(), msg.offset())
@@ -120,6 +122,10 @@ class SensorProducer:
             "retry_count": retry_count,
         }
         self._publish(TOPICS["dlq"], key, message)
+
+    def poll(self, timeout: float = 0.0) -> int:
+        """Serve delivery callbacks (also done after every produce)."""
+        return int(self._producer.poll(timeout) or 0)
 
     def flush(self, timeout: float = 10.0) -> int:
         """Flush and return the number of undelivered messages: still pending after

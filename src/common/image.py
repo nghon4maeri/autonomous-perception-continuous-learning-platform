@@ -39,3 +39,21 @@ def letterbox(img: np.ndarray, size: int) -> tuple[np.ndarray, float, tuple[int,
     canvas = np.full((size, size, 3), PAD_VALUE, dtype=np.uint8)
     canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
     return canvas, scale, (pad_x, pad_y)
+
+
+def image_stats(img: np.ndarray) -> dict[str, float | int]:
+    """Cheap per-image statistics for drift/anomaly (apcl.inference.logs ``image_stats``).
+
+    ``brightness`` = mean gray level (0-255); ``blur_score`` = variance of the Laplacian of the
+    gray image (lower = blurrier, 0 for a flat image). ``img`` is BGR (or gray) uint8.
+    """
+    import cv2
+
+    gray = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    return {
+        "width": int(w),
+        "height": int(h),
+        "brightness": float(gray.mean()),
+        "blur_score": float(cv2.Laplacian(gray, cv2.CV_64F).var()),
+    }

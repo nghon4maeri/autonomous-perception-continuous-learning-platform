@@ -1,0 +1,61 @@
+"""Task 3.3: scripts/serve_gateway.py wiring (local ONNX predictor -> gateway app)."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+cv2 = pytest.importorskip("cv2")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tests.helpers import FakeKafkaClient, FakeOnnxSession  # noqa: E402
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "serve_gateway.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("serve_gateway_script", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _png(w=1242, h=375):
+    ok, buf = cv2.imencode(".png", np.zeros((h, w, 3), dtype=np.uint8))
+    return buf.tobytes()
+
+
+def test_predictor_runs_publisher_inference_without_publishing():
+    mod = _load()
+    predict, publisher = mod.build_predictor(Path("fake.onnx"), imgsz=640)
+    publisher._sess = FakeOnnxSession(lambda _i: [(320.0, 320.0, 100.0, 50.0, 0, 0.9)])
+    publisher._input_name = "images"
+    dets = predict(np.zeros((375, 1242, 3), dtype=np.uint8))
+    assert len(dets) == 1 and dets[0].class_name == "Car"
+    x1, y1, x2, y2 = dets[0].bbox
+    assert 0 <= x1 < x2 <= 1242 and 0 <= y1 < y2 <= 375
+
+
+def test_build_app_end_to_end_with_fake_session():
+    mod = _load()
+    client = FakeKafkaClient()
+    app, publisher = mod.build_app(
+        onnx=Path("fake.onnx"), model="yolo11n", model_version="9eac3889", imgsz=640,
+        kafka_client=client, queue_size=100, start_worker=False,
+    )
+    publisher._sess = FakeOnnxSession(lambda _i: [(320.0, 320.0, 100.0, 50.0, 1, 0.8)])
+    publisher._input_name = "images"
+    r = TestClient(app).post("/v1/detect?sequence_id=0017&frame_id=000000", content=_png())
+    assert r.status_code == 200
+    assert r.json()["detections"][0]["class_name"] == "Pedestrian"
+
+
+def test_cli_requires_existing_onnx(tmp_path, capsys):
+    assert _load().main(["--onnx", str(tmp_path / "missing.onnx")]) == 2
+    assert "not found" in capsys.readouterr().err
