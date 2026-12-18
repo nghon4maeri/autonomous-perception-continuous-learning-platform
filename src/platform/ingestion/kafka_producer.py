@@ -14,6 +14,7 @@ TOPICS = {
     "camera": "apcl.sensor.camera",
     "lidar": "apcl.sensor.lidar",
     "inference": "apcl.inference.results",
+    "logs": "apcl.inference.logs",
     "events": "apcl.pipeline.events",
     "dlq": "apcl.pipeline.dlq",
 }
@@ -92,6 +93,10 @@ class SensorProducer:
 
     def publish_inference_result(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
         self._publish(TOPICS["inference"], f"{sequence_id}/{frame_id}", payload)
+
+    def publish_inference_log(self, payload: dict[str, Any]) -> None:
+        """apcl.inference.logs, keyed by ``request_id`` (the consumers' idempotency key)."""
+        self._publish(TOPICS["logs"], str(payload.get("request_id", "")), payload)
 
     def publish_dlq(
         self,

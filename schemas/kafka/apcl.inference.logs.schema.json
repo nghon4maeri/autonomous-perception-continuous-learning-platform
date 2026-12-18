@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.inference.logs/1.0",
+  "title": "apcl.inference.logs message",
+  "description": "One message per inference request, written by the serving gateway without blocking the response. Predictions are NOT copied here: join result_ref to apcl.inference.results. request_id is the idempotency key for consumers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "request_id", "timestamp", "object_uri", "model", "model_version",
+    "latency_ms", "status", "image_stats", "result_ref"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "timestamp": {"type": "number", "minimum": 0, "description": "Epoch seconds (UTC), like every other APCL topic."},
+    "object_uri": {
+      "oneOf": [{"type": "string", "pattern": "^s3://"}, {"type": "null"}],
+      "description": "s3:// location of the sampled input image; null when the request was not sampled."
+    },
+    "model": {"type": "string", "minLength": 1},
+    "model_version": {"type": "string", "minLength": 1},
+    "latency_ms": {"type": "number", "minimum": 0, "description": "Gateway-measured end-to-end latency."},
+    "status": {"enum": ["ok", "error", "timeout"]},
+    "image_stats": {"oneOf": [{"$ref": "#/$defs/image_stats"}, {"type": "null"}]},
+    "vlm_analysis": {"oneOf": [{"$ref": "#/$defs/vlm_analysis"}, {"type": "null"}]},
+    "result_ref": {"$ref": "#/$defs/result_ref"}
+  },
+  "if": {"properties": {"status": {"const": "ok"}}},
+  "then": {"properties": {"image_stats": {"$ref": "#/$defs/image_stats"}}},
+  "$defs": {
+    "image_stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "brightness", "blur_score"],
+      "properties": {
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "brightness": {"type": "number", "minimum": 0, "maximum": 255, "description": "Mean gray level of the decoded image (0-255)."},
+        "blur_score": {"type": "number", "minimum": 0, "description": "Variance of the Laplacian of the gray image; lower = blurrier."}
+      }
+    },
+    "vlm_analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "scene_tags", "hazard", "ood"],
+      "properties": {
+        "model": {"type": "string", "minLength": 1},
+        "scene_tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "hazard": {"type": "boolean"},
+        "ood": {"type": "boolean"}
+      }
+    },
+    "result_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence_id", "frame_id"],
+      "properties": {
+        "sequence_id": {"type": "string", "minLength": 1},
+        "frame_id": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

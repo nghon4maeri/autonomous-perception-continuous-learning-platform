@@ -79,6 +79,18 @@ GOOD: dict[str, dict] = {
             {"class_id": 1, "class_name": "Pedestrian", "confidence": 0.5, "bbox_2d": [1, 2, 3, 4]},
         ],
     },
+    "apcl.inference.logs": {
+        "schema_version": "1.0",
+        "request_id": "0b7e2c9a-1f3d-4c55-9a77-2d1e0f6a9b10",
+        "timestamp": 1734424800.123,
+        "object_uri": "s3://apcl-raw/inference-logs/dt=2026-12-18/0b7e2c9a.png",
+        "model": "yolo11n",
+        "model_version": "1",
+        "latency_ms": 12.5,
+        "status": "ok",
+        "image_stats": {"width": 1242, "height": 375, "brightness": 96.2, "blur_score": 410.7},
+        "result_ref": {"sequence_id": "0017", "frame_id": "000042"},
+    },
     "apcl.pipeline.events": {
         "schema_version": "1.0",
         "timestamp": 1734424800.123,

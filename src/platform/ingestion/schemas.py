@@ -188,3 +188,40 @@ def build_inference_message(
         "model_version": model_version,
         "detections": dets,
     }
+
+
+def build_inference_log_message(
+    *,
+    request_id: str,
+    timestamp: float,
+    model: str,
+    model_version: str,
+    latency_ms: float,
+    status: str,
+    image_stats: dict[str, Any] | None,
+    sequence_id: str,
+    frame_id: str,
+    object_uri: str | None = None,
+    vlm_analysis: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """apcl.inference.logs payload (one per request; predictions stay in apcl.inference.results).
+
+    ``result_ref`` (sequence_id, frame_id) joins this log to the results message. ``object_uri``
+    is ``s3://`` or None (request not sampled). ``vlm_analysis`` is omitted when None.
+    Not validated here: ``SensorProducer.publish_inference_log`` validates before sending.
+    """
+    msg: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "request_id": request_id,
+        "timestamp": float(timestamp),
+        "object_uri": object_uri,
+        "model": model,
+        "model_version": model_version,
+        "latency_ms": float(latency_ms),
+        "status": status,
+        "image_stats": image_stats,
+        "result_ref": {"sequence_id": sequence_id, "frame_id": frame_id},
+    }
+    if vlm_analysis is not None:
+        msg["vlm_analysis"] = vlm_analysis
+    return msg
