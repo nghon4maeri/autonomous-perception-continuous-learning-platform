@@ -15,6 +15,15 @@ Rules enforced here:
   the lag is reported in ``ReplayStats.max_lag_s``.
 - Timestamps must not decrease within a sequence (ValueError).
 - Frames failing validation are dead-lettered (``apcl.pipeline.dlq``) and nothing is uploaded.
+- ``--loop N`` replays the sequence list N times (0 = until interrupted). Pass ``k > 0`` rewrites
+  each frame's ``frame_id`` to ``<id>__L<k>`` (``loop_frame_id``) and shifts its timestamp by
+  ``k * period`` (period = span + one step of the sequence), so message keys, Bronze object keys and
+  gateway request ids never repeat and timestamps stay monotonic. Looped data is load only: the
+  ``__L<k>`` suffix (``parse_loop_frame_id``) and Bronze ``source=replay`` mark it so the training
+  pipeline excludes it (same sequence repeated = leakage).
+- ``--sink gateway`` POSTs each camera image to the serving gateway (``GatewayClient``,
+  ``POST /v1/detect``) instead of uploading to MinIO and publishing to Kafka; LiDAR is skipped.
+  Gateway failures are counted (``ReplayStats.gateway_errors``), never raised.
 - LiDAR whose coordinate_frame is not ``lidar`` (e.g. CARLA's still left-handed ``carla_world``)
   is NOT published: unconverted Unreal data must not enter Kafka. Camera messages still go out.
 
@@ -22,13 +31,17 @@ CLI::
 
     python -m src.platform.ingestion.replay_producer --dataset carla --root /data/carla \
         --dry-run --speed inf
+    python -m src.platform.ingestion.replay_producer --dataset kitti_tracking --root ... \
+        --loop 3 --sink gateway --gateway-url http://localhost:8080
 """
 
 from __future__ import annotations
 
 import argparse
 import atexit
+import dataclasses
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -37,6 +50,9 @@ import re
 import shutil
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -139,6 +155,82 @@ class ReplayStats:
     dropped: int  # frames dead-lettered (validation failed)
     max_lag_s: float  # worst lateness vs. the pacing schedule (0.0 = never late)
     undelivered: int = 0  # messages not confirmed delivered by the final flush
+    loop_index: int = 0  # pass number (0 = first pass, unchanged ids)
+    gateway_errors: int = 0  # --sink gateway: POSTs that failed or returned non-2xx
+    first_ts: float | None = None  # first/last finite ORIGINAL timestamp and their count
+    last_ts: float | None = None
+    n_ts: int = 0
+
+    def period(self) -> float:
+        """Timestamp shift between passes: span + one mean step (1.0 for a single frame)."""
+        if self.first_ts is None or self.last_ts is None:
+            return 0.0
+        span = self.last_ts - self.first_ts
+        step = span / (self.n_ts - 1) if self.n_ts > 1 and span > 0 else 1.0
+        return span + step
+
+
+_LOOP_RE = re.compile(r"^(?P<base>.+)__L(?P<k>[1-9][0-9]*)$")
+
+
+def loop_frame_id(frame_id: str, loop_index: int) -> str:
+    """``frame_id`` for pass ``loop_index``: unchanged for pass 0, ``<id>__L<k>`` after."""
+    if loop_index < 0:
+        raise ValueError(f"loop_index must be >= 0, got {loop_index}")
+    return frame_id if loop_index == 0 else f"{frame_id}__L{loop_index}"
+
+
+def parse_loop_frame_id(frame_id: str) -> tuple[str, int]:
+    """Inverse of ``loop_frame_id``: ``(original_frame_id, loop_index)``."""
+    m = _LOOP_RE.match(frame_id)
+    return (m["base"], int(m["k"])) if m else (frame_id, 0)
+
+
+class GatewayClient:
+    """POSTs one camera image to the serving gateway: ``POST {url}/v1/detect?...``.
+
+    Body = raw image bytes (``Content-Type`` from the suffix); query = sequence_id, frame_id,
+    camera_id, timestamp; header ``X-Request-Id = <seq>/<frame>/<camera>`` (unique across loop
+    passes thanks to the ``__L<k>`` frame suffix). stdlib only (no extra dependency).
+    """
+
+    _TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+    def __init__(
+        self, url: str, timeout: float = 5.0, opener: Callable[..., Any] = urllib.request.urlopen
+    ) -> None:
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise ValueError(f"gateway url must be http(s)://, got {url!r}")
+        self.url = url.rstrip("/")
+        self.timeout = timeout
+        self._open = opener
+
+    def post_frame(
+        self, *, sequence_id: str, frame_id: str, camera_id: str, timestamp: float, image_path: Path
+    ) -> bool:
+        query = urllib.parse.urlencode({
+            "sequence_id": sequence_id, "frame_id": frame_id, "camera_id": camera_id,
+            "timestamp": repr(float(timestamp)),
+        })
+        req = urllib.request.Request(
+            f"{self.url}/v1/detect?{query}",
+            data=Path(image_path).read_bytes(),
+            method="POST",
+            headers={
+                "Content-Type": self._TYPES.get(Path(image_path).suffix.lower(),
+                                                "application/octet-stream"),
+                "X-Request-Id": f"{sequence_id}/{frame_id}/{camera_id}",
+            },
+        )
+        try:
+            with self._open(req, timeout=self.timeout) as resp:
+                ok = 200 <= int(resp.status) < 300
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            logger.warning("gateway POST failed for %s/%s: %s", sequence_id, frame_id, exc)
+            return False
+        if not ok:
+            logger.warning("gateway returned %s for %s/%s", resp.status, sequence_id, frame_id)
+        return ok
 
 
 def _safe(text: str) -> str:
@@ -155,6 +247,8 @@ class ReplayProducer:
         speed: Playback speed multiplier (>0); ``math.inf`` = as fast as possible.
         time_scale: Seconds per timestamp unit (>0); 0.1 for frame-index timestamps at 10 Hz.
         source: Bronze ``source`` segment of the object key.
+        gateway: optional ``GatewayClient``-like (``post_frame``); when set, cameras are POSTed
+            there instead of uploaded + published (``--sink gateway``).
         clock / sleep: Injectable for deterministic tests.
     """
 
@@ -167,6 +261,7 @@ class ReplayProducer:
         speed: float = 1.0,
         time_scale: float = 1.0,
         source: str = "replay",
+        gateway: Any = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -180,6 +275,7 @@ class ReplayProducer:
         self.speed = speed
         self.time_scale = time_scale
         self.source = source
+        self.gateway = gateway
         self._clock = clock
         self._sleep = sleep
         self._staging: Path | None = None
@@ -223,8 +319,15 @@ class ReplayProducer:
 
     # ------------------------------------------------------------------ one sequence
 
-    def replay_sequence(self, sequence_id: str) -> ReplayStats:
-        frames = messages = dropped = 0
+    def replay_sequence(
+        self, sequence_id: str, loop_index: int = 0, ts_offset: float = 0.0
+    ) -> ReplayStats:
+        """Replay one sequence. Pass ``loop_index > 0`` suffixes frame ids and adds
+        ``ts_offset`` to every timestamp (see module docstring)."""
+        loop_frame_id("x", loop_index)  # validates loop_index
+        frames = messages = dropped = gateway_errors = 0
+        first_ts = last_ts = None
+        n_ts = 0
         max_lag = 0.0
         t_start = ts0 = prev_ts = None
         warned_lidar = False
@@ -233,6 +336,14 @@ class ReplayProducer:
             for frame in self.adapter.iter_frames(sequence_id):
                 ts = float(frame.timestamp)
                 frames += 1
+                if math.isfinite(ts):
+                    first_ts = ts if first_ts is None else first_ts
+                    last_ts, n_ts = ts, n_ts + 1
+                if loop_index:
+                    ts = ts + ts_offset
+                    frame = dataclasses.replace(
+                        frame, frame_id=loop_frame_id(frame.frame_id, loop_index), timestamp=ts
+                    )
                 if not math.isfinite(ts):
                     dropped += 1
                     self._dead_letter(frame, [f"timestamp is not finite: {ts}"])
@@ -270,6 +381,20 @@ class ReplayProducer:
                     self._dead_letter(frame, problems)
                     continue
 
+                # --- gateway sink: POST cameras, no upload, no Kafka
+                if self.gateway is not None:
+                    for kind, cam_id, staged in items:
+                        if kind != "camera":
+                            continue
+                        if self.gateway.post_frame(
+                            sequence_id=frame.sequence_id, frame_id=frame.frame_id,
+                            camera_id=cam_id, timestamp=ts, image_path=staged,
+                        ):
+                            messages += 1
+                        else:
+                            gateway_errors += 1
+                    continue
+
                 # --- upload + publish
                 for kind, cam_id, staged in items:
                     uri = self.object_store.put_file(
@@ -288,7 +413,11 @@ class ReplayProducer:
         finally:
             flushed = self.producer.flush()
             undelivered = flushed if isinstance(flushed, int) else 0
-        return ReplayStats(sequence_id, frames, messages, dropped, max_lag, undelivered)
+        return ReplayStats(
+            sequence_id, frames, messages, dropped, max_lag, undelivered,
+            loop_index=loop_index, gateway_errors=gateway_errors,
+            first_ts=first_ts, last_ts=last_ts, n_ts=n_ts,
+        )
 
     def _plan(
         self, frame: SensorFrame, sequence_id: str
@@ -377,10 +506,32 @@ class ReplayProducer:
 
     # ------------------------------------------------------------------ many sequences
 
-    def replay(self, sequence_ids: Sequence[str] | None = None) -> list[ReplayStats]:
-        """Replay sequences strictly one after another (default: the profile-capped list)."""
+    def replay(
+        self, sequence_ids: Sequence[str] | None = None, loops: int = 1
+    ) -> list[ReplayStats]:
+        """Replay sequences strictly one after another (default: the profile-capped list).
+
+        ``loops`` passes over the whole list (0 = until KeyboardInterrupt; the stats collected
+        so far are returned). Pass k shifts each sequence by k times its pass-0 period.
+        """
+        if loops < 0:
+            raise ValueError(f"loops must be >= 0 (0 = forever), got {loops}")
         ids = list(sequence_ids) if sequence_ids is not None else self.adapter.list_sequences_capped()
-        return [self.replay_sequence(seq) for seq in ids]
+        stats: list[ReplayStats] = []
+        periods: dict[str, float] = {}
+        passes = itertools.count() if loops == 0 else range(loops)
+        try:
+            for k in passes:
+                for seq in ids:
+                    s = self.replay_sequence(seq, loop_index=k, ts_offset=k * periods.get(seq, 0.0))
+                    if k == 0:
+                        periods[seq] = s.period()
+                    stats.append(s)
+        except KeyboardInterrupt:
+            if loops != 0:
+                raise
+            logger.info("replay interrupted after %d sequence passes", len(stats))
+        return stats
 
 
 # --------------------------------------------------------------------------- CLI
@@ -409,6 +560,17 @@ class _DryRunProducer:
 
     def flush(self, timeout: float = 10.0) -> int:
         return 0
+
+
+class _DryRunGateway:
+    """--sink gateway --dry-run: counts POSTs, sends nothing."""
+
+    def __init__(self) -> None:
+        self.posts = 0
+
+    def post_frame(self, **_kw: Any) -> bool:
+        self.posts += 1
+        return True
 
 
 def _build_adapter(dataset: str, root: Path, split: str, profile: str) -> Any:
@@ -483,6 +645,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--source", default="replay", help="Bronze source segment.")
     parser.add_argument(
+        "--loop", type=int, default=1,
+        help="Passes over the sequence list (load test); 0 = until Ctrl-C. Default 1.",
+    )
+    parser.add_argument(
+        "--sink", choices=["kafka", "gateway"], default="kafka",
+        help="kafka = MinIO + sensor topics (default); gateway = POST cameras to --gateway-url.",
+    )
+    parser.add_argument(
+        "--gateway-url", default=os.getenv("APCL_GATEWAY_URL", "http://localhost:8080")
+    )
+    parser.add_argument(
         "--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
     )
     parser.add_argument(
@@ -493,9 +666,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.loop < 0:
+        parser.error("--loop must be >= 0")
+    gateway: Any = None
     try:
         adapter = _build_adapter(args.dataset, args.root, args.split, args.profile)
-        if args.dry_run:
+        if args.sink == "gateway":
+            # Dead letters are only validated/counted (no Kafka needed for a gateway load test).
+            producer = _DryRunProducer()
+            store = InMemoryObjectStore()
+            gateway = GatewayClient(args.gateway_url)
+            if args.dry_run:
+                gateway = _DryRunGateway()
+        elif args.dry_run:
             producer: Any = _DryRunProducer()
             store: ObjectStore = InMemoryObjectStore()
         else:
@@ -511,6 +694,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             speed=args.speed,
             time_scale=time_scale,
             source=args.source,
+            gateway=gateway,
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -520,14 +704,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("%s", exc)
         return 1
 
-    stats = replayer.replay(args.sequence)
+    stats = replayer.replay(args.sequence, loops=args.loop)
     for s in stats:
         logger.info(
-            "sequence=%s frames=%d messages=%d dropped=%d max_lag_s=%.3f undelivered=%d",
-            s.sequence_id, s.frames, s.messages, s.dropped, s.max_lag_s, s.undelivered,
+            "sequence=%s loop=%d frames=%d messages=%d dropped=%d max_lag_s=%.3f "
+            "undelivered=%d gateway_errors=%d",
+            s.sequence_id, s.loop_index, s.frames, s.messages, s.dropped, s.max_lag_s,
+            s.undelivered, s.gateway_errors,
         )
     if args.dry_run:
         logger.info("dry-run message counts: %s", producer.counts)
+    if gateway is not None and sum(s.gateway_errors for s in stats):
+        logger.error("%d gateway requests failed", sum(s.gateway_errors for s in stats))
+        return 1
     undelivered = sum(s.undelivered for s in stats)
     if undelivered > 0:
         logger.error("%d messages were not delivered", undelivered)
