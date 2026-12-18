@@ -41,12 +41,15 @@ _FALLBACK_HARDWARE = "RTX 4060 8GB VRAM, 14GB RAM, Ubuntu 24.04 native"
 
 
 def _ram_gb_label() -> str | None:
-    """Total RAM from /proc/meminfo as e.g. '14GB RAM' (GiB, rounded); None if unreadable."""
+    """Total RAM from /proc/meminfo as e.g. '14GB RAM'; None if unreadable.
+
+    GiB truncated (not rounded) so it matches ``free -h``: 15452196 kB = 14.74 GiB -> '14GB'.
+    """
     try:
         for line in _MEMINFO_PATH.read_text().splitlines():
             if line.startswith("MemTotal:"):
                 kib = int(line.split()[1])
-                return f"{round(kib / 1024 / 1024)}GB RAM"
+                return f"{kib // (1024 * 1024)}GB RAM"
     except (OSError, ValueError, IndexError):
         pass
     return None

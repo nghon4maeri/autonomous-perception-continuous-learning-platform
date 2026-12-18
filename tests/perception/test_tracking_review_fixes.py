@@ -146,7 +146,8 @@ def test_cli_checks_split_integrity_before_anything_else(fx, tmp_path):
     _write_seqmap(fx.gt_root, "training_minus_val", [("0001", 15)])
     with pytest.raises(ValueError, match="0001"):
         _load_script().main(
-            ["--root", str(fx.gt_root.parent), "--split", "val", "--out-dir", str(tmp_path / "o")]
+            ["--root", str(fx.gt_root.parent), "--split", "val", "--out-dir", str(tmp_path / "o"),
+             "--detector-run-id", "0" * 32]
         )
 
 

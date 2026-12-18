@@ -73,6 +73,16 @@ class TestHardwareString:
         assert "14GB RAM" in h._hardware_string()
         assert "16GB" not in h._hardware_string()
 
+    def test_ram_floors_like_free_h(self, monkeypatch, tmp_path):
+        """Real laptop: 15452196 kB = 14.74 GiB; `free -h` and the rules say 14GB, not 15GB."""
+        from src.platform.tracking import mlflow_helpers as h
+
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text("MemTotal:       15452196 kB\n")
+        monkeypatch.delenv("APCL_RAM_GB", raising=False)
+        monkeypatch.setattr(h, "_MEMINFO_PATH", meminfo)
+        assert "14GB RAM" in h._hardware_string()
+
     def test_fallback_matches_rules_when_meminfo_missing(self, monkeypatch, tmp_path):
         from src.platform.tracking import mlflow_helpers as h
 

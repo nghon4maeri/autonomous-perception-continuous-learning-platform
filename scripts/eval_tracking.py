@@ -14,7 +14,7 @@ seqmap must be written by the user (rows ``<seq> empty 000000 <num_frames>``); t
 
 Usage:
   real:   python scripts/eval_tracking.py --root /data/kitti_tracking --split val \\
-              --detector weights.pt          # computes detections once, then reuses the cache
+              --detector weights.pt --detector-run-id <32-hex MLflow run id of the detector>
           python scripts/eval_tracking.py --root ... --detections dets.json   # reuse a cache
   smoke:  python scripts/eval_tracking.py --smoke   # synthetic fixture, no model, no dataset
 """
@@ -25,6 +25,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -82,6 +83,9 @@ def resolve_tracker_config(name: str, overrides: list[str] | None) -> Path | Non
     return DEFAULT_TRACKER_CONFIGS.get(name)
 
 
+_RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--root", type=Path, help="KITTI tracking root (contains training/)")
@@ -98,6 +102,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--detections", type=Path, help="cached detections JSON (read, or written if absent)")
     p.add_argument("--detector", type=Path, help="local YOLO weights used only if --detections is absent")
+    p.add_argument(
+        "--detector-run-id",
+        help="MLflow run id (32 hex) that trained the detector behind the detections; "
+             "required for real runs, logged as param detector_mlflow_run_id",
+    )
     p.add_argument("--trackers", nargs="+", default=list(TRACKERS))
     p.add_argument(
         "--tracker-config", action="append", metavar="NAME=PATH",
@@ -159,6 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if args.root is None:
             print("error: --root is required unless --smoke", file=sys.stderr)
+            return 2
+        if not _RUN_ID_RE.fullmatch(args.detector_run_id or ""):
+            print(
+                "error: --detector-run-id must be the 32-hex MLflow run id that trained the "
+                f"detector (got {args.detector_run_id!r})",
+                file=sys.stderr,
+            )
             return 2
         root, split = args.root, args.split
         if not seqmap_path(root, split).is_file():
@@ -227,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 mlflow.log_params({
                     "tracker": name, "detector_id": cache.detector_id,
+                    "detector_mlflow_run_id": "fixture" if smoke else args.detector_run_id,
                     "detections_sha256": dets_sha, "eval_protocol": protocol,
                     "cuda_available": cuda,
                 })

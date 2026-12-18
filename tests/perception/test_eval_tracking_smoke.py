@@ -41,7 +41,8 @@ def test_smoke_logs_one_run_per_tracker(tmp_path, monkeypatch, capsys):
     for r in runs:
         p, t = r.data.params, r.data.tags
         assert {"split_hash", "seed", "hardware", "dataset_id", "profile", "model_config_hash",
-                "detector_id", "eval_protocol"} <= set(p)
+                "detector_id", "detector_mlflow_run_id", "eval_protocol"} <= set(p)
+        assert p["detector_mlflow_run_id"] == "fixture"
         assert "classes car+pedestrian, split val" in p["eval_protocol"]
         assert t["source"] == "fixture" and t["track"] == "A" and t["split"] == "val"
         assert "car_HOTA" in r.data.metrics and "pedestrian_IDF1" in r.data.metrics
@@ -53,6 +54,18 @@ def test_smoke_logs_one_run_per_tracker(tmp_path, monkeypatch, capsys):
 
 def test_real_mode_requires_root(capsys):
     assert _load().main([]) == 2
+
+
+def test_real_mode_requires_detector_run_id(tmp_path, capsys):
+    """Task 3.0b: a real tracking run must point at the MLflow run that trained the detector."""
+    assert _load().main(["--root", str(tmp_path)]) == 2
+    assert "--detector-run-id" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["best", "9eac3889", "Z" * 32])
+def test_detector_run_id_must_be_an_mlflow_run_id(tmp_path, capsys, bad):
+    assert _load().main(["--root", str(tmp_path), "--detector-run-id", bad]) == 2
+    assert "--detector-run-id" in capsys.readouterr().err
 
 
 def test_default_tracker_configs_are_the_shipped_yamls():
