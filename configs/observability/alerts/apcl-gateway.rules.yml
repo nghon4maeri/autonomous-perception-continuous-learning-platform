@@ -1,0 +1,33 @@
+# Prometheus alert rules for the serving gateway (metric names: src/platform/observability/metrics.py).
+# Thresholds are provisional operating choices, not measurements: revisit once the design notes
+# fixes the gateway budget. Reference point: gateway p99 57.64 ms on ORT CPU, concurrency 1
+# (MLflow run bd423b906e3e49e197b04e36978420f8).
+groups:
+  - name: apcl-gateway
+    rules:
+      - alert: GatewayLogDropping
+        expr: sum by (reason) (increase(apcl_gateway_log_dropped_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: 'Gateway is dropping inference logs ({{ $labels.reason }}) for 10m+'
+      - alert: GatewayP99LatencyHigh
+        expr: histogram_quantile(0.99, sum by (le) (rate(apcl_inference_latency_seconds_bucket[5m]))) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: 'Gateway p99 latency above 100 ms for 10m (provisional threshold)'
+      - alert: GatewayErrorRateHigh
+        expr: |
+          sum(rate(apcl_inference_total{status="error"}[5m]))
+            / clamp_min(sum(rate(apcl_inference_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: gateway
+        annotations:
+          summary: 'More than 5% of gateway requests fail (5m window)'
