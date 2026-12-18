@@ -19,6 +19,7 @@ import numpy as np
 
 from datasets.adapters.schema import SensorFrame
 from datasets.adapters.uri import uri_to_local_path
+from src.common.image import letterbox, letterbox_params  # re-exported for existing callers
 from src.common.types import Detection, TrackedObject
 from src.perception.detection.data_adapter import YOLO_CLASSES  # single source of the default list
 from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
@@ -51,39 +52,6 @@ def _output_layout(shape: Sequence[Any]) -> tuple[int, int]:
             "predictions (end-to-end/NMS exports are not supported)"
         )
     return axis, channels - 4
-
-
-_PAD_VALUE = 114  # Ultralytics letterbox gray
-
-
-def letterbox_params(orig_w: int, orig_h: int, size: int) -> tuple[float, int, int, int, int]:
-    """Letterbox geometry for an ``orig_w x orig_h`` image on a ``size x size`` canvas.
-
-    Returns ``(scale, pad_x, pad_y, new_w, new_h)``: the image is resized to ``new_w x new_h``
-    (aspect ratio kept) and pasted at ``(pad_x, pad_y)``, centred, with Ultralytics' rounding.
-    A pure function of the sizes, so preprocess and postprocess always agree.
-    """
-    scale = min(size / orig_h, size / orig_w)
-    new_w, new_h = round(orig_w * scale), round(orig_h * scale)
-    pad_x = round((size - new_w) / 2 - 0.1)
-    pad_y = round((size - new_h) / 2 - 0.1)
-    return scale, pad_x, pad_y, new_w, new_h
-
-
-def letterbox(img: np.ndarray, size: int) -> tuple[np.ndarray, float, tuple[int, int]]:
-    """Resize keeping aspect ratio and pad to ``size x size`` with gray 114 (as in training).
-
-    Returns ``(canvas, scale, (pad_x, pad_y))``. Shared by every inference entry point
-    (publisher now, gateway later) so the geometry is never re-implemented.
-    """
-    import cv2
-
-    h, w = img.shape[:2]
-    scale, pad_x, pad_y, new_w, new_h = letterbox_params(w, h, size)
-    resized = img if (new_w, new_h) == (w, h) else cv2.resize(img, (new_w, new_h))
-    canvas = np.full((size, size, 3), _PAD_VALUE, dtype=np.uint8)
-    canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
-    return canvas, scale, (pad_x, pad_y)
 
 
 @dataclass

@@ -74,7 +74,7 @@ def time_passes(
 def _input_tensor(image: Path, imgsz: int) -> np.ndarray:
     import cv2
 
-    from src.perception.detection.inference_publisher import letterbox
+    from src.common.image import letterbox
 
     img = cv2.imread(str(image))
     if img is None:
