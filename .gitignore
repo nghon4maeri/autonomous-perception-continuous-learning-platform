@@ -146,3 +146,6 @@ docs/
 .claude/cache/
 .claude/tmp/
 .claude/settings.local.json
+
+# Graphify local knowledge graph output
+graphify-out/
