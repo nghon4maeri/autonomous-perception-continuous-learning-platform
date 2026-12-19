@@ -270,3 +270,73 @@ def test_compaction_cli(tmp_path, capsys):
     assert "inputs=5 outputs=1 rows_in=21 rows_out=20" in capsys.readouterr().out
     assert compact_main(["--store", f"local:{tmp_path}", "--dt", "2026-13-01"]) == 2
     assert compact_main(["--store", f"local:{tmp_path}", "--dt", "2999-01-01"]) == 2
+
+
+# ------------------------------------------------------------------ per-deployment profile
+
+_TWO = """
+default: gateway-cpu
+deployments:
+  gateway-cpu: {latency_floor_ms: 100.0, mad_k: 40.0}
+  isvc-gpu-test: {latency_floor_ms: 20.0, mad_k: 40.0}
+"""
+
+
+def _det_for(deployment, cfg):
+    from src.platform.monitoring.log_monitor_service import resolve_latency_spike
+
+    k, floor = resolve_latency_spike(deployment, str(cfg))
+    return AnomalyDetector(AnomalyConfig(mad_k=k, latency_floor_ms=floor, mad_min_samples=20))
+
+
+def test_two_deployments_with_different_floors_flag_differently(tmp_path):
+    cfg = tmp_path / "latency.yaml"
+    cfg.write_text(_TWO)
+    cpu, gpu = _det_for("gateway-cpu", cfg), _det_for("isvc-gpu-test", cfg)
+    for _ in range(30):
+        cpu.flags(_row(10.0))
+        gpu.flags(_row(10.0))
+    # 60 ms: far above median + 40*MAD (MAD 0 -> epsilon), above the GPU floor, under the CPU one
+    assert gpu.flags(_row(60.0)) == ["latency_spike"]
+    assert cpu.flags(_row(60.0)) == []
+
+
+def test_profile_default_env_and_overrides(tmp_path, monkeypatch):
+    from src.platform.monitoring.latency_profile import load_latency_profile
+    from src.platform.monitoring.log_monitor_service import resolve_latency_spike
+
+    cfg = tmp_path / "latency.yaml"
+    cfg.write_text(_TWO)
+    monkeypatch.delenv("APCL_DEPLOYMENT", raising=False)
+    assert load_latency_profile(path=cfg).deployment == "gateway-cpu"
+    monkeypatch.setenv("APCL_DEPLOYMENT", "isvc-gpu-test")
+    assert load_latency_profile(path=cfg).latency_floor_ms == 20.0
+    monkeypatch.setenv("APCL_LATENCY_SPIKE_CONFIG", str(cfg))
+    assert resolve_latency_spike(None, None) == (40.0, 20.0)
+    assert resolve_latency_spike(None, None, mad_k=7.0, floor_ms=-1.0) == (7.0, None)
+
+
+def test_repo_profile_default_is_gateway_cpu(monkeypatch):
+    from src.platform.monitoring.latency_profile import load_latency_profile
+
+    monkeypatch.delenv("APCL_DEPLOYMENT", raising=False)
+    monkeypatch.delenv("APCL_LATENCY_SPIKE_CONFIG", raising=False)
+    prof = load_latency_profile()
+    assert (prof.deployment, prof.latency_floor_ms, prof.mad_k) == ("gateway-cpu", 100.0, 40.0)
+
+
+@pytest.mark.parametrize("body,msg", [
+    ("default: x\ndeployments: {a: {mad_k: 1, latency_floor_ms: 1}}", "unknown deployment"),
+    ("deployments: {a: {mad_k: 1}}\ndefault: a", "lacks"),
+    ("deployments: {a: {mad_k: 0, latency_floor_ms: 1}}\ndefault: a", "mad_k"),
+    ("deployments: {a: {mad_k: 1, latency_floor_ms: -5}}\ndefault: a", "latency_floor_ms"),
+    ("[]", "expected a mapping"),
+])
+def test_bad_profiles_rejected(tmp_path, monkeypatch, body, msg):
+    from src.platform.monitoring.latency_profile import load_latency_profile
+
+    monkeypatch.delenv("APCL_DEPLOYMENT", raising=False)
+    cfg = tmp_path / "bad.yaml"
+    cfg.write_text(body)
+    with pytest.raises(ValueError, match=msg):
+        load_latency_profile(path=cfg)

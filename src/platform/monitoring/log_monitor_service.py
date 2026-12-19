@@ -60,7 +60,9 @@ DEFAULT_MAD_K = 40.0
 # Absolute floor for latency_spike: a request is never a "spike" while within budget.
 # the design notes has no row for yolo11n or for gateway latency on CPU, so the floor is the
 # CPU-fallback inference hard limit of the design notes (100 ms), which is also the the design notes
-# p99 alert and the GatewayP99LatencyHigh rule. Owner to confirm / add to the design notes.
+# p99 alert and the GatewayP99LatencyHigh rule. These two constants are only the dataclass
+# defaults; the CLI takes k and floor per deployment from configs/monitoring/latency_spike.yaml
+# (latency_profile.py), default deployment gateway-cpu = the same values.
 DEFAULT_LATENCY_FLOOR_MS = 100.0
 # Flush policy: 60 s bounds Silver staleness and the rate-alert delay to one minute while
 # keeping files at hundreds of rows per partition at the measured ~28 req/s (vs ~6 rows with
@@ -425,6 +427,23 @@ def run_consumer(
     return stats
 
 
+def resolve_latency_spike(
+    deployment: str | None, config: str | None,
+    mad_k: float | None = None, floor_ms: float | None = None,
+) -> tuple[float, float | None]:
+    """(k, floor) for latency_spike: explicit values win, the rest comes from the deployment
+    profile (``latency_profile.py``). A negative explicit floor disables it (None)."""
+    from src.platform.monitoring.latency_profile import load_latency_profile
+
+    prof = load_latency_profile(deployment, config)
+    k = prof.mad_k if mad_k is None else mad_k
+    floor = prof.latency_floor_ms if floor_ms is None else (None if floor_ms < 0 else floor_ms)
+    logger.info("latency_spike: deployment=%s k=%s floor_ms=%s (%s%s)", prof.deployment, k,
+                floor, prof.source, ", CLI override" if mad_k is not None or floor_ms is not None
+                else "")
+    return k, floor
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="apcl.inference.logs -> Parquet (Silver) + anomalies")
     p.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
@@ -435,14 +454,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--flush-rows", type=int, default=FLUSH_ROWS)
     p.add_argument("--flush-age", type=float, default=FLUSH_AGE_S, help="seconds")
     p.add_argument("--latency-budget-ms", type=float, default=None)
-    p.add_argument("--mad-k", type=float, default=DEFAULT_MAD_K)
-    p.add_argument("--latency-floor-ms", type=float, default=DEFAULT_LATENCY_FLOOR_MS,
-                   help="latency_spike never fires at or below this; < 0 disables the floor")
+    p.add_argument("--deployment", default=None,
+                   help="latency_spike profile (configs/monitoring/latency_spike.yaml); "
+                        "default $APCL_DEPLOYMENT or the file's default (gateway-cpu)")
+    p.add_argument("--latency-config", default=None,
+                   help="profile file; default $APCL_LATENCY_SPIKE_CONFIG or the repo file")
+    p.add_argument("--mad-k", type=float, default=None, help="override the profile's k")
+    p.add_argument("--latency-floor-ms", type=float, default=None,
+                   help="override the profile's floor; latency_spike never fires at or below "
+                        "it; < 0 disables the floor")
     p.add_argument("--alert-window", type=float, default=300.0, help="seconds")
     p.add_argument("--alert-rate", type=float, default=0.05)
     p.add_argument("--alert-min-requests", type=int, default=200)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        mad_k, floor = resolve_latency_spike(args.deployment, args.latency_config,
+                                             args.mad_k, args.latency_floor_ms)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
 
     store: ObjectStore = (
         LocalObjectStore(args.store.split(":", 1)[1]) if args.store.startswith("local:")
@@ -466,8 +496,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_requests=args.alert_min_requests,
     ))
     anomaly = AnomalyDetector(AnomalyConfig(
-        latency_budget_ms=args.latency_budget_ms, mad_k=args.mad_k,
-        latency_floor_ms=None if args.latency_floor_ms < 0 else args.latency_floor_ms,
+        latency_budget_ms=args.latency_budget_ms, mad_k=mad_k, latency_floor_ms=floor,
     ))
     monitor = LogMonitor(store, anomaly, alerter=alerter)
     try:
