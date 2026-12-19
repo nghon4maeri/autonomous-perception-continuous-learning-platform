@@ -57,3 +57,24 @@ class TestBronzeWriter:
         call_kwargs = mock_s3.put_object.call_args[1]
         body = call_kwargs["Body"].read()
         assert json.loads(body) == payload
+
+    def test_put_is_conditional_create(self, mock_s3):
+        BronzeWriter(dataset_id="kitti").write_bytes(b"x", "f.bin")
+        assert mock_s3.put_object.call_args[1]["IfNoneMatch"] == "*"
+
+    def test_concurrent_create_412_is_not_an_overwrite(self, mock_s3):
+        from botocore.exceptions import ClientError
+        mock_s3.put_object.side_effect = ClientError(
+            {"Error": {"Code": "PreconditionFailed", "Message": "At least one of the pre-conditions"}},
+            "PutObject",
+        )
+        result = BronzeWriter(dataset_id="kitti").write_bytes(b"x", "f.bin")
+        assert result.already_existed is True
+        assert result.object_uri.startswith("s3://apcl-raw/kitti/real/")
+
+    def test_other_put_errors_propagate(self, mock_s3):
+        from botocore.exceptions import ClientError
+        mock_s3.put_object.side_effect = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "no"}}, "PutObject")
+        with pytest.raises(ClientError):
+            BronzeWriter(dataset_id="kitti").write_bytes(b"x", "f.bin")

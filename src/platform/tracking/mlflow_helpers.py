@@ -77,11 +77,16 @@ def _artifact_location(experiment_name: str) -> str | None:
     With a sqlite/file tracking URI MLflow puts artifacts under ``./mlruns`` of the current
     working directory. Setting ``$APCL_MLFLOW_ARTIFACT_ROOT`` (tests set it to a tmp dir)
     keeps artifacts next to the tracking store instead of in the repo.
+
+    An ``s3://bucket/prefix`` root (ADR-020: ``s3://apcl-mlflow/artifacts`` on SeaweedFS, with
+    ``MLFLOW_S3_ENDPOINT_URL`` and AWS credentials in the environment) is used as is.
     """
     root = os.getenv(ARTIFACT_ROOT_ENV)
     if not root:
         return None
     slug = experiment_name.replace("/", "__")
+    if root.startswith("s3://"):
+        return f"{root.rstrip('/')}/{slug}"
     return (Path(root).expanduser().resolve() / slug).as_uri()
 
 

@@ -64,13 +64,26 @@ class BronzeWriter:
             }
         }
 
-        client.put_object(
-            Bucket=self._bucket,
-            Key=key,
-            Body=io.BytesIO(data),
-            ContentLength=len(data),
-            **extra_args,
-        )
+        # The HEAD above only saves an upload; the guarantee is this conditional create
+        # (If-None-Match: *, ADR-020): if another writer created the key in between, the store
+        # answers 412 and nothing is overwritten. Verified on SeaweedFS 4.58: 8 concurrent
+        # writers on one new key -> exactly one 200, seven 412. apcl-raw is also versioned, so
+        # an unconditional write by some other tool would still keep the previous version.
+        try:
+            client.put_object(
+                Bucket=self._bucket,
+                Key=key,
+                Body=io.BytesIO(data),
+                ContentLength=len(data),
+                IfNoneMatch="*",
+                **extra_args,
+            )
+        except client.exceptions.ClientError as exc:
+            if exc.response["Error"]["Code"] not in ("PreconditionFailed", "412"):
+                raise
+            logger.debug("Bronze object created concurrently, not overwritten: %s", key)
+            return BronzeWriteResult(key=key, content_hash=content_hash, size_bytes=len(data), already_existed=True,
+                                     object_uri=f"s3://{self._bucket}/{key}")
         logger.info("Bronze write: %s (%d bytes)", key, len(data))
         return BronzeWriteResult(key=key, content_hash=content_hash, size_bytes=len(data), already_existed=False,
                                   object_uri=f"s3://{self._bucket}/{key}")

@@ -1,23 +1,27 @@
-version: "3.9"
-
-# MLflow tracking server backed by MinIO (S3-compatible) artifact store
-# Requires apcl-minio to be running first.
+# MLflow tracking server with artifacts on the SeaweedFS S3 store (ADR-020).
+# Start the S3 store first (seaweedfs-compose.yml / minio-compose.yml) and run
+# scripts/init_object_store.py so bucket apcl-mlflow exists. Both stacks join the external
+# network apcl_network (`docker network create apcl_network`, done by `make dev-up`).
+#
+# KNOWN ISSUE, fix before S3 (KFP needs a network tracking server): the server image below is
+# MLflow 2.18 while the `apcl` client is mlflow 3.18.2. Day-to-day runs use the repo's sqlite
+# store directly (no server); with APCL_MLFLOW_ARTIFACT_ROOT=s3://apcl-mlflow/artifacts and
+# MLFLOW_S3_ENDPOINT_URL set, their artifacts already go to SeaweedFS without this server.
 services:
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.18.0
     container_name: apcl-mlflow
     command: >
       mlflow server
-      --backend-store-uri sqlite:///mlflow.db
+      --backend-store-uri sqlite:////mlflow/mlflow.db
       --artifacts-destination s3://apcl-mlflow/artifacts
       --host 0.0.0.0
       --port 5000
       --serve-artifacts
     environment:
-      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
-      MLFLOW_TRACKING_URI: http://localhost:5000
+      MLFLOW_S3_ENDPOINT_URL: http://apcl-seaweedfs:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
     ports:
       - "5000:5000"
     volumes:
@@ -31,29 +35,9 @@ services:
       timeout: 5s
       retries: 5
 
-  # Lightweight proxy so MLflow can reach MinIO by hostname "minio"
-  minio:
-    image: minio/minio:RELEASE.2024-11-07T00-52-20Z
-    container_name: apcl-minio-mlflow-proxy
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
-    volumes:
-      - minio_data:/data
-    networks:
-      - apcl_net
-    # Port intentionally not re-exposed here — use minio-compose.yml for the main instance.
-    # This service only exists so MLflow can resolve "minio" hostname on apcl_net.
-    profiles:
-      - standalone  # Only start this if running mlflow-compose standalone
-
 volumes:
   mlflow_db:
     driver: local
-  minio_data:
-    external: true
-    name: docker_minio_data  # Reuses minio-compose volume when stacks share a network
 
 networks:
   apcl_net:

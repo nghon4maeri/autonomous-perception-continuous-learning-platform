@@ -42,9 +42,9 @@ def get_client() -> "boto3.client":
     )
 
 
-def ensure_buckets() -> None:
+def ensure_buckets(client=None) -> None:
     """Create all APCL buckets if they don't exist. Idempotent."""
-    client = get_client()
+    client = client or get_client()
     for name in BUCKETS.values():
         try:
             client.head_bucket(Bucket=name)

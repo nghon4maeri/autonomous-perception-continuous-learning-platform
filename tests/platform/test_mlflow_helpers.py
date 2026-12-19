@@ -159,3 +159,12 @@ class TestPromotionGate:
         assert run.data.tags["promotion"] == "true"
         assert run.data.metrics["map50_delta_pp"] == pytest.approx(0.5)
         assert run.data.metrics["p99_latency_ms"] == 9.0
+
+
+def test_artifact_location_accepts_s3_root(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import _artifact_location
+
+    monkeypatch.setenv("APCL_MLFLOW_ARTIFACT_ROOT", "s3://apcl-mlflow/artifacts/")
+    assert _artifact_location("apcl/track-c/kitti-drift") == (
+        "s3://apcl-mlflow/artifacts/apcl__track-c__kitti-drift"
+    )

@@ -235,6 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--include-replay-loops", action="store_true",
                    help="keep loop_index > 0 rows (load-test repeats; excluded by default)")
     p.add_argument("--mlflow-uri", default=os.getenv("MLFLOW_TRACKING_URI"))
+    p.add_argument("--experiment", default=EXPERIMENT, help="MLflow experiment (apcl/ prefix)")
     args = p.parse_args(argv)
     if not args.mlflow_uri:
         print("error: set --mlflow-uri or MLFLOW_TRACKING_URI")
@@ -260,7 +261,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                   include_replay_loops=args.include_replay_loops)
     report = compute_drift(ref, cur)
     run_id = log_drift_to_mlflow(report, dataset=args.dataset, split=args.split,
-                                 reference_desc=ref_desc, current_desc=cur_desc)
+                                 reference_desc=ref_desc, current_desc=cur_desc,
+                                 experiment=args.experiment)
     print(json.dumps({**report.to_dict(), "mlflow_run_id": run_id}, indent=2))
     return 0
 

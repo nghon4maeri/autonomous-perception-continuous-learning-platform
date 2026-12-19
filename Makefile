@@ -48,10 +48,11 @@ hooks:  ## Install git pre-commit hooks (ruff, gitleaks, nbstripout)
 doctor:  ## Check GPU/CUDA, RAM, ports, services before dev-up
 	$(PYTHON) scripts/verify_env.py
 
-dev-up: .env  ## Start Kafka + MinIO + MLflow (dev profile)
+dev-up: .env  ## Start Kafka + S3 store (SeaweedFS, ADR-020) + MLflow (dev profile)
 	docker network inspect apcl_network >/dev/null 2>&1 || docker network create apcl_network
 	$(COMPOSE) -f configs/docker/kafka-compose.yml up -d
-	$(COMPOSE) -f configs/docker/minio-compose.yml up -d
+	$(COMPOSE) -f configs/docker/minio-compose.yml up -d --wait
+	set -a; . ./.env; set +a; $(PYTHON) scripts/init_object_store.py
 	$(COMPOSE) -f configs/docker/mlflow-compose.yml up -d
 
 dev-down:  ## Stop the data plane (keeps volumes)

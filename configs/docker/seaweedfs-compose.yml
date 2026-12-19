@@ -1,0 +1,52 @@
+# SeaweedFS S3 gateway for local dev (ADR-020, replaces MinIO whose CE images are no longer
+# published). One `weed server` process = master + volume + filer + S3 on port 9000, so the
+# boto3 code keeps MINIO_ENDPOINT=http://localhost:9000 and the same bucket names.
+#
+# Image pinned by tag AND digest (chrislusf/seaweedfs 4.58, GitHub release 4.58 / de24ffb).
+# Credentials come only from .env (MINIO_ACCESS_KEY / MINIO_SECRET_KEY, see .env.example);
+# the S3 identity file is generated inside the container at start and never written to the repo.
+#
+#   docker network create apcl_network      # once (make dev-up does it); shared with MLflow
+#   docker compose --env-file .env -f configs/docker/seaweedfs-compose.yml up -d
+#   python scripts/init_object_store.py     # buckets + versioning on apcl-raw
+
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+    container_name: apcl-seaweedfs
+    environment:
+      S3_ACCESS_KEY: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in .env (see .env.example)}
+      S3_SECRET_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env (see .env.example)}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        printf '{"identities":[{"name":"apcl","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+          "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0 \
+          -master.volumeSizeLimitMB=1024 -volume.max=0 \
+          -s3 -s3.port=9000 -s3.config=/tmp/s3.json
+    ports:
+      - "9000:9000"   # S3 API (boto3, MLflow artifacts)
+    volumes:
+      - seaweedfs_data:/data
+    networks:
+      - apcl_net
+    healthcheck:
+      # Unauthenticated request: any HTTP answer (403 included) means the S3 gateway is up.
+      test: ["CMD-SHELL", "wget -q -S -O /dev/null http://127.0.0.1:9000/ 2>&1 | grep -q 'HTTP/'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 1g
+    restart: unless-stopped
+
+volumes:
+  seaweedfs_data:
+    driver: local
+
+networks:
+  apcl_net:
+    external: true
+    name: apcl_network
