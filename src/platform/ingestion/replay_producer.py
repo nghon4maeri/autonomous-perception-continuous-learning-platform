@@ -53,6 +53,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -186,24 +187,43 @@ def parse_loop_frame_id(frame_id: str) -> tuple[str, int]:
     return (m["base"], int(m["k"])) if m else (frame_id, 0)
 
 
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+
+
+def new_replay_run_id(now: float | None = None) -> str:
+    """One id per replay process: ``<UTC yyyymmddThhmmssZ>-<6 hex>`` (sortable, no slash)."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() if now is None else now))
+    return f"{stamp}-{uuid.uuid4().hex[:6]}"
+
+
 class GatewayClient:
     """POSTs one camera image to the serving gateway: ``POST {url}/v1/detect?...``.
 
     Body = raw image bytes (``Content-Type`` from the suffix); query = sequence_id, frame_id,
-    camera_id, timestamp; header ``X-Request-Id = <seq>/<frame>/<camera>`` (unique across loop
-    passes thanks to the ``__L<k>`` frame suffix). stdlib only (no extra dependency).
+    camera_id, timestamp; header ``X-Request-Id = <replay_run_id>/<seq>/<frame>/<camera>``.
+    ``replay_run_id`` is fixed for the client's life (one per replay run), so ids are unique
+    across runs (the log monitor's dedup key is ``request_id``) while a Kafka redelivery of the
+    same request inside a run keeps its id and is still dropped as a duplicate. Loop passes
+    differ through the ``__L<k>`` frame suffix. stdlib only (no extra dependency).
     """
 
     _TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
     def __init__(
-        self, url: str, timeout: float = 5.0, opener: Callable[..., Any] = urllib.request.urlopen
+        self, url: str, timeout: float = 5.0, opener: Callable[..., Any] = urllib.request.urlopen,
+        run_id: str | None = None,
     ) -> None:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"gateway url must be http(s)://, got {url!r}")
+        self.run_id = run_id if run_id is not None else new_replay_run_id()
+        if not _RUN_ID_RE.match(self.run_id):
+            raise ValueError(f"replay run id must match {_RUN_ID_RE.pattern}, got {self.run_id!r}")
         self.url = url.rstrip("/")
         self.timeout = timeout
         self._open = opener
+
+    def request_id(self, sequence_id: str, frame_id: str, camera_id: str) -> str:
+        return f"{self.run_id}/{sequence_id}/{frame_id}/{camera_id}"
 
     def post_frame(
         self, *, sequence_id: str, frame_id: str, camera_id: str, timestamp: float, image_path: Path
@@ -219,7 +239,7 @@ class GatewayClient:
             headers={
                 "Content-Type": self._TYPES.get(Path(image_path).suffix.lower(),
                                                 "application/octet-stream"),
-                "X-Request-Id": f"{sequence_id}/{frame_id}/{camera_id}",
+                "X-Request-Id": self.request_id(sequence_id, frame_id, camera_id),
             },
         )
         try:
@@ -676,6 +696,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             producer = _DryRunProducer()
             store = InMemoryObjectStore()
             gateway = GatewayClient(args.gateway_url)
+            logger.info("replay_run_id=%s (prefix of every X-Request-Id / inference log "
+                        "request_id of this run)", gateway.run_id)
             if args.dry_run:
                 gateway = _DryRunGateway()
         elif args.dry_run:
@@ -712,6 +734,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             s.sequence_id, s.loop_index, s.frames, s.messages, s.dropped, s.max_lag_s,
             s.undelivered, s.gateway_errors,
         )
+    if isinstance(gateway, GatewayClient):
+        logger.info("replay_run_id=%s finished", gateway.run_id)
     if args.dry_run:
         logger.info("dry-run message counts: %s", producer.counts)
     if gateway is not None and sum(s.gateway_errors for s in stats):

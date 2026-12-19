@@ -151,7 +151,7 @@ def test_gateway_client_request_shape(rp, tmp_path):
                     method=req.get_method(), timeout=timeout)
         return _Resp(200)
 
-    client = rp.GatewayClient("http://gw:8080/", timeout=2.0, opener=opener)
+    client = rp.GatewayClient("http://gw:8080/", timeout=2.0, opener=opener, run_id="R1")
     assert client.post_frame(sequence_id="0017", frame_id="000001__L1", camera_id="cam2",
                              timestamp=4.0, image_path=img)
     assert seen["method"] == "POST"
@@ -159,7 +159,7 @@ def test_gateway_client_request_shape(rp, tmp_path):
     assert "frame_id=000001__L1" in seen["url"] and "sequence_id=0017" in seen["url"]
     assert seen["data"] == b"\x89PNG fake"
     assert seen["headers"]["Content-type"] == "image/png"
-    assert seen["headers"]["X-request-id"] == "0017/000001__L1/cam2"
+    assert seen["headers"]["X-request-id"] == "R1/0017/000001__L1/cam2"
     assert seen["timeout"] == 2.0
 
 
@@ -195,3 +195,32 @@ def test_cli_gateway_dry_run(rp, tmp_path, caplog):
 def test_cli_rejects_negative_loop(rp, tmp_path):
     with pytest.raises(SystemExit):
         rp.main(["--dataset", "kitti_tracking", "--root", str(tmp_path), "--loop", "-1"])
+
+
+def test_replay_run_id_format_and_validation(rp):
+    rid = rp.new_replay_run_id(now=0.0)
+    assert rid.startswith("19700101T000000Z-") and len(rid) == 23
+    assert rp.GatewayClient("http://gw").run_id != rp.GatewayClient("http://gw").run_id
+    for bad in ("", "a/b", "x" * 41, "a b"):
+        with pytest.raises(ValueError):
+            rp.GatewayClient("http://gw", run_id=bad)
+
+
+def test_request_id_dedup_across_runs_and_redelivery(rp, tmp_path):
+    """Different replay runs of the same frame survive the log monitor's request_id dedup;
+    a Kafka redelivery inside one run (same request_id) is still dropped, in-batch and on read."""
+    pytest.importorskip("pyarrow")
+    from src.platform.monitoring.log_monitor_service import read_logs
+    from tests.platform.test_log_monitor import _log, _monitor, _rec
+
+    a = rp.GatewayClient("http://gw", run_id="runA")
+    b = rp.GatewayClient("http://gw", run_id="runB")
+    rid_a = a.request_id("0017", "000001", "cam2")
+    rid_b = b.request_id("0017", "000001", "cam2")
+    assert rid_a != rid_b and rid_a == a.request_id("0017", "000001", "cam2")
+
+    mon, store = _monitor(tmp_path)
+    res = mon.process_batch([_rec(0, _log(rid_a)), _rec(1, _log(rid_a))])  # redelivery, run A
+    assert res.rows == 1 and res.duplicates == 1
+    mon.process_batch([_rec(1, _log(rid_a)), _rec(2, _log(rid_b))])  # redelivery + run B
+    assert sorted(read_logs(store)["request_id"]) == sorted([rid_a, rid_b])
