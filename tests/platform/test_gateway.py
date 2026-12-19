@@ -109,6 +109,21 @@ def test_results_and_log_published_after_drain_and_valid():
     assert res["timestamp"] == 1.5
 
 
+def test_log_timestamp_is_receive_time_not_frame_time(monkeypatch):
+    """Replay sends KITTI pseudo-timestamps (frame index * 0.1 s); the log must still land in
+    today's dt partition, while the result keeps the frame's sensor time."""
+    import src.platform.serving.gateway as gw
+
+    monkeypatch.setattr(gw.time, "time", lambda: 1_766_150_000.0)
+    tc, q, _m, client = _setup()
+    tc.post("/v1/detect?sequence_id=0017&frame_id=000001&timestamp=1.5", content=_png())
+    q.drain()
+    (_k, res), = client.messages(RESULTS)
+    (_k2, log), = client.messages(LOGS)
+    assert res["timestamp"] == 1.5
+    assert log["timestamp"] == 1_766_150_000.0
+
+
 def test_kafka_down_does_not_fail_requests():
     tc, q, m, _c = _setup(client=BrokenKafka())
     for _ in range(3):

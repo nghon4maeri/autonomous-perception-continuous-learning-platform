@@ -224,10 +224,15 @@ def create_app(
         timestamp: float | None,
     ) -> tuple[int, dict[str, Any]]:
         t0 = time.perf_counter()
+        received = time.time()
         rid = request_id or uuid.uuid4().hex
         seq = sequence_id or DEFAULT_SEQUENCE_ID
         fid = frame_id or rid
-        ts = float(timestamp) if timestamp is not None else time.time()
+        # Two clocks: ``ts`` = the frame's sensor time (goes in apcl.inference.results);
+        # ``received`` = when the gateway got the request (goes in apcl.inference.logs and so
+        # decides the Silver dt partition). Replayed datasets send pseudo-timestamps (KITTI
+        # frame index * 0.1 s), which would put every log in dt=1970-01-01 (found in the S2 E2E).
+        ts = float(timestamp) if timestamp is not None else received
 
         code, error, stats, dets = 200, None, None, None
         img = _decode(data) if data else None
@@ -253,7 +258,7 @@ def create_app(
             )
             log_queue.put(("results", result, None))
         log = build_inference_log_message(
-            request_id=rid, timestamp=ts, model=model, model_version=model_version,
+            request_id=rid, timestamp=received, model=model, model_version=model_version,
             latency_ms=latency_s * 1000.0, status="ok" if ok else "error", image_stats=stats,
             sequence_id=seq, frame_id=fid,
         )

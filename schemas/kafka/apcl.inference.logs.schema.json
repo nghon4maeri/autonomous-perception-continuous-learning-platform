@@ -12,7 +12,7 @@
   "properties": {
     "schema_version": {"const": "1.0"},
     "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
-    "timestamp": {"type": "number", "minimum": 0, "description": "Epoch seconds (UTC), like every other APCL topic."},
+    "timestamp": {"type": "number", "minimum": 0, "description": "Epoch seconds (UTC) when the gateway received the request (decides the Silver dt partition). The frame sensor time travels in apcl.inference.results."},
     "object_uri": {
       "oneOf": [{"type": "string", "pattern": "^s3://"}, {"type": "null"}],
       "description": "s3:// location of the sampled input image; null when the request was not sampled."
