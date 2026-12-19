@@ -6,6 +6,9 @@ Flow per micro-batch (consumer group ``apcl-log-monitor``, at-least-once):
 2. Drop duplicate ``request_id`` inside the batch (first occurrence wins).
 3. Flatten to rows, add anomaly flags (``AnomalyDetector``), ``loop_index`` (from the replay
    ``__L<k>`` frame suffix) and the Kafka partition/offset.
+   Micro-batches are accumulated across polls and flushed when ``flush_rows`` rows are pending
+   or the oldest pending record is ``flush_age_s`` old (defaults 10 000 rows / 60 s, reasons
+   at ``FLUSH_ROWS``); ``compaction.py`` later merges a finished dt into few large files.
 4. Write one Parquet object per ``(dt, kafka partition)``:
    ``<prefix>/dt=YYYY-MM-DD/part-p<partition>-<first offset>-<last offset>.parquet``
    (``dt`` = UTC date of the message timestamp). The name depends only on the offsets, so a
@@ -30,8 +33,9 @@ import json
 import logging
 import os
 import statistics
+import time
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +50,24 @@ logger = logging.getLogger(__name__)
 PREFIX = "inference-logs"
 GROUP_ID = "apcl-log-monitor"
 _MAD_SCALE = 1.4826  # MAD -> standard deviation for normal data
+
+# latency_spike k, calibrated on the S2 E2E run (2026-12-19, 4760 requests, two identical
+# replay passes, nothing injected): k=5 flagged 13.45%, k=35 0.99% (pass 0: 1.01%), k=40 0.84%
+# (pass 0 0.88%, pass 1 0.80%). 40 is the smallest tested k with both passes <= 1%. The
+# latency is tight (1.4826*MAD = 0.78 ms around a 29.2 ms median) with a long CPU-contention
+# tail, which is why k is large. Re-calibrate when the serving path changes (GPU, KServe).
+DEFAULT_MAD_K = 40.0
+# Absolute floor for latency_spike: a request is never a "spike" while within budget.
+# the design notes has no row for yolo11n or for gateway latency on CPU, so the floor is the
+# CPU-fallback inference hard limit of the design notes (100 ms), which is also the the design notes
+# p99 alert and the GatewayP99LatencyHigh rule. Owner to confirm / add to the design notes.
+DEFAULT_LATENCY_FLOOR_MS = 100.0
+# Flush policy: 60 s bounds Silver staleness and the rate-alert delay to one minute while
+# keeping files at hundreds of rows per partition at the measured ~28 req/s (vs ~6 rows with
+# the old 1 s polls: 820 files for 4760 rows). 10 000 rows caps memory (~10 MB of decoded
+# rows) and the re-delivery after a crash. Files per dt are merged later by compaction.
+FLUSH_ROWS = 10_000
+FLUSH_AGE_S = 60.0
 
 COLUMNS = [
     "request_id", "timestamp", "dt", "model", "model_version", "latency_ms", "status",
@@ -62,6 +84,7 @@ class ObjectStore(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
     def get(self, key: str) -> bytes: ...
     def list(self, prefix: str) -> list[str]: ...
+    def delete(self, key: str) -> None: ...  # used only by compaction, after a verified merge
 
 
 class LocalObjectStore:
@@ -85,6 +108,9 @@ class LocalObjectStore:
 
     def get(self, key: str) -> bytes:
         return self._path(key).read_bytes()
+
+    def delete(self, key: str) -> None:
+        self._path(key).unlink(missing_ok=True)
 
     def list(self, prefix: str) -> list[str]:
         if not self.root.is_dir():
@@ -110,6 +136,9 @@ class S3ObjectStore:
     def get(self, key: str) -> bytes:
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
+    def delete(self, key: str) -> None:
+        self.client.delete_object(Bucket=self.bucket, Key=key)
+
     def list(self, prefix: str) -> list[str]:
         keys: list[str] = []
         for page in self.client.get_paginator("list_objects_v2").paginate(
@@ -128,12 +157,15 @@ class AnomalyConfig:
 
     - ``latency_budget_ms``: flag ``latency_budget`` above it.
     - rolling ``latency_spike`` per model: flag when latency > median + k * 1.4826 * MAD of the
-      previous ``mad_window`` values (needs ``mad_min_samples`` first).
+      previous ``mad_window`` values (needs ``mad_min_samples`` first) AND latency >
+      ``latency_floor_ms`` (None = no floor). Defaults: ``DEFAULT_MAD_K``,
+      ``DEFAULT_LATENCY_FLOOR_MS``.
     - ``brightness_range`` (lo, hi) and ``blur_min``: image-quality rules.
     """
 
     latency_budget_ms: float | None = None
-    mad_k: float = 5.0
+    mad_k: float = DEFAULT_MAD_K
+    latency_floor_ms: float | None = DEFAULT_LATENCY_FLOOR_MS
     mad_window: int = 200
     mad_min_samples: int = 30
     brightness_range: tuple[float, float] | None = None
@@ -142,6 +174,8 @@ class AnomalyConfig:
     def __post_init__(self) -> None:
         if not self.mad_k > 0:
             raise ValueError("mad_k must be > 0")
+        if self.latency_floor_ms is not None and not self.latency_floor_ms >= 0:
+            raise ValueError("latency_floor_ms must be >= 0")
         if self.mad_window < 2 or self.mad_min_samples < 2:
             raise ValueError("mad_window and mad_min_samples must be >= 2")
         if self.brightness_range is not None and not (
@@ -171,7 +205,10 @@ class AnomalyDetector:
             if len(hist) >= c.mad_min_samples:
                 med = statistics.median(hist)
                 mad = statistics.median(abs(x - med) for x in hist)
-                if latency > med + c.mad_k * max(_MAD_SCALE * mad, 1e-6):
+                threshold = med + c.mad_k * max(_MAD_SCALE * mad, 1e-6)
+                if c.latency_floor_ms is not None:
+                    threshold = max(threshold, c.latency_floor_ms)
+                if latency > threshold:
                     out.append("latency_spike")
             hist.append(float(latency))
         b = row.get("brightness")
@@ -262,10 +299,17 @@ def _to_parquet(rows: list[dict[str, Any]]) -> bytes:
 
 
 class LogMonitor:
-    def __init__(self, store: ObjectStore, anomaly: AnomalyDetector, prefix: str = PREFIX) -> None:
+    """``alerter`` (optional ``RateAlerter``) sees every row's flags; per-request flags are only
+    stored and logged at DEBUG, Slack is driven by the flag RATE (``rate_alert.py``)."""
+
+    def __init__(
+        self, store: ObjectStore, anomaly: AnomalyDetector, prefix: str = PREFIX,
+        alerter: Any = None,
+    ) -> None:
         self.store = store
         self.anomaly = anomaly
         self.prefix = prefix
+        self.alerter = alerter
 
     def process_batch(self, records: Sequence[LogRecord]) -> BatchResult:
         """Validate, dedup, flag and write one micro-batch. Raises if a write fails."""
@@ -289,6 +333,10 @@ class LogMonitor:
             row = _flatten(msg, rec)
             row["anomalies"] = self.anomaly.flags(row)
             res.anomalies += bool(row["anomalies"])
+            if row["anomalies"]:
+                logger.debug("flags %s for %s", row["anomalies"], row["request_id"])
+            if self.alerter is not None:
+                self.alerter.observe(row["timestamp"], row["anomalies"])
             groups[(row["dt"], rec.partition)].append((rec, row))
 
         for (dt, partition), items in sorted(groups.items()):
@@ -297,6 +345,8 @@ class LogMonitor:
             self.store.put(key, _to_parquet([row for _, row in items]))
             res.written_keys.append(key)
             res.rows += len(items)
+        if self.alerter is not None:
+            self.alerter.check()  # after the write: an alert never precedes the stored evidence
         return res
 
 
@@ -329,31 +379,49 @@ class RunStats:
 
 def run_consumer(
     consumer: Any, monitor: LogMonitor, *, batch_size: int = 500, batch_timeout_s: float = 1.0,
-    max_polls: int | None = None,
+    flush_rows: int = FLUSH_ROWS, flush_age_s: float = FLUSH_AGE_S, max_polls: int | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RunStats:
-    """Poll ``consumer`` (confluent_kafka.Consumer-like: consume/commit) and commit after each
-    successfully written batch. A failing write propagates without committing (re-delivery)."""
+    """Poll ``consumer`` (confluent_kafka.Consumer-like: consume/commit), accumulate records and
+    flush (write + commit) when ``flush_rows`` are pending or the oldest pending record is
+    ``flush_age_s`` old; pending records are flushed when ``max_polls`` ends the loop.
+    ``batch_size``/``batch_timeout_s`` are per poll. A failing write propagates without
+    committing, so the pending records are re-delivered (at-least-once)."""
+    if flush_rows < 1 or flush_age_s < 0:
+        raise ValueError("flush_rows must be >= 1 and flush_age_s >= 0")
     stats = RunStats()
-    polls = 0
-    while max_polls is None or polls < max_polls:
-        polls += 1
-        msgs = consumer.consume(num_messages=batch_size, timeout=batch_timeout_s)
-        records = []
-        for m in msgs:
-            if m.error():
-                stats.consumer_errors += 1
-                logger.error("kafka consumer error: %s", m.error())
-                continue
-            records.append(LogRecord(m.partition(), m.offset(), m.value()))
-        if not records:
-            continue
-        res = monitor.process_batch(records)
+    pending: list[LogRecord] = []
+    first_at: float | None = None
+
+    def flush() -> None:
+        nonlocal pending, first_at
+        res = monitor.process_batch(pending)
         consumer.commit(asynchronous=False)
         stats.batches += 1
         stats.rows += res.rows
         stats.invalid += res.invalid
         stats.duplicates += res.duplicates
         stats.anomalies += res.anomalies
+        logger.info("flushed %d records -> %d rows, %d objects, %d flagged",
+                    len(pending), res.rows, len(res.written_keys), res.anomalies)
+        pending, first_at = [], None
+
+    polls = 0
+    while max_polls is None or polls < max_polls:
+        polls += 1
+        msgs = consumer.consume(num_messages=batch_size, timeout=batch_timeout_s)
+        for m in msgs:
+            if m.error():
+                stats.consumer_errors += 1
+                logger.error("kafka consumer error: %s", m.error())
+                continue
+            if first_at is None:
+                first_at = clock()
+            pending.append(LogRecord(m.partition(), m.offset(), m.value()))
+        if pending and (len(pending) >= flush_rows or clock() - first_at >= flush_age_s):
+            flush()
+    if pending:
+        flush()
     return stats
 
 
@@ -362,9 +430,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
     p.add_argument("--group", default=GROUP_ID)
     p.add_argument("--store", default="s3", help="'s3' (apcl-silver on MinIO) or 'local:<dir>'")
-    p.add_argument("--batch-size", type=int, default=500)
-    p.add_argument("--batch-timeout", type=float, default=1.0)
+    p.add_argument("--batch-size", type=int, default=500, help="max records per poll")
+    p.add_argument("--batch-timeout", type=float, default=1.0, help="poll timeout (s)")
+    p.add_argument("--flush-rows", type=int, default=FLUSH_ROWS)
+    p.add_argument("--flush-age", type=float, default=FLUSH_AGE_S, help="seconds")
     p.add_argument("--latency-budget-ms", type=float, default=None)
+    p.add_argument("--mad-k", type=float, default=DEFAULT_MAD_K)
+    p.add_argument("--latency-floor-ms", type=float, default=DEFAULT_LATENCY_FLOOR_MS,
+                   help="latency_spike never fires at or below this; < 0 disables the floor")
+    p.add_argument("--alert-window", type=float, default=300.0, help="seconds")
+    p.add_argument("--alert-rate", type=float, default=0.05)
+    p.add_argument("--alert-min-requests", type=int, default=200)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -379,10 +455,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         "enable.auto.commit": False, "auto.offset.reset": "earliest",
     })
     consumer.subscribe([TOPICS["logs"]])
-    monitor = LogMonitor(store, AnomalyDetector(AnomalyConfig(latency_budget_ms=args.latency_budget_ms)))
+    from src.platform.monitoring.rate_alert import RateAlertConfig, RateAlerter
+    from src.platform.observability.notifier import SlackNotifier
+
+    notifier = SlackNotifier.from_env()  # disabled (logs only) when no webhook is configured
+    if not notifier.enabled:
+        logger.warning("Slack webhook not configured: rate alerts are logged only")
+    alerter = RateAlerter(notifier, RateAlertConfig(
+        window_s=args.alert_window, max_rate=args.alert_rate,
+        min_requests=args.alert_min_requests,
+    ))
+    anomaly = AnomalyDetector(AnomalyConfig(
+        latency_budget_ms=args.latency_budget_ms, mad_k=args.mad_k,
+        latency_floor_ms=None if args.latency_floor_ms < 0 else args.latency_floor_ms,
+    ))
+    monitor = LogMonitor(store, anomaly, alerter=alerter)
     try:
         run_consumer(consumer, monitor, batch_size=args.batch_size,
-                     batch_timeout_s=args.batch_timeout)
+                     batch_timeout_s=args.batch_timeout, flush_rows=args.flush_rows,
+                     flush_age_s=args.flush_age)
     except KeyboardInterrupt:
         pass
     finally:

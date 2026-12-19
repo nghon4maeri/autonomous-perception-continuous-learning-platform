@@ -223,7 +223,8 @@ def test_run_consumer_commits_after_each_written_batch(tmp_path):
         [_KMsg(0, 2, json.dumps(_log("b")).encode())],
     ]
     consumer = FakeConsumer(batches)
-    stats = run_consumer(consumer, mon, batch_size=10, batch_timeout_s=0.01, max_polls=3)
+    stats = run_consumer(consumer, mon, batch_size=10, batch_timeout_s=0.01, flush_rows=1,
+                         max_polls=3)
     assert consumer.commits == 2
     assert stats.rows == 2 and stats.consumer_errors == 1
     assert sorted(read_logs(store)["request_id"]) == ["a", "b"]
@@ -253,6 +254,9 @@ class _FakeS3:
 
         return {"Body": io.BytesIO(self.objects[(Bucket, Key)])}
 
+    def delete_object(self, Bucket, Key):  # noqa: N803
+        self.objects.pop((Bucket, Key), None)
+
     def get_paginator(self, name):
         fake = self
 
@@ -273,3 +277,17 @@ def test_s3_store_round_trip_in_silver_bucket():
     mon.process_batch([_rec(0, _log("a"))])
     assert {b for b, _ in s3.objects} == {"apcl-silver"}
     assert list(read_logs(store)["request_id"]) == ["a"]
+
+
+def test_s3_store_compaction_deletes_inputs():
+    from src.platform.monitoring.compaction import compact_dt
+    from src.platform.monitoring.log_monitor_service import S3ObjectStore
+
+    s3 = _FakeS3()
+    store = S3ObjectStore(client=s3)
+    mon = LogMonitor(store, AnomalyDetector(AnomalyConfig()))
+    mon.process_batch([_rec(0, _log("a"))])
+    mon.process_batch([_rec(1, _log("b"))])
+    res = compact_dt(store, "2026-12-18", today="2026-12-19")
+    assert [k for _, k in s3.objects] == res.outputs
+    assert sorted(read_logs(store)["request_id"]) == ["a", "b"]
