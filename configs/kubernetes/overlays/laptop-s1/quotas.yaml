@@ -1,0 +1,36 @@
+# Quotas for the namespaces the S1 slice runs: apcl-serving and apcl-monitoring
+# only — no apcl-training quota here; S1 and S3 never run together on the laptop.
+# Sizing (ram-budget.yaml): 6890 available - 970 minikube - 1024 margin - 1536 add-on reserve
+# = 3360 MiB for APCL workloads -> 2560Mi serving + 768Mi monitoring = 3328Mi.
+# CPU: minikube is capped at 6 CPUs (--cpus=6); APCL gets 5 of them in limits.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: apcl-serving-quota
+  namespace: apcl-serving
+spec:
+  hard:
+    requests.memory: 2560Mi
+    limits.memory: 2560Mi      # ISVC YOLO (Triton) + gateway; real pod sizes set in 3.8
+    requests.cpu: "4"
+    limits.cpu: "4"
+    requests.nvidia.com/gpu: "1"   # RTX 4060: one GPU workload at a time
+    pods: "10"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: apcl-monitoring-quota
+  namespace: apcl-monitoring
+spec:
+  hard:
+    requests.memory: 768Mi
+    limits.memory: 768Mi       # minimal Prometheus (KEDA metric source) in S1
+    requests.cpu: "1"
+    limits.cpu: "1"
+    requests.nvidia.com/gpu: "0"
+    pods: "5"
+    services.loadbalancers: "0"
+    services.nodeports: "0"

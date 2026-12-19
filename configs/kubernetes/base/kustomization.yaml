@@ -1,0 +1,12 @@
+# APCL Kubernetes base: namespaces + container defaults. No ResourceQuota here —
+# each slice overlay (overlays/laptop-s1, later laptop-s3, cluster) sets quotas only for the
+# namespaces it runs, sized from measured RAM.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - namespaces.yaml
+  - limitranges.yaml

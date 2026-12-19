@@ -1,0 +1,38 @@
+# Container defaults for every APCL namespace. A ResourceQuota on limits.memory/limits.cpu
+# rejects pods that declare no limits, so these defaults make un-annotated pods (init
+# containers, helper jobs) admissible and still counted. Workloads should set their own
+# requests/limits; these are a floor for forgotten ones, not sizing advice.
+# 512Mi/256Mi and 500m/100m are a chosen default (not a measurement); real workloads
+# (ISVC in task 3.8) set measured values explicitly.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: apcl-container-defaults
+  namespace: apcl-serving
+spec:
+  limits:
+    - type: Container
+      default: {cpu: 500m, memory: 512Mi}
+      defaultRequest: {cpu: 100m, memory: 256Mi}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: apcl-container-defaults
+  namespace: apcl-monitoring
+spec:
+  limits:
+    - type: Container
+      default: {cpu: 500m, memory: 512Mi}
+      defaultRequest: {cpu: 100m, memory: 256Mi}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: apcl-container-defaults
+  namespace: apcl-training
+spec:
+  limits:
+    - type: Container
+      default: {cpu: 500m, memory: 512Mi}
+      defaultRequest: {cpu: 100m, memory: 256Mi}

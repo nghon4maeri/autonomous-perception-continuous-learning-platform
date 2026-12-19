@@ -1,0 +1,22 @@
+# Render + schema-validate the Kustomize manifests (task 3.7). No cluster: server-side
+# dry-run is run by hand against minikube (references/tech-stack/kubernetes.md).
+name: k8s-manifests
+on:
+  pull_request:
+    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", ".github/workflows/k8s-manifests.yml"]
+  push:
+    branches: [main]
+    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", ".github/workflows/k8s-manifests.yml"]
+permissions:
+  contents: read
+jobs:
+  kustomize-kubeconform:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: kubectl kustomize + kubeconform (strict, k8s 1.34.0)
+        env:
+          KUBECONFORM_DNS: ""   # runner DNS works; the 8.8.8.8 default is a laptop workaround
+        run: |
+          kubectl version --client
+          scripts/validate_k8s.sh

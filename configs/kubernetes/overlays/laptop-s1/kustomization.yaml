@@ -1,0 +1,14 @@
+# Laptop slice S1 (serving): base + quotas for apcl-serving/apcl-monitoring.
+# ISVC YOLO + KEDA are added in task 3.8, Istio ambient security in task 3.9.
+#   kubectl kustomize configs/kubernetes/overlays/laptop-s1
+#   kubectl apply --dry-run=server -k configs/kubernetes/overlays/laptop-s1
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+      apcl.io/slice: laptop-s1
+    includeSelectors: false
+resources:
+  - ../../base
+  - quotas.yaml

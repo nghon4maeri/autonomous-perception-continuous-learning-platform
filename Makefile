@@ -8,7 +8,7 @@ COMPOSE := docker compose --env-file .env
 TORCH_INDEX := https://download.pytorch.org/whl/cu121
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-locked lock test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps
+.PHONY: help install install-locked lock test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate
 
 help:  ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -59,6 +59,9 @@ dev-down:  ## Stop the data plane (keeps volumes)
 	-$(COMPOSE) -f configs/docker/mlflow-compose.yml down
 	-$(COMPOSE) -f configs/docker/minio-compose.yml down
 	-$(COMPOSE) -f configs/docker/kafka-compose.yml down
+
+k8s-validate:  ## kubectl kustomize + kubeconform for configs/kubernetes (no cluster needed)
+	scripts/validate_k8s.sh
 
 dev-ps:  ## Show APCL containers and their memory use
 	docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}' $$(docker ps -q --filter name=apcl-) 2>/dev/null || true
