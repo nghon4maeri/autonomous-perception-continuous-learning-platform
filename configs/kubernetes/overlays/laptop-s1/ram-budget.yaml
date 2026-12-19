@@ -10,6 +10,11 @@ measured_at: "2026-12-19T15:23:03Z / 15:26:06Z"
 available_mib: 6890        # MEASURED: `free -m` "available" before minikube start, compose all down
 minikube_idle_mib: 970     # MEASURED: `docker stats minikube` 969.7MiB, 90 s after start, k8s v1.34.0
 margin_mib: 1024           # CHOSEN: safety margin for the desktop session and page cache
-addons_reserve_mib: 1536   # BUDGET (not measured yet): cert-manager + Istio ambient + KServe
-                           # controller + KEDA + Prometheus. Re-measure in task 3.8
-                           # (docker stats / kubectl top); if they exceed it, lower the quotas.
+addons_reserve_mib: 1536   # BUDGET for the cluster add-ons outside the APCL quotas.
+                           # Task 3.8 MEASURED part: cert-manager v1.22.0 + KServe v0.21.0 +
+                           # KEDA pods sum to 197 MiB (container RSS, 16:22Z). Upper bound: the
+                           # minikube container grew 1154 -> 1669 MiB (+515 MiB, 15:58Z -> 16:03Z)
+                           # but the Triton image pull ran at the same time (15:56Z -> 16:00Z), so
+                           # that delta mixes both. Istio ambient (task 3.9) is NOT measured yet:
+                           # >= 1021 MiB of the budget is left for it. Prometheus
+                           # is not in this reserve: it runs inside apcl-monitoring-quota.

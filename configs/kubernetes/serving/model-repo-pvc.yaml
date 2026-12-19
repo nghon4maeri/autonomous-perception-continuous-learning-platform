@@ -1,0 +1,14 @@
+# Triton model repository (layout: /triton/<model>/config.pbtxt + /triton/<model>/1/model.onnx)
+# and pre-letterboxed benchmark inputs (/bench/*.bin). minikube's default StorageClass
+# (hostPath provisioner). RWO is node-scoped, so the predictor and the load-generator Job can
+# both mount it on the single minikube node. On a real cluster this becomes s3://apcl-models.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: apcl-model-repo
+  namespace: apcl-serving
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

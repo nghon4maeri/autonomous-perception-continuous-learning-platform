@@ -16,5 +16,14 @@ deployments:
     # Calibrated on the S2 E2E logs (4760 requests, no injection): k=40 flags 0.84%
     # (pass 0 0.88%, pass 1 0.80%), the smallest tested k with control <= 1%.
     mad_k: 40.0
-  # isvc-gpu (KServe + Triton ONNX on the RTX 4060): added in task 3.8 after the ISVC p99 and
-  # the k re-calibration are measured — no placeholder numbers.
+  isvc-gpu:
+    # yolo11n ONNX on Triton 26.11 (onnxruntime backend, RTX 4060), KServe v0.21.0 Standard,
+    # in-cluster v2 HTTP round trip of a pre-letterboxed 1x3x640x640 FP32 tensor, concurrency 1.
+    # Measured p99 5.77 ms (MLflow run 8b7f1ac964934d92a9e5800c447363e8); floor = 2 x p99.
+    # Not comparable with gateway-cpu: no image decode / letterbox / postprocess in this path.
+    latency_floor_ms: 11.54
+    # Calibrated on two identical control passes of 2500 requests each (runs
+    # 8ca069c8b517443c838b33fdd7aecb1b, 70f7090289284aeeb4853bda3c766a36) + the p99 run, no
+    # injection, no floor: k=10 flags 1.00% / 0.40% / 0.00% (pass 0 sits exactly on the 1%
+    # limit), k=15 flags 0.04% / 0.24% / 0.00%. 15 = smallest tested k with margin under 1%.
+    mad_k: 15.0

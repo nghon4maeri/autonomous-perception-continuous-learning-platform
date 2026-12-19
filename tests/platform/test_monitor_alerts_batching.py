@@ -325,6 +325,20 @@ def test_repo_profile_default_is_gateway_cpu(monkeypatch):
     assert (prof.deployment, prof.latency_floor_ms, prof.mad_k) == ("gateway-cpu", 100.0, 40.0)
 
 
+def test_repo_profile_isvc_gpu_measured_values(monkeypatch):
+    """isvc-gpu = task 3.8 measurement: floor 2 x p99 5.77 ms, k=15 (control <= 1%)."""
+    from src.platform.monitoring.latency_profile import load_latency_profile
+
+    monkeypatch.delenv("APCL_LATENCY_SPIKE_CONFIG", raising=False)
+    prof = load_latency_profile("isvc-gpu")
+    assert (prof.latency_floor_ms, prof.mad_k) == (11.54, 15.0)
+    det = AnomalyDetector(AnomalyConfig(mad_k=prof.mad_k, latency_floor_ms=prof.latency_floor_ms))
+    flagged = [det.flags({"status": "ok", "model": "m", "latency_ms": x})
+               for x in [4.2, 4.3, 4.1, 4.4] * 10 + [11.0, 12.0]]
+    assert "latency_spike" not in flagged[-2]  # 11 ms: above med + k*sigma, below the floor
+    assert "latency_spike" in flagged[-1]
+
+
 @pytest.mark.parametrize("body,msg", [
     ("default: x\ndeployments: {a: {mad_k: 1, latency_floor_ms: 1}}", "unknown deployment"),
     ("deployments: {a: {mad_k: 1}}\ndefault: a", "lacks"),

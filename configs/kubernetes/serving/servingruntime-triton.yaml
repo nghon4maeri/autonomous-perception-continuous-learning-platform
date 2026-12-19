@@ -1,0 +1,36 @@
+# Namespaced Triton runtime pinned by tag AND digest (the KServe v0.21.0 ClusterServingRuntime
+# ships tritonserver:23.05-py3, too old for the RTX 4060 driver stack and not digest-pinned).
+# Image: nvcr.io/nvidia/tritonserver:26.11-py3 (Triton 2.75.0), 16.9 GB unpacked.
+# Args follow the upstream kserve-tritonserver runtime; metrics on 8002 for Prometheus/KEDA.
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: apcl-triton
+  namespace: apcl-serving
+spec:
+  annotations:
+    prometheus.kserve.io/port: "8002"
+    prometheus.kserve.io/path: /metrics
+  supportedModelFormats:
+    - name: onnx
+      version: "1"
+      autoSelect: false
+  protocolVersions: [v2, grpc-v2]
+  containers:
+    - name: kserve-container
+      image: nvcr.io/nvidia/tritonserver:26.11-py3@sha256:cdd351866b6dfbbae6abefee8bab47f2808cd0be33b6fb7825c6f591e5cb11e9
+      args:
+        - tritonserver
+        - --model-store=/mnt/models
+        - --grpc-port=9000
+        - --http-port=8080
+        - --metrics-port=8002
+        - --allow-grpc=true
+        - --allow-http=true
+        - --strict-model-config=true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        privileged: false
+        capabilities: {drop: [ALL]}

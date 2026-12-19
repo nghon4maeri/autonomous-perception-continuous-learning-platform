@@ -1,0 +1,20 @@
+# Provenance of the vendored kubeconform schemas (task 3.8). Regenerate with
+# scripts/gen_crd_schemas.py from exactly these pinned inputs; tests/kubernetes check the
+# sha256 below and that every non-core kind in configs/kubernetes has a schema here.
+sources:
+  kserve-crd:
+    chart: oci://ghcr.io/kserve/charts/kserve-crd
+    version: v0.21.0
+    oci_digest: sha256:c8cebeaa0ecda5afa63c2a7e11de8f1e0f9ff7665eec1930b086e94850937bf1
+    tgz_sha256: d89b164bec2d0097421c6628f4c1ae3129c7d3777c56fe1441f9816696341806
+    files:
+      - templates/serving.kserve.io_inferenceservices.yaml
+      - templates/serving.kserve.io_servingruntimes.yaml
+  keda:
+    url: https://github.com/kedacore/keda/releases/download/v2.21.2/keda-2.21.2.yaml
+    version: 2.21.2
+    sha256: 92f869dfbc7f028cdde5f976dc6d3851d746783c47c2f8f68d8ff689f97c89e0
+schemas:
+  keda.sh/scaledobject_v1alpha1.json: cbbdde35d86618e91f6a7445ab61d12ba3f547ba6c4a688d28f6d9ef54b14e4f
+  serving.kserve.io/inferenceservice_v1beta1.json: d29c18f4eec0aa82da5b33cbfb21f612a5538007ffe44aa010fecb84d8de8ec5
+  serving.kserve.io/servingruntime_v1alpha1.json: ab1e42c3f9aad41b933ef55fa33cf80e98c4d1112e77c1a709dae605bb2aa3bc

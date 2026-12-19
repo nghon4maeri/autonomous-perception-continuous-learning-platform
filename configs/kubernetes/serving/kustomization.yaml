@@ -1,0 +1,9 @@
+# S1 serving component (task 3.8): Triton model repo PVC, pinned Triton runtime, predictor SA
+# and the yolo11n InferenceService. Needs the KServe v0.21.0 CRDs (scripts/k8s_install_s1.sh).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - model-repo-pvc.yaml
+  - serviceaccount.yaml
+  - servingruntime-triton.yaml
+  - yolo-isvc.yaml

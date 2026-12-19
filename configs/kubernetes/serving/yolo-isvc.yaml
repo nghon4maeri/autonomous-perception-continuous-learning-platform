@@ -1,0 +1,71 @@
+# YOLO11n (KITTI) InferenceService — KServe Standard (plain Deployment + Service, no Knative)
+# on the RTX 4060 through the apcl-triton runtime. In-cluster URL:
+#   http://yolo11n-predictor.apcl-serving.svc.cluster.local/v2/models/yolo11n/infer
+#
+# Resources: GPU requests = limits = 1 (the only GPU; one GPU workload at a time).
+# Memory 2Gi / CPU 2: Triton RSS measured 1.47-1.52 GiB under load, CPU <= ~160% at the
+# 337 req/s plateau with no cgroup throttling (task 3.8, references/tech-stack/kserve.md).
+#
+# Autoscaling (KEDA, Prometheus req/s): target 235 req/s per replica = 70% of the measured
+# 1-replica plateau 336.4 req/s (concurrency 4, MLflow run 277df8d328cc418db626a1ab1beeb829;
+# c=2: 48144472776c4135a6ec2f52a12cec1c 337.1, c=8: 49acdfd6ff974348b9b7db67d1da4635 336.7;
+# GPU 95-96% busy = GPU-bound). maxReplicas is 1 on the laptop: there is one GPU and the
+# laptop-s1 quota caps requests.nvidia.com/gpu at 1, so a 2nd replica could never schedule.
+# The ScaledObject/HPA are still created and report the live metric against the target.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: yolo11n
+  namespace: apcl-serving
+  annotations:
+    serving.kserve.io/deploymentMode: Standard
+    serving.kserve.io/autoscalerClass: keda
+spec:
+  predictor:
+    serviceAccountName: apcl-yolo-predictor
+    automountServiceAccountToken: false
+    minReplicas: 1      # KServe Standard + KEDA has no scale-to-zero
+    maxReplicas: 1      # see header: single GPU on laptop-s1
+    # Recreate, not RollingUpdate: a surge pod needs a 2nd GPU, which the quota
+    # (requests.nvidia.com/gpu: 1) forbids, so a rolling update deadlocks with FailedCreate
+    # (observed in task 3.8). Cost: a few seconds of downtime per spec change.
+    deploymentStrategy:
+      type: Recreate
+    autoScaling:
+      metrics:
+        - type: External
+          external:
+            metric:
+              backend: prometheus
+              serverAddress: http://apcl-prometheus.apcl-monitoring.svc.cluster.local:9090
+              query: sum(rate(nv_inference_request_success{namespace="apcl-serving",inferenceservice="yolo11n"}[1m]))
+            # KServe v0.21.0 copies only target.value into the KEDA trigger `threshold` (the
+            # webhook rejects an empty value); KEDA's prometheus scaler then uses HPA metricType
+            # AverageValue by default, i.e. 235 req/s PER REPLICA.
+            target:
+              type: Value
+              value: "235"
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      seccompProfile: {type: RuntimeDefault}
+    model:
+      runtime: apcl-triton
+      modelFormat: {name: onnx, version: "1"}
+      protocolVersion: v2
+      storageUri: pvc://apcl-model-repo/triton
+      resources:
+        requests: {cpu: "2", memory: 2Gi, nvidia.com/gpu: "1"}
+        limits: {cpu: "2", memory: 2Gi, nvidia.com/gpu: "1"}
+      startupProbe:
+        httpGet: {path: /v2/health/ready, port: 8080}
+        periodSeconds: 5
+        failureThreshold: 60      # 5 min: CUDA/ORT init + model load
+      readinessProbe:
+        httpGet: {path: /v2/health/ready, port: 8080}
+        periodSeconds: 10
+        failureThreshold: 2
+      livenessProbe:
+        httpGet: {path: /v2/health/live, port: 8080}
+        periodSeconds: 30
+        failureThreshold: 3

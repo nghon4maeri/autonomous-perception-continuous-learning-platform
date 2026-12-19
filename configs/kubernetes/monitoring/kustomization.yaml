@@ -1,0 +1,5 @@
+# S1 monitoring component (task 3.8): Prometheus scraping Triton for the KEDA req/s trigger.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - prometheus.yaml
