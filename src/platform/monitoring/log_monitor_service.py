@@ -468,10 +468,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--alert-min-requests", type=int, default=200)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    import yaml
+
     try:
         mad_k, floor = resolve_latency_spike(args.deployment, args.latency_config,
                                              args.mad_k, args.latency_floor_ms)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         p.error(str(exc))
 
     store: ObjectStore = (

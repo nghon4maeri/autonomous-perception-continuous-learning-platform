@@ -9,6 +9,7 @@ YAML > error. The deployment is ``deployment`` or ``$APCL_DEPLOYMENT`` or the fi
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,11 +30,19 @@ class LatencyProfile:
     source: str  # config path it came from
 
     def __post_init__(self) -> None:
-        if not (isinstance(self.mad_k, (int, float)) and self.mad_k > 0):
-            raise ValueError(f"{self.deployment}: mad_k must be > 0, got {self.mad_k!r}")
+        if not (_finite_number(self.mad_k) and self.mad_k > 0):
+            raise ValueError(f"{self.deployment}: mad_k must be a finite number > 0, "
+                             f"got {self.mad_k!r}")
         f = self.latency_floor_ms
-        if f is not None and not (isinstance(f, (int, float)) and f >= 0):
-            raise ValueError(f"{self.deployment}: latency_floor_ms must be >= 0 or null, got {f!r}")
+        if f is not None and not (_finite_number(f) and f >= 0):
+            raise ValueError(f"{self.deployment}: latency_floor_ms must be a finite number >= 0 "
+                             f"or null, got {f!r}")
+
+
+def _finite_number(x: Any) -> bool:
+    """int/float but not bool (YAML `true` is a bool, and bool is an int subclass), finite
+    (YAML `.inf`/`.nan` parse to float inf/nan)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 def load_latency_profile(

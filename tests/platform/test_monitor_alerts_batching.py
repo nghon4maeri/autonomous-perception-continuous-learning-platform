@@ -340,3 +340,27 @@ def test_bad_profiles_rejected(tmp_path, monkeypatch, body, msg):
     cfg.write_text(body)
     with pytest.raises(ValueError, match=msg):
         load_latency_profile(path=cfg)
+
+
+@pytest.mark.parametrize("value", ["true", ".inf", ".nan", "-.inf"])
+@pytest.mark.parametrize("field", ["mad_k", "latency_floor_ms"])
+def test_bool_and_non_finite_profile_values_rejected(tmp_path, monkeypatch, field, value):
+    from src.platform.monitoring.latency_profile import load_latency_profile
+
+    monkeypatch.delenv("APCL_DEPLOYMENT", raising=False)
+    other = "latency_floor_ms: 100" if field == "mad_k" else "mad_k: 40"
+    cfg = tmp_path / "bad.yaml"
+    cfg.write_text(f"default: a\ndeployments:\n  a: {{{field}: {value}, {other}}}\n")
+    with pytest.raises(ValueError, match="finite number"):
+        load_latency_profile(path=cfg)
+
+
+def test_cli_reports_malformed_yaml_as_usage_error(tmp_path, capsys):
+    from src.platform.monitoring.log_monitor_service import main
+
+    cfg = tmp_path / "broken.yaml"
+    cfg.write_text("deployments: {a: [unclosed\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["--latency-config", str(cfg), "--store", f"local:{tmp_path}"])
+    assert exc.value.code == 2
+    assert "error:" in capsys.readouterr().err
