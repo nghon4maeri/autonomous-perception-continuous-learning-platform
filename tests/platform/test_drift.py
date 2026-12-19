@@ -109,3 +109,47 @@ def test_log_drift_to_mlflow(tmp_path, monkeypatch):
     assert run.data.tags["track"] == "C"
     arts = {a.path for a in mlflow.MlflowClient().list_artifacts(run_id)}
     assert "drift_report.json" in arts
+
+
+# ---------------------------------------------------------------- window selection (S2 E2E)
+
+
+def _logs():
+    rows = []
+    for dt, seq, loop, n in [("2026-12-19", "0019", 0, 3), ("2026-12-19", "0020", 0, 2),
+                             ("2026-12-19", "0019", 1, 4), ("2026-12-18", "0019", 0, 5)]:
+        rows += [{"dt": dt, "sequence_id": seq, "loop_index": loop, "brightness": 1.0,
+                  "blur_score": 1.0, "status": "ok"}] * n
+    return pd.DataFrame(rows)
+
+
+def test_select_window_by_dt_drops_replay_loops():
+    from src.platform.monitoring.drift import select_window
+
+    rows, desc = select_window(_logs(), "2026-12-19")
+    assert len(rows) == 5 and desc == "dt=2026-12-19"
+    rows, _ = select_window(_logs(), "2026-12-19", include_replay_loops=True)
+    assert len(rows) == 9
+
+
+def test_select_window_by_sequences():
+    from src.platform.monitoring.drift import select_window
+
+    rows, desc = select_window(_logs(), "2026-12-19", ["0020", "0017"])
+    assert len(rows) == 2 and set(rows["sequence_id"]) == {"0020"}
+    assert desc == "dt=2026-12-19,seq=0020+0017"
+
+
+@pytest.mark.parametrize("extra", [
+    [],  # same dt, no sequence filter: windows identical
+    ["--reference-sequences", "0019"],  # one side unfiltered
+    ["--reference-sequences", "0019,0020", "--current-sequences", "0020"],  # overlap
+    ["--reference-sequences", " , ", "--current-sequences", "0020"],  # empty list
+])
+def test_cli_rejects_overlapping_windows(extra, tmp_path, capsys):
+    from src.platform.monitoring.drift import main
+
+    rc = main(["--store", f"local:{tmp_path}", "--reference-dt", "2026-12-19",
+               "--current-dt", "2026-12-19", "--dataset", "kitti", "--split", "val",
+               "--mlflow-uri", f"sqlite:///{tmp_path / 'm.db'}", *extra])
+    assert rc == 2 and "error" in capsys.readouterr().out

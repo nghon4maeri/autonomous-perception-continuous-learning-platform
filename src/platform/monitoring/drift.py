@@ -16,6 +16,9 @@ CLI (two days of Silver logs written by the log monitor)::
 
     python -m src.platform.monitoring.drift --store local:/tmp/silver \\
         --reference-dt 2026-12-17 --current-dt 2026-12-18 --dataset kitti --split val
+
+``--reference-sequences`` / ``--current-sequences`` (comma lists) further restrict a window to
+some ``sequence_id`` values, e.g. two groups of scenes logged on the same day.
 """
 
 from __future__ import annotations
@@ -185,6 +188,33 @@ def log_drift_to_mlflow(
         return run.info.run_id
 
 
+def _seq_list(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    seqs = [s.strip() for s in value.split(",") if s.strip()]
+    if not seqs:
+        raise ValueError("empty sequence list")
+    return seqs
+
+
+def select_window(
+    df, dt: str, sequences: Sequence[str] | None = None, *, include_replay_loops: bool = False,
+):
+    """Rows of one ``dt`` partition, optionally only some ``sequence_id``; and a description.
+
+    Replay loop repeats (``loop_index > 0``) are dropped unless asked for: they are the same
+    frames again and would make two windows look more alike than they are.
+    """
+    rows = df[df["dt"] == dt]
+    if not include_replay_loops and "loop_index" in rows.columns:
+        rows = rows[rows["loop_index"] == 0]
+    desc = f"dt={dt}"
+    if sequences is not None:
+        rows = rows[rows["sequence_id"].isin(list(sequences))]
+        desc += ",seq=" + "+".join(sequences)
+    return rows, desc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from src.platform.monitoring.log_monitor_service import (
         LocalObjectStore,
@@ -198,6 +228,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--current-dt", required=True)
     p.add_argument("--dataset", required=True, help="dataset the logged traffic came from")
     p.add_argument("--split", required=True, choices=["train", "val", "test"])
+    p.add_argument("--reference-sequences", default=None,
+                   help="comma list of sequence_id kept in the reference window (default: all)")
+    p.add_argument("--current-sequences", default=None,
+                   help="comma list of sequence_id kept in the current window (default: all)")
     p.add_argument("--include-replay-loops", action="store_true",
                    help="keep loop_index > 0 rows (load-test repeats; excluded by default)")
     p.add_argument("--mlflow-uri", default=os.getenv("MLFLOW_TRACKING_URI"))
@@ -205,17 +239,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.mlflow_uri:
         print("error: set --mlflow-uri or MLFLOW_TRACKING_URI")
         return 2
+    try:
+        ref_seqs, cur_seqs = _seq_list(args.reference_sequences), _seq_list(args.current_sequences)
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return 2
+    if args.reference_dt == args.current_dt and (
+        ref_seqs is None or cur_seqs is None or set(ref_seqs) & set(cur_seqs)
+    ):
+        print("error: same dt for both windows needs disjoint --reference-sequences and "
+              "--current-sequences (otherwise the windows share rows)")
+        return 2
     os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri
     store = (LocalObjectStore(args.store.split(":", 1)[1]) if args.store.startswith("local:")
              else S3ObjectStore())
     df = read_logs(store)
-    if not args.include_replay_loops and "loop_index" in df.columns:
-        df = df[df["loop_index"] == 0]
-    ref, cur = df[df["dt"] == args.reference_dt], df[df["dt"] == args.current_dt]
+    ref, ref_desc = select_window(df, args.reference_dt, ref_seqs,
+                                  include_replay_loops=args.include_replay_loops)
+    cur, cur_desc = select_window(df, args.current_dt, cur_seqs,
+                                  include_replay_loops=args.include_replay_loops)
     report = compute_drift(ref, cur)
     run_id = log_drift_to_mlflow(report, dataset=args.dataset, split=args.split,
-                                 reference_desc=f"dt={args.reference_dt}",
-                                 current_desc=f"dt={args.current_dt}")
+                                 reference_desc=ref_desc, current_desc=cur_desc)
     print(json.dumps({**report.to_dict(), "mlflow_run_id": run_id}, indent=2))
     return 0
 
