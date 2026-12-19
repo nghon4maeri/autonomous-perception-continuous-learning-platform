@@ -1,0 +1,7 @@
+# Files graphify should not put in the knowledge graph.
+# Third-party UI skills: large, unrelated to APCL code.
+.claude/skills/animate-ui/
+.claude/skills/unslop/
+.claude/skills/ui-ux-pro-max/
+# Hash-pinned lockfiles: no structure worth graphing.
+requirements/
