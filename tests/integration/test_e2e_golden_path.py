@@ -233,15 +233,20 @@ def test_golden_path_real_kafka(tmp_path):
         # Start at the current end of each partition: the dev broker is shared with replays and
         # demos (tens of thousands of older messages), which the 30 s fetch deadline cannot skip.
         start = []
+        # whole-cluster metadata: a per-topic request could auto-create a missing topic
+        cluster = consumer.list_topics(timeout=10).topics
         for topic in (CAMERA_TOPIC, INFERENCE_TOPIC):
-            meta = consumer.list_topics(topic, timeout=10).topics.get(topic)
+            meta = cluster.get(topic)
             if meta is None or meta.error is not None or not meta.partitions:
                 pytest.fail(
                     f"topic {topic} missing on {bootstrap}: run scripts/init_kafka_topics.py"
                 )
             for part in meta.partitions:
                 tp = confluent_kafka.TopicPartition(topic, part)
-                _low, high = consumer.get_watermark_offsets(tp, timeout=10)
+                offsets = consumer.get_watermark_offsets(tp, timeout=10)
+                if offsets is None:  # documented: None on timeout
+                    pytest.fail(f"watermark query timed out for {topic}[{part}]")
+                _low, high = offsets
                 start.append(confluent_kafka.TopicPartition(topic, part, high))
         consumer.assign(start)
         seen: dict[str, list[tuple[str, dict[str, Any]]]] = {CAMERA_TOPIC: [], INFERENCE_TOPIC: []}
