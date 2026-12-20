@@ -1,6 +1,10 @@
 # Namespaced Triton runtime pinned by tag AND digest (the KServe v0.21.0 ClusterServingRuntime
 # ships tritonserver:23.05-py3, too old for the RTX 4060 driver stack and not digest-pinned).
-# Image: nvcr.io/nvidia/tritonserver:26.11-py3 (Triton 2.75.0), 16.9 GB unpacked.
+# Image: Triton 2.75.0 (26.11) with ONLY the onnxruntime backend, built by the official
+# compose.py (server r26.11) from tritonserver:26.11-py3 + cuda-dl-base min: 7.27 GB vs 16.9 GB
+# for the full image, same latency/throughput (A/B runs in references/tech-stack/kserve.md 5.1).
+# Built locally in minikube's Docker (scripts/build_triton_onnxruntime.sh); the digest is the
+# repo digest from a one-off local registry push. No registry runs, hence imagePullPolicy Never.
 # Args follow the upstream kserve-tritonserver runtime; metrics on 8002 for Prometheus/KEDA.
 apiVersion: serving.kserve.io/v1alpha1
 kind: ServingRuntime
@@ -18,7 +22,8 @@ spec:
   protocolVersions: [v2, grpc-v2]
   containers:
     - name: kserve-container
-      image: nvcr.io/nvidia/tritonserver:26.11-py3@sha256:cdd351866b6dfbbae6abefee8bab47f2808cd0be33b6fb7825c6f591e5cb11e9
+      image: localhost:5001/apcl/tritonserver-onnxruntime:26.11@sha256:f4db1be377148f79d3676b756469e98da99a12a654663778d3ec3fd14985d265
+      imagePullPolicy: Never
       args:
         - tritonserver
         - --model-store=/mnt/models

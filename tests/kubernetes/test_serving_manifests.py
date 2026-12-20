@@ -239,3 +239,12 @@ def test_latency_spike_yaml_has_isvc_profile_with_sources():
     prof = yaml.safe_load(text)["deployments"]["isvc-gpu"]
     assert prof["latency_floor_ms"] > 0 and prof["mad_k"] > 0
     assert re.search(r"8b7f1ac964934d92a9e5800c447363e8", text)  # p99 run cited next to the floor
+
+
+def test_triton_runtime_uses_local_onnxruntime_only_build():
+    """The runtime image is the compose.py onnxruntime-only build (references/tech-stack/kserve.md):
+    built locally in minikube's Docker, so it must never be pulled (no registry runs)."""
+    rt = _kind(_overlay_docs(SERVING), "ServingRuntime")[0]
+    c = rt["spec"]["containers"][0]
+    assert c["image"].startswith("localhost:5001/apcl/tritonserver-onnxruntime:26.11@sha256:")
+    assert c["imagePullPolicy"] == "Never"
