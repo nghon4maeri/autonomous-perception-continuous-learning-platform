@@ -61,7 +61,8 @@ def test_isvc_standard_keda_and_single_gpu_rollout():
     assert metric["type"] == "External" and ext["metric"]["backend"] == "prometheus"
     assert "nv_inference_request_success" in ext["metric"]["query"]
     assert ext["metric"]["serverAddress"].startswith("http://apcl-prometheus.apcl-monitoring.svc")
-    assert float(ext["target"]["value"]) == 235.0  # 70% of the measured plateau (see header)
+    # 70% of the measured 1-replica throughput through the waypoint (see header), rounded down
+    assert float(ext["target"]["value"]) == int(0.7 * 145.32) == 101
 
 
 def test_isvc_probes_use_kserve_v2_health():

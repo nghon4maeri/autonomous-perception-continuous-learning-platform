@@ -3,8 +3,9 @@
 # Pod resources are set through parametersRef: the pod counts against apcl-serving-quota
 # (2560Mi / 4 CPU), next to the 2Gi / 2 CPU predictor and the 256Mi / 1 CPU benchmark Job:
 # 2 + 1 + 1 = 4 CPU, 2048 + 256 + 256 = 2560Mi (full). Envoy is CPU-bound here (each 4.9 MB
-# request crosses two HBONE legs): limit 500m gave 79 req/s at c=4, 1 CPU gave 158 req/s
-# (measured 2026-12-20, references/tech-stack/istio.md).
+# request crosses two HBONE legs): limit 500m gave 79 req/s at c=4, 1 CPU gave 158 req/s, and
+# 145 req/s in the same-conditions re-measure (2026-12-20, references/tech-stack/istio.md §5.2,
+# §5.4). With limit 1, Envoy runs one worker (concurrency 1): that worker is the bottleneck.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
