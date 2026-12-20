@@ -5,3 +5,5 @@
 .claude/skills/ui-ux-pro-max/
 # Hash-pinned lockfiles: no structure worth graphing.
 requirements/
+# Generated kubeconform schemas (~840 KB JSON from the pinned KServe/KEDA CRDs): no code structure.
+configs/kubernetes/crd-schemas/
