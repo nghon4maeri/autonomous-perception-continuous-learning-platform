@@ -194,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         mlflow_uri = args.mlflow_uri or os.environ.get("MLFLOW_TRACKING_URI")
         if not mlflow_uri:
             raise UsageError("MLflow URI missing: pass --mlflow-uri or set MLFLOW_TRACKING_URI "
-                             "(e.g. sqlite:////abs/path/mlflow.db)")
+                             "(e.g. http://localhost:5000; the repo store is server-only)")
         kitti_root = resolve_dataset_root("kitti", args.kitti_root)
         yolo_out = Path(args.yolo_out).expanduser() if args.yolo_out else default_yolo_out()
         configs = {m: resolve_config(m, args.config, len(args.models)) for m in args.models}

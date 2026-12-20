@@ -168,3 +168,116 @@ def test_artifact_location_accepts_s3_root(monkeypatch):
     assert _artifact_location("apcl/track-c/kitti-drift") == (
         "s3://apcl-mlflow/artifacts/apcl__track-c__kitti-drift"
     )
+
+
+# --- single writer: no direct sqlite on the repo store (server owns it) -------------------
+
+
+def test_tracking_uri_rejects_direct_sqlite_on_repo_store(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    # REPO_MLFLOW_DB is absolute, so "sqlite:///" + it is the four-slash absolute form
+    for uri in (f"sqlite:///{REPO_MLFLOW_DB}", "sqlite:////" + str(REPO_MLFLOW_DB).lstrip("/")):
+        monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+        with pytest.raises(ValueError, match="http://localhost:5000"):
+            resolve_tracking_uri()
+
+
+def test_tracking_uri_rejects_repo_store_through_a_relative_or_dotted_path(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    dotted = REPO_MLFLOW_DB.parent / ".." / "mlruns" / "mlflow.db"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{dotted}")
+    with pytest.raises(ValueError):
+        resolve_tracking_uri()
+    monkeypatch.chdir(REPO_MLFLOW_DB.parents[1])
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///mlruns/mlflow.db")
+    with pytest.raises(ValueError):
+        resolve_tracking_uri()
+
+
+def test_tracking_uri_allows_server_temp_sqlite_and_explicit_override(tmp_path, monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    assert resolve_tracking_uri() == "http://localhost:5000"  # default = the tracking server
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'x.db'}")
+    assert resolve_tracking_uri().endswith("x.db")  # tests / smoke stores elsewhere are fine
+    # maintenance escape hatch while the server is stopped (documented in mlflow.md)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_MLFLOW_DB}")
+    monkeypatch.setenv("APCL_ALLOW_DIRECT_SQLITE", "1")
+    assert resolve_tracking_uri() == f"sqlite:///{REPO_MLFLOW_DB}"
+
+
+def test_start_apcl_run_refuses_repo_sqlite(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, start_apcl_run
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_MLFLOW_DB}")
+    run = start_apcl_run(
+        "apcl/track-c/smoke-x", "r", track="C", dataset="kitti", split="val", source="fixture"
+    )
+    with pytest.raises(ValueError, match="single writer"), run:
+        pass  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "sqlite:///{db}?timeout=30",
+        "sqlite+pysqlite:///{db}",
+        "SQLITE:///{db}",
+        "sqlite:///{db}?mode=ro&uri=true",
+    ],
+)
+def test_tracking_uri_rejects_repo_store_spellings(template, monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", template.format(db=REPO_MLFLOW_DB))
+    with pytest.raises(ValueError, match="single writer"):
+        resolve_tracking_uri()
+
+
+def test_tracking_uri_rejects_symlink_to_repo_store(tmp_path, monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    link = tmp_path / "alias.db"
+    link.symlink_to(REPO_MLFLOW_DB)  # dangling is fine: resolve() follows it either way
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{link}")
+    with pytest.raises(ValueError, match=str(REPO_MLFLOW_DB)):
+        resolve_tracking_uri()
+
+
+def test_tracking_uri_empty_env_falls_back_and_memory_is_allowed(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import DEFAULT_TRACKING_URI, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "")
+    assert resolve_tracking_uri() == DEFAULT_TRACKING_URI
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite://")
+    assert resolve_tracking_uri() == "sqlite://"
+
+
+def test_create_promotion_run_refuses_repo_sqlite(tmp_path, monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, create_promotion_run
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_MLFLOW_DB}")
+    rollback = tmp_path / "rollback.md"
+    rollback.write_text("rollback")
+    with pytest.raises(ValueError, match="single writer"):
+        create_promotion_run(
+            experiment_name="apcl/track-a/kitti-detection",
+            source_run_id="0" * 32,
+            baseline_map50=0.50,
+            candidate_map50=0.51,
+            p99_latency_ms=10.0,
+            latency_budget_ms=20.0,
+            carla_pass=True,
+            rollback_artifact_path=str(rollback),
+        )

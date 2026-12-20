@@ -1,0 +1,10 @@
+# Override: also publish MLflow on the minikube bridge gateway so pods reach it as
+# http://host.minikube.internal:5000 (S3 training). Not reachable from outside the machine.
+#   docker compose --env-file .env -f configs/docker/mlflow-compose.yml \
+#     -f configs/docker/mlflow-compose.minikube.yml up -d
+# APCL_MINIKUBE_GATEWAY = `docker network inspect minikube -f '{{(index .IPAM.Config 0).Gateway}}'`
+# (192.168.49.1 by default); the minikube network must exist (created by `minikube start`).
+services:
+  mlflow:
+    ports:
+      - "${APCL_MINIKUBE_GATEWAY:-192.168.49.1}:5000:5000"

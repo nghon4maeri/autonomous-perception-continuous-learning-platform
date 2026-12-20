@@ -15,7 +15,7 @@ gateway first (``scripts/serve_gateway.py``). One MLflow run in
 
 Usage:
   python scripts/benchmark_gateway.py --images $APCL_DATA_ROOT/kitti/tracking/training/image_02/0017 \\
-      --onnx <best.onnx> --detector-run-id <id> --mlflow-uri sqlite:////abs/mlruns/mlflow.db
+      --onnx <best.onnx> --detector-run-id <id> --mlflow-uri http://localhost:5000
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     client, server = latency_stats(res.client_ms), latency_stats(res.server_ms)
 
-    mlflow.set_tracking_uri(args.mlflow_uri)
+    os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri  # start_apcl_run reads it
     with start_apcl_run(EXPERIMENT, f"{args.model}-gateway-{seq}", track="C", dataset="kitti",
                         split="val", source="real") as run:
         mlflow.log_params({

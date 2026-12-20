@@ -5,6 +5,10 @@
 SHELL := /bin/bash
 PYTHON ?= python
 COMPOSE := docker compose --env-file .env
+# mlflow-compose.yml: run as the host user, mount the repo's mlruns/ at its absolute path.
+export APCL_UID ?= $(shell id -u)
+export APCL_GID ?= $(shell id -g)
+export APCL_MLRUNS_DIR ?= $(CURDIR)/mlruns
 TORCH_INDEX := https://download.pytorch.org/whl/cu121
 
 .DEFAULT_GOAL := help

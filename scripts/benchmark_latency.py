@@ -12,7 +12,7 @@ id, so each latency number in ``benchmarks/baseline.json`` has a run id.
 
 Usage:
     python scripts/benchmark_latency.py --weights runs/.../best.pt --detector-run-id <id> \\
-        --image /data/kitti/object/training/image_2/000001.png --mlflow-uri sqlite:////abs/mlflow.db
+        --image /data/kitti/object/training/image_2/000001.png --mlflow-uri http://localhost:5000
 """
 
 from __future__ import annotations
@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from src.platform.tracking.mlflow_helpers import _hardware_string, start_apcl_run
 
-    mlflow.set_tracking_uri(args.mlflow_uri)
+    os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri  # start_apcl_run reads it
     x = _input_tensor(args.image, args.imgsz)
     onnx_path = export_onnx(args.weights, args.imgsz) if "ort-cpu-fp32" in args.backends else None
 

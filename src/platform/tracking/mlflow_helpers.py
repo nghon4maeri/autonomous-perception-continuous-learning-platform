@@ -20,6 +20,48 @@ from mlflow.tracking import MlflowClient
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_TRACKING_URI = "http://localhost:5000"
+# The repo's real store. The MLflow server (configs/docker/mlflow-compose.yml) is its single
+# writer: SQLite does not take several writing processes reliably, so clients go through http.
+REPO_MLFLOW_DB = Path(__file__).resolve().parents[3] / "mlruns" / "mlflow.db"
+
+
+def _sqlite_db_path(uri: str) -> Path | None:
+    """The file a sqlite SQLAlchemy URI opens (any driver/case/query string), else None."""
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import ArgumentError
+
+    try:
+        url = make_url(uri)
+    except ArgumentError:  # http://, file:, databricks, ... are not SQLAlchemy URLs
+        return None
+    if url.get_backend_name().lower() != "sqlite" or url.database in (None, "", ":memory:"):
+        return None
+    # relative -> CWD; symlinks followed; no "~" expansion (SQLAlchemy does not expand it)
+    return Path(url.database).resolve()
+
+
+def resolve_tracking_uri() -> str:
+    """$MLFLOW_TRACKING_URI or the tracking server; refuse a direct sqlite URI on the repo store.
+
+    Other sqlite stores (pytest tmp dirs, smoke outputs) are allowed. While the server is stopped,
+    maintenance can set APCL_ALLOW_DIRECT_SQLITE=1 (references/tech-stack/mlflow.md). A safety
+    rail, not access control: hard links or copies of the DB are not detected.
+    """
+    uri = os.getenv("MLFLOW_TRACKING_URI") or DEFAULT_TRACKING_URI
+    db = _sqlite_db_path(uri)
+    if db is not None and db == REPO_MLFLOW_DB.resolve():
+        if os.getenv("APCL_ALLOW_DIRECT_SQLITE") == "1":
+            logger.warning("APCL_ALLOW_DIRECT_SQLITE=1: opening %s directly (server stopped?)", db)
+            return uri
+        raise ValueError(
+            f"{uri} opens the repo MLflow store {db} directly; the tracking server is its single "
+            f"writer. Use MLFLOW_TRACKING_URI={DEFAULT_TRACKING_URI} (make dev-up), or set "
+            "APCL_ALLOW_DIRECT_SQLITE=1 only while the server is stopped."
+        )
+    return uri
+
+
 _REQUIRED_PARAMS = frozenset(
     {"split_hash", "seed", "hardware", "dataset_id", "profile", "model_config_hash"}
 )
@@ -178,8 +220,7 @@ def start_apcl_run(
     require_experiment_prefix(experiment_name)
     validate_source(source, experiment_name, allow_fixture)  # before any run/experiment is created
 
-    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_tracking_uri(resolve_tracking_uri())
 
     client = MlflowClient()
     experiment = client.get_experiment_by_name(experiment_name)
@@ -264,8 +305,7 @@ def create_promotion_run(
     if failures:
         raise ValueError("promotion gate failed: " + "; ".join(failures))
 
-    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_tracking_uri(resolve_tracking_uri())
 
     client = MlflowClient()
     experiment = client.get_experiment_by_name(experiment_name)

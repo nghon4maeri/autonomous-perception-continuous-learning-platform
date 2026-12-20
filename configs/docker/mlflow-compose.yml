@@ -1,43 +1,57 @@
-# MLflow tracking server with artifacts on the SeaweedFS S3 store (ADR-020).
-# Start the S3 store first (seaweedfs-compose.yml / minio-compose.yml) and run
-# scripts/init_object_store.py so bucket apcl-mlflow exists. Both stacks join the external
-# network apcl_network (`docker network create apcl_network`, done by `make dev-up`).
+# MLflow tracking server 3.18.2 (same version as the `apcl` client) on the repo's EXISTING
+# store: backend = mlruns/mlflow.db (already at the client's schema head f4a9b2c7d1e6),
+# artifacts of new experiments = SeaweedFS (ADR-020) through the server's artifact proxy.
 #
-# KNOWN ISSUE, fix before S3 (KFP needs a network tracking server): the server image below is
-# MLflow 2.18 while the `apcl` client is mlflow 3.18.2. Day-to-day runs use the repo's sqlite
-# store directly (no server); with APCL_MLFLOW_ARTIFACT_ROOT=s3://apcl-mlflow/artifacts and
-# MLFLOW_S3_ENDPOINT_URL set, their artifacts already go to SeaweedFS without this server.
+# Start the S3 store first (seaweedfs-compose.yml / minio-compose.yml alias) and run
+# scripts/init_object_store.py so bucket apcl-mlflow exists; `make dev-up` does both.
+#
+# One writer: SQLite does not take several writing processes reliably. While this server runs,
+# every client uses MLFLOW_TRACKING_URI=http://localhost:5000 (default in .env and
+# mlflow_helpers); start_apcl_run refuses a direct sqlite URI on the repo DB.
+#
+# The repo's mlruns/ is mounted at the SAME absolute path: experiments created before the server
+# have artifact_location = <repo>/mlruns/<id> (host path) and keep it. Runs as the host user so
+# files in mlruns/ stay owned by them. Bound to 127.0.0.1 only; for pods in minikube add
+# mlflow-compose.minikube.yml (binds the minikube bridge gateway, host.minikube.internal).
 services:
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v2.18.0
+    # Official "-full" variant: base image + extras incl. boto3 1.45.2 (= client lockfile), needed
+    # for the S3 artifact proxy; the plain v3.18.2 image has no boto3. Nothing installed at start.
+    image: ghcr.io/mlflow/mlflow:v3.18.2-full@sha256:8a1fa99ceb6270c6b967073de710ca2c6fa8a91849cd5053cfabd149071e4cd7
     container_name: apcl-mlflow
+    user: "${APCL_UID:?set APCL_UID (make dev-up exports id -u)}:${APCL_GID:?set APCL_GID}"
     command: >
       mlflow server
-      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --backend-store-uri sqlite:///${APCL_MLRUNS_DIR:?set APCL_MLRUNS_DIR to the absolute path of the repo mlruns/}/mlflow.db
       --artifacts-destination s3://apcl-mlflow/artifacts
+      --serve-artifacts
       --host 0.0.0.0
       --port 5000
-      --serve-artifacts
+      --workers 1
+      --allowed-hosts localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,host.minikube.internal,host.minikube.internal:5000,apcl-mlflow,apcl-mlflow:5000
+    # --workers 1: single-user laptop (4 default workers measured ~260 MiB each).
+    # --allowed-hosts: MLflow 3 rejects unknown Host headers (DNS-rebinding guard, default =
+    # localhost + private IPs); pods call it as host.minikube.internal (403 without this entry).
     environment:
+      HOME: /tmp
+      # Off: the GenAI job runner (huey: ~9 worker processes, measured 2.37 GiB for the container)
+      # is not used by APCL tracking. Official switch, mlflow/environment_variables.py.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
       MLFLOW_S3_ENDPOINT_URL: http://apcl-seaweedfs:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in .env}
       AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     volumes:
-      - mlflow_db:/mlflow
+      - ${APCL_MLRUNS_DIR}:${APCL_MLRUNS_DIR}
     networks:
       - apcl_net
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
-
-volumes:
-  mlflow_db:
-    driver: local
 
 networks:
   apcl_net:

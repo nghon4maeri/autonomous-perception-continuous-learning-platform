@@ -1,0 +1,8 @@
+# Override: also publish the SeaweedFS S3 API on the minikube bridge gateway so pods reach it as
+# http://host.minikube.internal:9000. Not reachable from outside the machine.
+#   docker compose --env-file .env -f configs/docker/seaweedfs-compose.yml \
+#     -f configs/docker/seaweedfs-compose.minikube.yml up -d
+services:
+  seaweedfs:
+    ports:
+      - "${APCL_MINIKUBE_GATEWAY:-192.168.49.1}:9000:9000"

@@ -118,7 +118,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--profile", default="local-dev")
     p.add_argument(
         "--mlflow-uri",
-        help="e.g. sqlite:////abs/path/mlflow.db (else $MLFLOW_TRACKING_URI; "
+        help="e.g. http://localhost:5000 (else $MLFLOW_TRACKING_URI; "
              "--smoke defaults to sqlite under --out-dir)",
     )
     p.add_argument("--smoke", action="store_true", help="synthetic fixture, no model, no dataset")

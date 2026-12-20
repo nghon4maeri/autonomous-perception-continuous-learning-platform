@@ -301,7 +301,7 @@ def cmd_log(args: argparse.Namespace) -> int:
     from scripts.benchmark_latency import latency_stats
     from src.platform.tracking.mlflow_helpers import _hardware_string, start_apcl_run
 
-    mlflow.set_tracking_uri(args.mlflow_uri)
+    os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri  # start_apcl_run reads it
     for path in args.results:
         res = json.loads(Path(path).read_text())
         stats = latency_stats(res["latencies_ms"])
