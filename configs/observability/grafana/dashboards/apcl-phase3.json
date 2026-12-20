@@ -1,0 +1,632 @@
+{
+  "uid": "apcl-phase3",
+  "title": "APCL Phase 3: serving, log monitor, drift",
+  "tags": [
+    "apcl",
+    "phase3"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Gateway",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Latency p50 / p99",
+      "description": "End-to-end gateway latency (apcl_inference_latency_seconds).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(apcl_inference_latency_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(apcl_inference_latency_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "p99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Requests / s",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (status) (rate(apcl_inference_total[$__rate_interval]))",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Errors / s and error share",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(apcl_inference_total{status=\"error\"}[$__rate_interval]))",
+          "legendFormat": "errors/s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(rate(apcl_inference_total{status=\"error\"}[5m])) / clamp_min(sum(rate(apcl_inference_total[5m])), 1e-9)",
+          "legendFormat": "error share (5m)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Inference logs dropped",
+      "description": "apcl_gateway_log_dropped_total by reason (5m increase) and the gateway log queue depth.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (reason) (increase(apcl_gateway_log_dropped_total[5m]))",
+          "legendFormat": "{{reason}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "apcl_gateway_log_queue_depth",
+          "legendFormat": "queue depth"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Log monitor (Kafka -> Silver)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "latency_spike flag share",
+      "description": "Stored rows flagged latency_spike / stored rows (5m rates).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(apcl_log_monitor_flags_total{flag=\"latency_spike\"}[5m])) / clamp_min(sum(rate(apcl_log_monitor_rows_total[5m])), 1e-9)",
+          "legendFormat": "latency_spike / rows"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Rows stored / s and flags by type",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(apcl_log_monitor_rows_total[$__rate_interval]))",
+          "legendFormat": "rows/s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "sum by (flag) (rate(apcl_log_monitor_flags_total[5m]))",
+          "legendFormat": "{{flag}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Input drift (frame-paired vs reference replay)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Drift score by column",
+      "description": "Normed Wasserstein distance vs the frame-paired reference (threshold 0.1, drift.py). NaN when unknown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "apcl_drift_score",
+          "legendFormat": "{{column}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.1
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Drift detected / state",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "apcl_drift_detected",
+          "legendFormat": "detected {{column}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "apcl_drift_state",
+          "legendFormat": "state {{state}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Window rows, missing values",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "apcl_drift_window_rows",
+          "legendFormat": "paired window rows"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "apcl_drift_rows_missing_values",
+          "legendFormat": "rows without values"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Pairing coverage, newest row age",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "apcl-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "A",
+          "expr": "apcl_drift_pairing_coverage",
+          "legendFormat": "pairing coverage"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "(time() - apcl_drift_last_eval_timestamp_seconds) and on () (apcl_drift_last_eval_timestamp_seconds > 0)",
+          "legendFormat": "seconds since last eval"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "C",
+          "expr": "apcl_drift_newest_row_age_seconds",
+          "legendFormat": "newest row age (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  }
+}

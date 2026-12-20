@@ -1,0 +1,14 @@
+# Override for configs/docker/observability-compose.yml when the owner has set
+# APCL_SLACK_WEBHOOK_URL_FILE (a file containing the Slack incoming-webhook URL). Alertmanager then
+# posts to Slack and still to the local webhook receiver (configs/observability/alertmanager.slack.yml).
+# The URL never enters a repo file, an env var or `docker inspect`: only the file is mounted.
+services:
+  alertmanager:
+    volumes:
+      - ../observability/alertmanager.slack.yml:/etc/alertmanager/alertmanager.yml:ro
+    secrets:
+      - slack_webhook_url
+
+secrets:
+  slack_webhook_url:
+    file: ${APCL_SLACK_WEBHOOK_URL_FILE:?set APCL_SLACK_WEBHOOK_URL_FILE to the webhook URL file}

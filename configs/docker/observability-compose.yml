@@ -1,0 +1,106 @@
+# Local observability stack for the Phase 3 exit demo: Prometheus + Alertmanager +
+# Grafana, pinned by tag + digest. Runs next to Kafka + SeaweedFS + MLflow + gateway + log monitor
+# + drift monitor (host processes); minikube must be stopped (hardware-constraints rules).
+#
+#   docker compose --env-file .env -f configs/docker/observability-compose.yml up -d --wait
+#   (+ -f configs/docker/observability-compose.slack.yml when APCL_SLACK_WEBHOOK_URL_FILE is set)
+#
+# network_mode: host + loopback listeners: the scrape targets (gateway :8080, log monitor :9109,
+# drift monitor :9108) and the webhook receiver (:9095) are host processes on 127.0.0.1, and
+# nothing here is reachable from the LAN (Prometheus 127.0.0.1:9090, Alertmanager :9093 with the
+# HA gossip port disabled, Grafana :3000). Verify with `ss -ltnp` (references/tech-stack/observability.md).
+#
+# Hardening: each image's own non-root user (prometheus/alertmanager: nobody, grafana: 472),
+# read-only root filesystem, all capabilities dropped, no-new-privileges, memory limits; state in
+# named volumes (kept by `down`, removed only by `down -v`). The Grafana admin password comes from
+# APCL_GRAFANA_ADMIN_PASSWORD in .env (required, no default). It is passed as an env var: compose
+# "environment" secrets are refused for read-only services, and anyone who can `docker inspect`
+# already has root on this host. Grafana applies it only when grafana-data is first created.
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  network_mode: host
+  restart: unless-stopped
+  tmpfs:
+    - /tmp:size=64m
+
+services:
+  prometheus:
+    <<: *hardening
+    image: quay.io/prometheus/prometheus:v3.17.0@sha256:6f3b8b7ead4fb2d146b89503b5d244ee51dfa58316badee0fabbbca78c141438
+    container_name: apcl-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=3d
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/alerts:/etc/prometheus/alerts:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  alertmanager:
+    <<: *hardening
+    image: quay.io/prometheus/alertmanager:v0.35.1@sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09
+    container_name: apcl-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=127.0.0.1:9093
+      - --cluster.listen-address=
+    volumes:
+      - ../observability/alertmanager.local.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  grafana:
+    <<: *hardening
+    # Full image, not -slim: -slim has no Prometheus datasource plugin (data/plugins-bundled), and
+    # plugin downloads at start are disabled (GF_PLUGINS_PREINSTALL_DISABLED) to keep it pinned.
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    container_name: apcl-grafana
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${APCL_GRAFANA_ADMIN_PASSWORD:?set APCL_GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    mem_limit: 512m
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

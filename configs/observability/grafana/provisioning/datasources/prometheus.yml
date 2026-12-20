@@ -1,0 +1,12 @@
+# Grafana datasource provisioned from the repo (local observability compose, network_mode host).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: apcl-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s  # = prometheus.yml scrape_interval

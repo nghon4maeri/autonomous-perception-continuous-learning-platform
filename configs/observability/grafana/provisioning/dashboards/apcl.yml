@@ -1,0 +1,12 @@
+# Dashboards provisioned from configs/observability/grafana/dashboards (mounted read-only).
+apiVersion: 1
+providers:
+  - name: apcl
+    folder: APCL
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false
