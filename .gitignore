@@ -149,3 +149,5 @@ docs/
 
 # Graphify local knowledge graph output
 graphify-out/
+
+.mcp.json
