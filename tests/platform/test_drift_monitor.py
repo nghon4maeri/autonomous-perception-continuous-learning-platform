@@ -76,6 +76,33 @@ def test_windows_drop_old_and_error_rows():
     assert w.current.empty
 
 
+def test_windows_keep_only_current_runs_with_the_prefix():
+    """Rows of an earlier demo (another prefix) are still recent and pair with the same frames;
+    with current_run_prefix they never enter the current window or the coverage denominator."""
+    ref = _rows("p3-B-ref", 200)
+    stale = _paired("p3-A-inj", ref, factor=0.3, t0=2000.0)
+    ctrl = _paired("p3-B-con", ref.iloc[:50], t0=1500.0)  # older than the stale rows
+    df = pd.concat([ref, stale, ctrl])
+    w = dm.select_windows(
+        df, "p3-B-ref", window_rows=100, max_age_s=1e9, now=3000, current_run_prefix="p3-B-"
+    )
+    assert w.current_runs == ["p3-B-con"] and len(w.current) == 50
+    assert w.pairing_coverage == 1.0
+    w = dm.select_windows(df, "p3-B-ref", window_rows=100, max_age_s=1e9, now=3000)
+    assert w.current_runs == ["p3-A-inj"]  # default: every non-reference run
+
+
+def test_parse_args_current_run_prefix():
+    base = ["--reference-run-id", "p3-B-ref", "--dataset", "kitti", "--split", "val",
+            "--mlflow-uri", "http://127.0.0.1:5000"]  # fmt: skip
+    assert dm._parse_args(base).current_run_prefix is None
+    args = dm._parse_args([*base, "--current-run-prefix", "p3-B-"])
+    assert args.current_run_prefix == "p3-B-"
+    for bad in ("p3-B-/x", "", "a b"):  # must be a replay_run_id prefix (no '/')
+        with pytest.raises(SystemExit):
+            dm._parse_args([*base, "--current-run-prefix", bad])
+
+
 def test_evaluate_unknown_when_window_too_small():
     ref = _rows("BASE", 300)
     ev = dm.evaluate(

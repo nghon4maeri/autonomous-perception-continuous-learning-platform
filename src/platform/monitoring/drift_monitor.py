@@ -29,6 +29,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import signal
 import threading
 import time
@@ -99,14 +100,22 @@ class Windows:
 
 
 def select_windows(
-    df: pd.DataFrame, reference_run_id: str, *, window_rows: int, max_age_s: float, now: float
+    df: pd.DataFrame,
+    reference_run_id: str,
+    *,
+    window_rows: int,
+    max_age_s: float,
+    now: float,
+    current_run_prefix: str | None = None,
 ) -> Windows:
     """Latest ``window_rows`` ok, recent, non-reference rows whose frame exists in the reference,
     and the reference rows of the same frames (one per frame, first by timestamp). Rows with a
     malformed or missing ``request_id`` are skipped. A row without a monitored value cannot be
     compared (``compute_drift`` would drop it and the window would fall below ``min_rows``): such
     a reference frame is unpaired, such a recent row is excluded but still counts in the
-    ``pairing_coverage`` denominator and in ``missing_values``, so bad data stays visible."""
+    ``pairing_coverage`` denominator and in ``missing_values``, so bad data stays visible.
+    ``current_run_prefix`` keeps only current rows whose replay_run_id starts with it (a demo
+    must not see the still-recent rows of an earlier demo over the same frames)."""
     import pandas as pd
 
     ok = df[df["status"] == "ok"] if "status" in df.columns else df
@@ -118,6 +127,8 @@ def select_windows(
     ref = ok[is_ref].sort_values("timestamp", kind="stable").drop_duplicates("_key", keep="first")
     ref = ref.dropna(subset=monitored)
     recent = ok[~is_ref & (ts >= now - max_age_s)]
+    if current_run_prefix is not None:
+        recent = recent[recent["request_id"].str.startswith(current_run_prefix)]
     usable = recent.dropna(subset=monitored)
     paired = usable[usable["_key"].isin(set(ref["_key"]))]
     coverage = len(paired) / len(recent) if len(recent) else 0.0
@@ -156,9 +167,17 @@ def evaluate(
     max_age_s: float = 600.0,
     now: float | None = None,
     min_rows: int = MIN_ROWS,
+    current_run_prefix: str | None = None,
 ) -> Evaluation:
     now = time.time() if now is None else now
-    w = select_windows(df, reference_run_id, window_rows=window_rows, max_age_s=max_age_s, now=now)
+    w = select_windows(
+        df,
+        reference_run_id,
+        window_rows=window_rows,
+        max_age_s=max_age_s,
+        now=now,
+        current_run_prefix=current_run_prefix,
+    )
     n = len(w.current)
     ts = w.current["timestamp"].astype(float)
     shares = (
@@ -401,6 +420,7 @@ def tick(
             window_rows=args.window_rows,
             max_age_s=args.max_age_s,
             now=now,
+            current_run_prefix=getattr(args, "current_run_prefix", None),
         )
         metrics.update(ev, now)
         if ev.n_current == 0:
@@ -463,6 +483,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--interval-s", type=float, default=30.0)
     p.add_argument("--window-rows", type=int, default=MIN_ROWS)
     p.add_argument("--max-age-s", type=float, default=600.0)
+    p.add_argument(
+        "--current-run-prefix",
+        default=None,
+        help="only replay runs whose id starts with this count as current (default: all "
+        "non-reference runs); a demo passes its own prefix to ignore earlier demos",
+    )
     p.add_argument("--confirm-evals", type=int, default=2)
     p.add_argument(
         "--metrics-host",
@@ -484,6 +510,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         p.error(f"--window-rows must be >= {MIN_ROWS} (drift.MIN_ROWS; smaller false-alarms)")
     if not args.mlflow_uri:
         p.error("set --mlflow-uri or MLFLOW_TRACKING_URI")
+    if args.current_run_prefix is not None and not re.fullmatch(
+        r"[A-Za-z0-9._-]{1,40}", args.current_run_prefix
+    ):
+        p.error("--current-run-prefix must be a replay_run_id prefix ([A-Za-z0-9._-]{1,40})")
     # fail at startup, not on the first state change (which would be retried forever)
     from src.platform.tracking.mlflow_helpers import (
         check_tracking_uri,
