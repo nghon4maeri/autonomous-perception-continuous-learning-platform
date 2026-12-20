@@ -196,6 +196,57 @@ def new_replay_run_id(now: float | None = None) -> str:
     return f"{stamp}-{uuid.uuid4().hex[:6]}"
 
 
+@dataclass(frozen=True)
+class BrightnessAugment:
+    """Controlled drift injection: pixel values x ``factor`` (0 < f <= 1), applied
+    to the bytes POSTed to the gateway, in memory; the dataset file is never written.
+
+    Colour channels only (an alpha channel is kept). PNG round-trips losslessly, so f=1.0 is an
+    identity (the control run uses it); JPEG is re-encoded at quality 100 but is NOT an identity.
+    """
+
+    factor: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.factor) and 0.0 < self.factor <= 1.0):
+            raise ValueError(f"brightness factor must be in (0, 1], got {self.factor!r}")
+
+    def describe(self) -> str:
+        return f"brightness={self.factor:g}"
+
+    def apply(self, data: bytes, suffix: str) -> bytes:
+        import cv2
+        import numpy as np
+
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+        if img is None:
+            raise ValueError("cannot decode image bytes for augmentation")
+        if img.dtype.kind not in "ui":
+            raise ValueError(f"brightness augment needs an integer image, got {img.dtype}")
+        out = img.copy()
+        colour = (..., slice(0, 3)) if img.ndim == 3 and img.shape[2] == 4 else (...,)
+        scaled = np.rint(img[colour].astype(np.float32) * self.factor)
+        out[colour] = np.clip(scaled, 0, np.iinfo(img.dtype).max).astype(img.dtype)
+        ext = suffix.lower() if suffix else ".png"
+        params = [cv2.IMWRITE_JPEG_QUALITY, 100] if ext in (".jpg", ".jpeg") else []
+        ok, buf = cv2.imencode(ext, out, params)
+        if not ok:
+            raise ValueError(f"cannot re-encode augmented image as {suffix!r}")
+        return buf.tobytes()
+
+
+def parse_augment(spec: str) -> BrightnessAugment:
+    """``brightness=<f>`` -> :class:`BrightnessAugment` (the only augmentation supported)."""
+    key, sep, value = spec.partition("=")
+    if not sep or key.strip() != "brightness":
+        raise ValueError(f"unsupported augment {spec!r}; use brightness=<factor in (0, 1]>")
+    try:
+        factor = float(value.strip())
+    except ValueError as exc:
+        raise ValueError(f"brightness factor must be a number, got {value.strip()!r}") from exc
+    return BrightnessAugment(factor)
+
+
 class GatewayClient:
     """POSTs one camera image to the serving gateway: ``POST {url}/v1/detect?...``.
 
@@ -210,17 +261,22 @@ class GatewayClient:
     _TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
     def __init__(
-        self, url: str, timeout: float = 5.0, opener: Callable[..., Any] = urllib.request.urlopen,
+        self,
+        url: str,
+        timeout: float = 5.0,
+        opener: Callable[..., Any] = urllib.request.urlopen,
         run_id: str | None = None,
+        augment: BrightnessAugment | None = None,
     ) -> None:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"gateway url must be http(s)://, got {url!r}")
         self.run_id = run_id if run_id is not None else new_replay_run_id()
-        if not _RUN_ID_RE.match(self.run_id):
+        if not _RUN_ID_RE.fullmatch(self.run_id):
             raise ValueError(f"replay run id must match {_RUN_ID_RE.pattern}, got {self.run_id!r}")
         self.url = url.rstrip("/")
         self.timeout = timeout
         self._open = opener
+        self.augment = augment
 
     def request_id(self, sequence_id: str, frame_id: str, camera_id: str) -> str:
         return f"{self.run_id}/{sequence_id}/{frame_id}/{camera_id}"
@@ -232,9 +288,16 @@ class GatewayClient:
             "sequence_id": sequence_id, "frame_id": frame_id, "camera_id": camera_id,
             "timestamp": repr(float(timestamp)),
         })
+        data = Path(image_path).read_bytes()
+        if self.augment is not None:
+            # Fail loudly: a skipped frame would make the paired control/injection runs differ.
+            try:
+                data = self.augment.apply(data, Path(image_path).suffix)
+            except ValueError as exc:
+                raise ValueError(f"augment failed for {image_path}: {exc}") from exc
         req = urllib.request.Request(
             f"{self.url}/v1/detect?{query}",
-            data=Path(image_path).read_bytes(),
+            data=data,
             method="POST",
             headers={
                 "Content-Type": self._TYPES.get(Path(image_path).suffix.lower(),
@@ -683,11 +746,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Validate and count messages without Kafka or MinIO.",
     )
+    parser.add_argument(
+        "--augment",
+        default=None,
+        help="Controlled drift injection, gateway sink only: brightness=<factor in (0, 1]> "
+        "darkens the POSTed bytes in memory (dataset files untouched).",
+    )
+    parser.add_argument(
+        "--replay-run-id",
+        default=None,
+        help="Fixed replay_run_id (prefix of every request_id; [A-Za-z0-9._-]{1,40}); "
+        "default: generated.",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.loop < 0:
         parser.error("--loop must be >= 0")
+    augment = None
+    if args.augment is not None:
+        if args.sink != "gateway":
+            parser.error("--augment needs --sink gateway (Bronze/Kafka data is never altered)")
+        try:
+            augment = parse_augment(args.augment)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.replay_run_id is not None:
+        if args.sink != "gateway":
+            parser.error("--replay-run-id needs --sink gateway")
+        if not _RUN_ID_RE.fullmatch(args.replay_run_id):
+            parser.error(f"--replay-run-id must match {_RUN_ID_RE.pattern}")
     gateway: Any = None
     try:
         adapter = _build_adapter(args.dataset, args.root, args.split, args.profile)
@@ -695,9 +783,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             # Dead letters are only validated/counted (no Kafka needed for a gateway load test).
             producer = _DryRunProducer()
             store = InMemoryObjectStore()
-            gateway = GatewayClient(args.gateway_url)
-            logger.info("replay_run_id=%s (prefix of every X-Request-Id / inference log "
-                        "request_id of this run)", gateway.run_id)
+            gateway = GatewayClient(args.gateway_url, run_id=args.replay_run_id, augment=augment)
+            logger.info(
+                "replay_run_id=%s (prefix of every X-Request-Id / inference log "
+                "request_id of this run) augment=%s%s",
+                gateway.run_id,
+                augment.describe() if augment else "none",
+                " (not applied: --dry-run)" if augment and args.dry_run else "",
+            )
             if args.dry_run:
                 gateway = _DryRunGateway()
         elif args.dry_run:
