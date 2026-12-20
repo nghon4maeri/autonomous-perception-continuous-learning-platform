@@ -4,6 +4,7 @@ unknown state, Prometheus gauges, debounced MLflow runs, incremental Silver read
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -369,6 +370,7 @@ def _args(**kw):
         split="val",
         experiment="apcl/track-c/smoke-drift-monitor",
         demo_run_id=None,
+        source="fixture",
     )
     base.update(kw)
     return argparse.Namespace(**base)
@@ -444,3 +446,90 @@ def test_drift_alert_rules_reference_only_exported_series():
     for g in rules["groups"]:
         for r in g["rules"]:
             assert r["labels"]["severity"] in {"warning", "critical"}  # alertmanager.yml routes
+
+
+def test_rows_missing_a_monitored_column_are_dropped_before_the_window():
+    ref = _rows("BASE", 1000)
+    cur = _paired("INJ", ref, factor=0.3)
+    cur.loc[cur.index[5], "brightness"] = np.nan
+    ref.loc[ref.index[7], "blur_score"] = np.nan
+    ev = dm.evaluate(
+        pd.concat([ref, cur]), "BASE", window_rows=998, max_age_s=1e9, now=9100, min_rows=998
+    )
+    # frames 5 and 7 lack a value on one side, so they never pair: 998 usable rows
+    assert ev.state == "drift" and ev.n_current == 998
+    assert ev.missing_values == 1  # the current row; the reference row only unpairs frame 7
+    assert ev.pairing_coverage == pytest.approx(998 / 1000)
+
+
+def test_a_window_of_rows_without_values_is_unknown_and_visible():
+    reg = CollectorRegistry()
+    ref = _rows("BASE", 1000)
+    cur = _paired("INJ", ref)
+    cur["brightness"] = np.nan
+    ev = dm.evaluate(pd.concat([ref, cur]), "BASE", max_age_s=1e9, now=3000)
+    assert ev.state == "unknown" and ev.missing_values == 1000 and ev.pairing_coverage == 0.0
+    m = dm.DriftMetrics(registry=reg)
+    m.update(ev, now=3000)
+    assert reg.get_sample_value("apcl_drift_rows_missing_values") == 1000
+
+
+def test_silver_cache_keeps_image_size_columns():
+    store = _CountingStore()
+    store.put("inference-logs/dt=2026-12-20/part-p000-a.parquet", _parquet(_rows("A", 5)))
+    df = dm.SilverCache(store).rows(["2026-12-20"])
+    assert {"width", "height"} <= set(df.columns)
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--experiment", "drift-demo"], "apcl/"),
+        (["--mlflow-uri", "sqlite:///mlruns/mlflow.db"], "single writer"),
+        (["--source", "fixture"], "smoke-"),
+    ],
+)
+def test_cli_validates_mlflow_settings_at_startup(extra, message, capsys, monkeypatch):
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    base = [
+        "--reference-run-id",
+        "BASE",
+        "--dataset",
+        "kitti",
+        "--split",
+        "val",
+        "--mlflow-uri",
+        "http://localhost:5000",
+    ]
+    with pytest.raises(SystemExit) as exc:
+        dm._parse_args(base + extra)
+    assert exc.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_cli_passes_source_to_log_transition(monkeypatch):
+    args = dm._parse_args(
+        [
+            "--reference-run-id",
+            "BASE",
+            "--dataset",
+            "kitti",
+            "--split",
+            "val",
+            "--mlflow-uri",
+            "http://localhost:5000",
+            "--source",
+            "fixture",
+            "--experiment",
+            "apcl/track-c/smoke-drift-monitor",
+        ]
+    )
+    seen = {}
+    monkeypatch.setattr(dm, "log_transition", lambda ev, **k: seen.update(k) or "r" * 32)
+    ref = _rows("BASE", 1000)
+    cache = _FrameCache(pd.concat([ref, _paired("INJ", ref, factor=0.3)]))
+    args.window_rows, args.max_age_s = 1000, 1e9
+    dm.tick(
+        cache, dm.DriftMetrics(registry=CollectorRegistry()), dm.StateTracker(1), args, now=3000
+    )
+    assert seen["source"] == "fixture"

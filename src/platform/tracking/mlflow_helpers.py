@@ -63,7 +63,12 @@ def resolve_tracking_uri() -> str:
     maintenance can set APCL_ALLOW_DIRECT_SQLITE=1 (references/tech-stack/mlflow.md). A safety
     rail, not access control: hard links or copies of the DB are not detected.
     """
-    uri = os.getenv("MLFLOW_TRACKING_URI") or DEFAULT_TRACKING_URI
+    return check_tracking_uri(os.getenv("MLFLOW_TRACKING_URI") or DEFAULT_TRACKING_URI)
+
+
+def check_tracking_uri(uri: str) -> str:
+    """``uri`` unchanged, or ValueError if it opens the repo store directly (see
+    ``resolve_tracking_uri``); lets CLIs validate ``--mlflow-uri`` at startup."""
     db = _sqlite_db_path(uri)
     if db is not None and db == REPO_MLFLOW_DB.resolve():
         if os.getenv("APCL_ALLOW_DIRECT_SQLITE") == "1":

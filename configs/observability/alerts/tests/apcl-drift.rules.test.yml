@@ -194,3 +194,22 @@ tests:
               service: drift-monitor
             exp_annotations:
               summary: 'Drift monitor has had no full frame-paired window for 30 m (no traffic, or reference run not found)'
+
+  - name: failing MLflow logs are reported
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_mlflow_log_errors_total{job="drift-monitor"}'
+        values: '0 0 1 1 2'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: APCLDriftMLflowLogFailing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: APCLDriftMLflowLogFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+              job: drift-monitor
+            exp_annotations:
+              summary: 'Drift monitor cannot log state changes to MLflow (retrying with backoff)'

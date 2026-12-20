@@ -58,6 +58,14 @@ groups:
           service: drift-monitor
         annotations:
           summary: 'Drift monitor evaluations are failing (Silver read or Evidently errors)'
+      - alert: APCLDriftMLflowLogFailing
+        # gauges keep alerting during an MLflow outage, but the state change has no run id yet
+        expr: increase(apcl_drift_mlflow_log_errors_total{job="drift-monitor"}[15m]) > 0
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'Drift monitor cannot log state changes to MLflow (retrying with backoff)'
       - alert: APCLDriftNoEvaluableWindow
         expr: max(apcl_drift_state{job="drift-monitor", state="unknown"}) == 1
         for: 30m

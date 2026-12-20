@@ -54,6 +54,8 @@ COLUMNS = (
     "status",
     "kafka_partition",
     "kafka_offset",
+    "width",
+    "height",
     *(c.column for c in DEFAULT_LOG_COLUMNS),
 )
 
@@ -93,6 +95,7 @@ class Windows:
     current: pd.DataFrame
     current_runs: list[str] = field(default_factory=list)
     pairing_coverage: float = 0.0  # paired / recent non-reference rows (1.0 = all frames known)
+    missing_values: int = 0  # recent rows without a monitored value
 
 
 def select_windows(
@@ -100,17 +103,23 @@ def select_windows(
 ) -> Windows:
     """Latest ``window_rows`` ok, recent, non-reference rows whose frame exists in the reference,
     and the reference rows of the same frames (one per frame, first by timestamp). Rows with a
-    malformed or missing ``request_id`` are skipped."""
+    malformed or missing ``request_id`` are skipped. A row without a monitored value cannot be
+    compared (``compute_drift`` would drop it and the window would fall below ``min_rows``): such
+    a reference frame is unpaired, such a recent row is excluded but still counts in the
+    ``pairing_coverage`` denominator and in ``missing_values``, so bad data stays visible."""
     import pandas as pd
 
     ok = df[df["status"] == "ok"] if "status" in df.columns else df
     ok = ok.assign(_key=ok["request_id"].map(_safe_key))
     ok = ok[ok["_key"].notna()]
+    monitored = [c.column for c in DEFAULT_LOG_COLUMNS if c.column in ok.columns]
     ts = pd.to_numeric(ok["timestamp"], errors="coerce")
     is_ref = ok["request_id"].str.startswith(reference_run_id + "/")
     ref = ok[is_ref].sort_values("timestamp", kind="stable").drop_duplicates("_key", keep="first")
+    ref = ref.dropna(subset=monitored)
     recent = ok[~is_ref & (ts >= now - max_age_s)]
-    paired = recent[recent["_key"].isin(set(ref["_key"]))]
+    usable = recent.dropna(subset=monitored)
+    paired = usable[usable["_key"].isin(set(ref["_key"]))]
     coverage = len(paired) / len(recent) if len(recent) else 0.0
     cur = paired.sort_values("timestamp", kind="stable").tail(window_rows)
     reference = pd.merge(cur[["_key"]], ref, on="_key", how="left")
@@ -119,6 +128,7 @@ def select_windows(
         current=cur.drop(columns="_key"),
         current_runs=sorted({run_of(r) for r in cur["request_id"]}),
         pairing_coverage=coverage,
+        missing_values=len(recent) - len(usable),
     )
 
 
@@ -132,6 +142,7 @@ class Evaluation:
     window_end: float | None = None
     run_shares: dict[str, float] = field(default_factory=dict)
     pairing_coverage: float = 0.0
+    missing_values: int = 0
     newest_row_age_s: float | None = None
     reference_rows: int = 0
     reference_sha256: str = ""
@@ -162,6 +173,7 @@ def evaluate(
         "window_end": float(ts.max()) if n else None,
         "run_shares": shares,
         "pairing_coverage": w.pairing_coverage,
+        "missing_values": w.missing_values,
         "newest_row_age_s": now - float(ts.max()) if n else None,
         "reference_rows": len(w.reference),
         "reference_sha256": hashlib.sha256(ref_ids.encode()).hexdigest(),
@@ -196,6 +208,11 @@ class DriftMetrics:
         self.rows = Gauge(
             "apcl_drift_window_rows", "Paired rows in the current window", registry=reg
         )
+        self.missing = Gauge(
+            "apcl_drift_rows_missing_values",
+            "Recent rows without a monitored value (excluded from the window)",
+            registry=reg,
+        )
         self.coverage = Gauge(
             "apcl_drift_pairing_coverage",
             "Recent non-reference rows whose frame is in the reference",
@@ -229,6 +246,7 @@ class DriftMetrics:
     def update(self, ev: Evaluation, now: float) -> None:
         self.rows.set(ev.n_current)
         self.coverage.set(ev.pairing_coverage)
+        self.missing.set(ev.missing_values)
         self.row_age.set(float("nan") if ev.newest_row_age_s is None else ev.newest_row_age_s)
         self.last_eval.set(now)
         if ev.report is None:
@@ -394,10 +412,11 @@ def tick(
         scores = {c.column: round(c.score, 4) for c in ev.report.columns} if ev.report else {}
         shares = {r: round(s, 3) for r, s in ev.run_shares.items()}
         logger.info(
-            "eval state=%s rows=%d coverage=%.3f shares=%s scores=%s",
+            "eval state=%s rows=%d coverage=%.3f missing=%d shares=%s scores=%s",
             ev.state,
             ev.n_current,
             ev.pairing_coverage,
+            ev.missing_values,
             shares,
             scores,
         )
@@ -415,6 +434,7 @@ def tick(
                 split=args.split,
                 experiment=args.experiment,
                 demo_run_id=args.demo_run_id,
+                source=args.source,
             )
         except Exception:
             logger.exception(
@@ -451,6 +471,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--metrics-port", type=int, default=9108)
     p.add_argument("--experiment", default=EXPERIMENT)
+    p.add_argument(
+        "--source",
+        default="real",
+        choices=["real", "carla", "fixture"],
+        help="MLflow source tag (fixture only in apcl/<track>/smoke-* experiments)",
+    )
     p.add_argument("--demo-run-id", default=None, help="MLflow run id of the demo (tag link)")
     p.add_argument("--mlflow-uri", default=os.getenv("MLFLOW_TRACKING_URI"))
     args = p.parse_args(argv)
@@ -458,6 +484,19 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         p.error(f"--window-rows must be >= {MIN_ROWS} (drift.MIN_ROWS; smaller false-alarms)")
     if not args.mlflow_uri:
         p.error("set --mlflow-uri or MLFLOW_TRACKING_URI")
+    # fail at startup, not on the first state change (which would be retried forever)
+    from src.platform.tracking.mlflow_helpers import (
+        check_tracking_uri,
+        require_experiment_prefix,
+        validate_source,
+    )
+
+    try:
+        check_tracking_uri(args.mlflow_uri)
+        require_experiment_prefix(args.experiment)
+        validate_source(args.source, args.experiment)
+    except ValueError as exc:
+        p.error(str(exc))
     return args
 
 
