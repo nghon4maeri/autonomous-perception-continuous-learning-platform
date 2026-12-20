@@ -215,4 +215,19 @@ def test_settle_must_cover_the_pipeline_delay(tmp_path):
 
 def test_alert_path_delay_excludes_mlflow_confirmation():
     # confirm_evals only delays the MLflow transition run, not the gauge or the alert
-    assert demo.alert_path_delay_s() == 60 + 30 + 15 + 60 + 30
+    assert demo.alert_path_delay_s() == 60 + 30 + 15 + 15 + 60 + 30
+
+
+def test_rfc3339_offsets_and_precision():
+    assert demo._rfc3339("2026-12-20T20:00:00Z") == 1797796800.0
+    assert demo._rfc3339("2026-12-21T03:00:00.123456789+07:00") == pytest.approx(1797796800.123456)
+    assert demo._rfc3339("2026-12-21T03:00:00+07:00") == 1797796800.0
+    assert demo._rfc3339("2026-12-20T20:00:00.5Z") == 1797796800.5
+
+
+def test_alert_without_starts_at_does_not_count_when_a_start_is_required(tmp_path):
+    f = tmp_path / "alerts.jsonl"
+    alert = {"status": "firing", "labels": {"alertname": "APCLInputDrift"}}
+    f.write_text(json.dumps({"received_at": 5.0, "payload": {"alerts": [alert]}}) + "\n")
+    assert demo.alert_times(f, "APCLInputDrift", start=0.0, started_after=0.0) == []
+    assert demo.alert_times(f, "APCLInputDrift", start=0.0) == [5.0]

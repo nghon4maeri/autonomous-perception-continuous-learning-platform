@@ -51,6 +51,7 @@ PIPELINE = {
     "log_monitor_flush_age_s": 60.0,  # log_monitor_service.FLUSH_AGE_S
     "drift_eval_interval_s": 30.0,  # drift_monitor --interval-s default
     "prometheus_scrape_s": 15.0,  # configs/observability/prometheus.yml
+    "rule_evaluation_s": 15.0,  # evaluation_interval, same file
     "rule_for_s": 60.0,  # APCLInputDrift for: 1m
     "alertmanager_group_wait_s": 30.0,  # alertmanager.local.yml
 }
@@ -67,10 +68,24 @@ def alert_path_delay_s() -> float:
 
 
 def _rfc3339(value: str) -> float:
+    """RFC 3339 -> unix seconds; fractional digits beyond microseconds are dropped, the offset
+    ('Z' or +hh:mm) is kept."""
+    import re
     from datetime import datetime
 
-    head, _, frac = value.rstrip("Z").partition(".")
-    return datetime.fromisoformat(f"{head}.{(frac or '0')[:6]}+00:00").timestamp()
+    m = re.fullmatch(r"([^.]+?)(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})", value.strip())
+    if m is None:
+        raise ValueError(f"not an RFC 3339 timestamp: {value!r}")
+    head, frac, tz = m.groups()
+    tz = "+00:00" if tz == "Z" else tz
+    return datetime.fromisoformat(f"{head}.{(frac or '0')[:6]}{tz}").timestamp()
+
+
+def _started_at_or_after(alert: dict, after: float) -> bool:
+    try:
+        return _rfc3339(alert.get("startsAt") or "") >= after
+    except ValueError:
+        return False  # unknown start: cannot prove it is a new alert
 
 
 def alert_times(
@@ -102,7 +117,7 @@ def alert_times(
         if any(
             a.get("status") == "firing"
             and (a.get("labels") or {}).get("alertname") == alertname
-            and (started_after is None or _rfc3339(a.get("startsAt", "")) >= started_after)
+            and (started_after is None or _started_at_or_after(a, started_after))
             for a in alerts
         ):
             times.append(at)
@@ -542,12 +557,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise RuntimeError("injection replay exited early (see replay-injection.log)")
                 time.sleep(2)
             procs.stop("replay-injection")
-            received = alert_times(receiver_file, DRIFT_ALERT, start=t0, started_after=t0)
-            t_alert = received[0] if received else None
             # the log monitor does not flush pending rows on shutdown: wait for its age flush so
             # the row counts below are final; this also covers the last Prometheus scrape
             time.sleep(PIPELINE["log_monitor_flush_age_s"] + PIPELINE["prometheus_scrape_s"])
             t_end = time.time()
+            # read after the wait so an alert that lands after a timeout is not half-reported
+            received = alert_times(receiver_file, DRIFT_ALERT, start=t0, started_after=t0)
+            t_alert = received[0] if received else None
             stages = {
                 "first_injected_row_in_silver": t_silver,
                 "drift_detected_gauge": first_sample(
