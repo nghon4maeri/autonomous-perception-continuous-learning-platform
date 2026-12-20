@@ -45,6 +45,7 @@ def make_server(
     max_file_bytes: int = MAX_FILE_BYTES,
 ) -> ThreadingHTTPServer:
     out = Path(out)
+    allowed_hosts = ALLOWED_HOSTS | {host.strip("[]").lower()}  # the bound address itself
     lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -59,7 +60,9 @@ def make_server(
             self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
-            if self.path == "/healthz":
+            if not self._host_allowed():
+                self._reply(421, "Host must be a loopback name\n")
+            elif self.path == "/healthz":
                 self._reply(200, "ok\n")
             else:
                 self._reply(404, "not found\n")
@@ -70,7 +73,7 @@ def make_server(
             # the attacker. Alertmanager sends Host 127.0.0.1:<port>.
             host = self.headers.get("Host", "")
             name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
-            return name.strip("[]").lower() in ALLOWED_HOSTS
+            return name.strip("[]").lower() in allowed_hosts
 
         def do_POST(self) -> None:  # noqa: N802
             received = clock()

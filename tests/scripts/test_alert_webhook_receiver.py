@@ -176,3 +176,25 @@ def test_serves_ipv6_loopback(tmp_path):
     srv = rx.make_server("::1", 0, tmp_path / "a.jsonl")
     assert srv.address_family == socket.AF_INET6
     srv.server_close()
+
+
+def test_get_also_checks_host(server):
+    import http.client
+
+    url, _ = server
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    conn.request("GET", "/healthz", headers={"Host": f"attacker.example:{port}"})
+    assert conn.getresponse().status == 421
+
+
+def test_bound_loopback_address_is_an_allowed_host(tmp_path):
+    srv = rx.make_server("127.0.0.2", 0, tmp_path / "a.jsonl")
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        url = f"http://127.0.0.2:{srv.server_address[1]}"
+        assert _raw_post(url, json.dumps(ALERT), url.removeprefix("http://")) == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
