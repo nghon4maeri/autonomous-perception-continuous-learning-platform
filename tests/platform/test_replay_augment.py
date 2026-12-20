@@ -198,3 +198,9 @@ def test_factor_one_is_an_identity_for_pixels_and_image_stats(tmp_path):
     back = cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_UNCHANGED)
     assert np.array_equal(back, img)
     assert image_stats(back) == image_stats(img)
+
+
+def test_unencodable_suffix_raises_value_error_not_cv2_error(tmp_path):
+    src = _png(tmp_path, 200)
+    with pytest.raises(ValueError, match="re-encode"):
+        rp.BrightnessAugment(0.5).apply(src.read_bytes(), ".xyz")

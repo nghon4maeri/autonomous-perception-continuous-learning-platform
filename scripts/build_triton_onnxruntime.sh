@@ -47,11 +47,14 @@ for pair in "$FULL@$FULL_DIGEST" "$MIN@$MIN_DIGEST"; do
   docker tag "$ref" "$tag"
 done
 
+# compose.py runs `docker run $FULL bash -c "ls /usr/bin/"` without --rm; those exited containers
+# would pin the full image. Remove only the ones created by this run (snapshot taken first).
+before=$(docker ps -aq --no-trunc | sort)
 cleanup() {
   docker stop "$REG" >/dev/null 2>&1 || true
-  # compose.py runs `docker run $FULL bash -c "ls /usr/bin/"` without --rm; those exited
-  # containers would pin the full image and block its removal.
-  docker ps -aq -f ancestor="$FULL" -f status=exited | xargs -r docker rm >/dev/null
+  comm -13 <(printf '%s\n' "$before") \
+    <(docker ps -aq --no-trunc -f ancestor="$FULL" -f status=exited | sort) |
+    xargs -r docker rm >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -61,14 +64,19 @@ trap cleanup EXIT
 # One-off registry (loopback of the minikube node only) to obtain a repo digest; --rm drops its data.
 docker rm -f "$REG" >/dev/null 2>&1 || true
 docker run -d --rm --name "$REG" -p 127.0.0.1:5001:5000 "$REGISTRY_IMAGE" >/dev/null
+ready=0
 for _ in $(seq 1 30); do
-  minikube ssh -- curl -fs http://127.0.0.1:5001/v2/ >/dev/null 2>&1 && break
+  if minikube ssh -- curl -fs http://127.0.0.1:5001/v2/ >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
   sleep 1
 done
+[ "$ready" = 1 ] || { echo "error: one-off registry not ready after 30 s" >&2; exit 1; }
 docker tag "$NAME" "$LOCAL"
 docker push -q "$LOCAL" >/dev/null
 digest=$(docker inspect "$LOCAL" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
-  grep '^localhost:5001/' | head -1)
+  { grep "^localhost:5001/${NAME%:*}@" || true; } | head -1)
 [ -n "$digest" ] || { echo "error: no localhost:5001 repo digest after push" >&2; exit 1; }
 echo "image: ${LOCAL}@${digest#*@}"
 echo "image id: $(docker inspect "$LOCAL" --format '{{.Id}}')"

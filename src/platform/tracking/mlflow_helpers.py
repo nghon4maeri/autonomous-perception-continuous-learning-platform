@@ -37,8 +37,23 @@ def _sqlite_db_path(uri: str) -> Path | None:
         return None
     if url.get_backend_name().lower() != "sqlite" or url.database in (None, "", ":memory:"):
         return None
+    database = url.database
+    if database.lower().startswith("file:"):
+        # SQLite URI filename (pysqlite passes it to sqlite3 with uri=true): file:<path>,
+        # file:///<path>, file://localhost/<path>; percent-escapes are decoded by SQLite.
+        from urllib.parse import unquote
+
+        rest = database[len("file:") :]
+        if rest.startswith("//"):
+            authority, _, path = rest[2:].partition("/")
+            if authority not in ("", "localhost"):
+                return None  # remote authority: SQLite refuses it
+            rest = "/" + path
+        database = unquote(rest.split("?", 1)[0].split("#", 1)[0])
+        if database in ("", ":memory:"):
+            return None
     # relative -> CWD; symlinks followed; no "~" expansion (SQLAlchemy does not expand it)
-    return Path(url.database).resolve()
+    return Path(database).resolve()
 
 
 def resolve_tracking_uri() -> str:
@@ -250,7 +265,7 @@ def start_apcl_run(
 
 def archive_run(run_id: str) -> None:
     """Archive a run instead of deleting it (mlflow-tracking rules: never delete)."""
-    client = MlflowClient()
+    client = MlflowClient(tracking_uri=resolve_tracking_uri())
     client.set_tag(run_id, "archived", "true")
     logger.info("Run %s archived.", run_id)
 

@@ -291,3 +291,64 @@ def test_create_promotion_run_refuses_repo_sqlite(tmp_path, monkeypatch):
             carla_pass=True,
             rollback_artifact_path=str(rollback),
         )
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "sqlite:///file:{db}?uri=true",
+        "sqlite:///file://{db}?mode=ro&uri=true",
+        "sqlite:///file://localhost{db}?uri=true",
+        "sqlite:///file:{quoted}?uri=true",
+    ],
+)
+def test_tracking_uri_rejects_sqlite_file_uri_forms(template, monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    quoted = str(REPO_MLFLOW_DB).replace("mlflow.db", "mlflow%2Edb")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", template.format(db=REPO_MLFLOW_DB, quoted=quoted))
+    with pytest.raises(ValueError, match="single writer"):
+        resolve_tracking_uri()
+
+
+def test_tracking_uri_rejects_relative_sqlite_file_uri(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.chdir(REPO_MLFLOW_DB.parents[1])
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///file:mlruns/mlflow.db?uri=true")
+    with pytest.raises(ValueError, match="single writer"):
+        resolve_tracking_uri()
+
+
+def test_tracking_uri_allows_file_uri_elsewhere(tmp_path, monkeypatch):
+    from src.platform.tracking.mlflow_helpers import resolve_tracking_uri
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    uri = f"sqlite:///file:{tmp_path / 'other.db'}?uri=true"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    assert resolve_tracking_uri() == uri
+
+
+def test_archive_run_refuses_repo_sqlite(monkeypatch):
+    from src.platform.tracking.mlflow_helpers import REPO_MLFLOW_DB, archive_run
+
+    monkeypatch.delenv("APCL_ALLOW_DIRECT_SQLITE", raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_MLFLOW_DB}")
+    with pytest.raises(ValueError, match="single writer"):
+        archive_run("0" * 32)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "sqlite:///file://otherhost/x.db?uri=true",
+        "sqlite:///file::memory:?uri=true",
+        "sqlite:///file:?mode=memory&uri=true",
+    ],
+)
+def test_sqlite_file_uri_remote_or_memory_is_not_a_local_file(uri):
+    from src.platform.tracking.mlflow_helpers import _sqlite_db_path
+
+    assert _sqlite_db_path(uri) is None

@@ -229,7 +229,10 @@ class BrightnessAugment:
         out[colour] = np.clip(scaled, 0, np.iinfo(img.dtype).max).astype(img.dtype)
         ext = suffix.lower() if suffix else ".png"
         params = [cv2.IMWRITE_JPEG_QUALITY, 100] if ext in (".jpg", ".jpeg") else []
-        ok, buf = cv2.imencode(ext, out, params)
+        try:
+            ok, buf = cv2.imencode(ext, out, params)
+        except cv2.error as exc:  # e.g. no encoder for the suffix
+            raise ValueError(f"cannot re-encode augmented image as {suffix!r}: {exc}") from exc
         if not ok:
             raise ValueError(f"cannot re-encode augmented image as {suffix!r}")
         return buf.tobytes()
