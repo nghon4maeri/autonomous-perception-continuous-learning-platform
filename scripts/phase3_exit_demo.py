@@ -561,8 +561,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             # the row counts below are final; this also covers the last Prometheus scrape
             time.sleep(PIPELINE["log_monitor_flush_age_s"] + PIPELINE["prometheus_scrape_s"])
             t_end = time.time()
-            # read after the wait so an alert that lands after a timeout is not half-reported
-            received = alert_times(receiver_file, DRIFT_ALERT, start=t0, started_after=t0)
+            # read after the wait (stages and alert from the same view), but an alert after the
+            # injection deadline does not count: --inject-timeout-s caps a passing run
+            received = alert_times(
+                receiver_file, DRIFT_ALERT, start=t0, end=deadline, started_after=t0
+            )
             t_alert = received[0] if received else None
             stages = {
                 "first_injected_row_in_silver": t_silver,
