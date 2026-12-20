@@ -149,7 +149,12 @@ def test_alert_times_skips_a_partially_written_last_line(tmp_path):
 
 
 def test_demo_passes_only_with_an_evaluated_quiet_control_and_an_alert():
-    ok = {"time_to_alert_s": 180.0, "control_drift_alerts": 0, "control_max_drift_score": 0.0}
+    ok = {
+        "time_to_alert_s": 180.0,
+        "control_drift_alerts": 0,
+        "control_max_drift_score": 0.0,
+        "control_max_drift_detected": 0.0,
+    }
     assert demo.demo_passed(ok)
     assert not demo.demo_passed({**ok, "control_max_drift_score": None})  # never evaluated
     assert not demo.demo_passed({**ok, "control_drift_alerts": 1})
@@ -167,3 +172,47 @@ def test_sigterm_becomes_keyboard_interrupt():
     finally:
         signal.signal(signal.SIGTERM, old)
         signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+
+def test_alert_times_can_require_the_alert_to_start_after_a_time(tmp_path):
+    """A firing alert re-sent by Alertmanager (leftover from an earlier phase or run) has an old
+    startsAt; it must not count as the injection alert."""
+    f = tmp_path / "alerts.jsonl"
+
+    def rec(at, starts):
+        alert = {"status": "firing", "startsAt": starts, "labels": {"alertname": "APCLInputDrift"}}
+        return json.dumps({"received_at": at, "payload": {"status": "firing", "alerts": [alert]}})
+
+    # 1797796800 = 2026-12-20T20:00:00Z
+    f.write_text(
+        rec(1797796900.0, "2026-12-20T19:55:00.5Z")
+        + "\n"
+        + rec(1797797000.0, "2026-12-20T20:01:00.123456789Z")
+        + "\n"
+    )
+    assert demo.alert_times(f, "APCLInputDrift", start=0.0) == [1797796900.0, 1797797000.0]
+    assert demo.alert_times(f, "APCLInputDrift", start=0.0, started_after=1797796800.0) == [
+        1797797000.0
+    ]
+
+
+def test_demo_fails_when_drift_was_detected_during_control():
+    ok = {
+        "time_to_alert_s": 180.0,
+        "control_drift_alerts": 0,
+        "control_max_drift_score": 0.0,
+        "control_max_drift_detected": 0.0,
+    }
+    assert demo.demo_passed(ok)
+    assert not demo.demo_passed({**ok, "control_max_drift_detected": 1.0})
+
+
+def test_settle_must_cover_the_pipeline_delay(tmp_path):
+    with pytest.raises(SystemExit):
+        demo.parse_args(["--root", str(tmp_path), "--settle-s", "60"])
+    assert demo.parse_args(["--root", str(tmp_path)]).settle_s >= demo.alert_path_delay_s()
+
+
+def test_alert_path_delay_excludes_mlflow_confirmation():
+    # confirm_evals only delays the MLflow transition run, not the gauge or the alert
+    assert demo.alert_path_delay_s() == 60 + 30 + 15 + 60 + 30

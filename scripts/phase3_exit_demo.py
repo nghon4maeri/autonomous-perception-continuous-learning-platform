@@ -50,18 +50,40 @@ RECEIVER_PORT = 9095
 PIPELINE = {
     "log_monitor_flush_age_s": 60.0,  # log_monitor_service.FLUSH_AGE_S
     "drift_eval_interval_s": 30.0,  # drift_monitor --interval-s default
-    "drift_confirm_evals": 2,  # drift_monitor --confirm-evals default
     "prometheus_scrape_s": 15.0,  # configs/observability/prometheus.yml
     "rule_for_s": 60.0,  # APCLInputDrift for: 1m
     "alertmanager_group_wait_s": 30.0,  # alertmanager.local.yml
 }
+# Delays only the drift report (MLflow transition run), not the gauge or the alert.
+DRIFT_CONFIRM_EVALS = 2  # drift_monitor --confirm-evals default
+
+
+def alert_path_delay_s() -> float:
+    """Upper bound of the configured delays between a drifted row and the receiver."""
+    return float(sum(PIPELINE.values()))
 
 
 # --------------------------------------------------------------------------- pure helpers
 
 
-def alert_times(path: Path, alertname: str, *, start: float, end: float = math.inf) -> list[float]:
-    """``received_at`` of receiver lines in [start, end] holding a firing ``alertname``."""
+def _rfc3339(value: str) -> float:
+    from datetime import datetime
+
+    head, _, frac = value.rstrip("Z").partition(".")
+    return datetime.fromisoformat(f"{head}.{(frac or '0')[:6]}+00:00").timestamp()
+
+
+def alert_times(
+    path: Path,
+    alertname: str,
+    *,
+    start: float,
+    end: float = math.inf,
+    started_after: float | None = None,
+) -> list[float]:
+    """``received_at`` of receiver lines in [start, end] holding a firing ``alertname``; with
+    ``started_after``, only alerts whose Alertmanager ``startsAt`` is at/after it (a re-sent
+    notification of an alert that began earlier does not count)."""
     path = Path(path)
     if not path.exists():
         return []
@@ -78,7 +100,9 @@ def alert_times(path: Path, alertname: str, *, start: float, end: float = math.i
             continue
         alerts = (rec.get("payload") or {}).get("alerts") or []
         if any(
-            a.get("status") == "firing" and (a.get("labels") or {}).get("alertname") == alertname
+            a.get("status") == "firing"
+            and (a.get("labels") or {}).get("alertname") == alertname
+            and (started_after is None or _rfc3339(a.get("startsAt", "")) >= started_after)
             for a in alerts
         ):
             times.append(at)
@@ -145,6 +169,7 @@ def demo_passed(summary: dict) -> bool:
         summary.get("time_to_alert_s") is not None
         and summary.get("control_drift_alerts") == 0
         and summary.get("control_max_drift_score") is not None
+        and summary.get("control_max_drift_detected") == 0
     )
 
 
@@ -202,6 +227,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             parse_augment(getattr(args, name))
         except ValueError as exc:
             p.error(f"--{name}: {exc}")
+    if args.settle_s < alert_path_delay_s():
+        p.error(
+            f"--settle-s must be >= {alert_path_delay_s():.0f} (configured alert-path delay), "
+            "otherwise a control-phase alert could arrive during the injection"
+        )
     if args.control_loops < 1:
         p.error("--control-loops must be >= 1")
     return args
@@ -290,6 +320,12 @@ def port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def active_alerts(alertname: str) -> list[dict]:
+    qs = urllib.parse.urlencode({"filter": f'alertname="{alertname}"', "active": "true"})
+    with urllib.request.urlopen(f"{ALERTMANAGER}/api/v2/alerts?{qs}", timeout=5) as r:  # noqa: S310
+        return json.load(r)
+
+
 def wait_for(cond: Callable[[], bool], timeout: float, interval: float = 2.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -320,6 +356,8 @@ class SilverWatch:
         df = self.cache.rows(utc_dts(time.time()))
         if df.empty:
             return 0
+        if "status" in df.columns:
+            df = df[df["status"] == "ok"]  # the rows the drift monitor can use
         return int(df["request_id"].astype(str).str.startswith(run_id + "/").sum())
 
 
@@ -347,10 +385,11 @@ def _git_commit() -> str:
     return _git("rev-parse", "HEAD") or "unknown"
 
 
-def _git_dirty() -> str:
-    """'true' when tracked files differ from HEAD (the run used uncommitted code)."""
-    status = _git("status", "--porcelain", "--untracked-files=no")
-    return "unknown" if status is None else str(bool(status)).lower()
+def _git_status() -> str:
+    """``git status --porcelain`` (untracked included, ignored excluded), truncated: '' means
+    the run used exactly ``git_commit``."""
+    status = _git("status", "--porcelain")
+    return "unknown" if status is None else status[:500]
 
 
 def preflight(args: argparse.Namespace) -> None:
@@ -376,6 +415,10 @@ def preflight(args: argparse.Namespace) -> None:
     for port in (8080, 9108, 9109, RECEIVER_PORT):
         if port_open("127.0.0.1", port):
             problems.append(f"127.0.0.1:{port} already in use (stop the old process first)")
+    if not problems and active_alerts(DRIFT_ALERT):
+        problems.append(
+            f"{DRIFT_ALERT} is still active in Alertmanager (earlier run); wait until it resolves"
+        )
     if problems:
         raise SystemExit("preflight failed:\n  " + "\n  ".join(problems))
 
@@ -417,7 +460,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "sequences": ",".join(args.sequence) or "all(local-dev)",
                 "model_version": args.model_version,
                 "git_commit": _git_commit(),
-                "git_dirty": _git_dirty(),
+                "git_status": _git_status() or "clean",
+                "drift.confirm_evals": DRIFT_CONFIRM_EVALS,
                 # drift monitor runs with its defaults (see drift_monitor._parse_args)
                 "drift.window_rows": 1000,
                 "drift.max_age_s": 600,
@@ -492,16 +536,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         t_silver = time.time()
                 except Exception:  # noqa: BLE001 (an S3 hiccup must not abort the measurement)
                     logger.exception("Silver poll failed; retrying")
-                if alert_times(receiver_file, DRIFT_ALERT, start=t0):
+                if alert_times(receiver_file, DRIFT_ALERT, start=t0, started_after=t0):
                     break
                 if inj.poll() is not None:
                     raise RuntimeError("injection replay exited early (see replay-injection.log)")
                 time.sleep(2)
             procs.stop("replay-injection")
-            t_end = time.time()
-            received = alert_times(receiver_file, DRIFT_ALERT, start=t0)
+            received = alert_times(receiver_file, DRIFT_ALERT, start=t0, started_after=t0)
             t_alert = received[0] if received else None
-            time.sleep(PIPELINE["prometheus_scrape_s"] + 5)  # last scrape before reading it back
+            # the log monitor does not flush pending rows on shutdown: wait for its age flush so
+            # the row counts below are final; this also covers the last Prometheus scrape
+            time.sleep(PIPELINE["log_monitor_flush_age_s"] + PIPELINE["prometheus_scrape_s"])
+            t_end = time.time()
             stages = {
                 "first_injected_row_in_silver": t_silver,
                 "drift_detected_gauge": first_sample(
