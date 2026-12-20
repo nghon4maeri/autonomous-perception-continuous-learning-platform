@@ -70,6 +70,16 @@ DEFAULT_LATENCY_FLOOR_MS = 100.0
 # rows) and the re-delivery after a crash. Files per dt are merged later by compaction.
 FLUSH_ROWS = 10_000
 FLUSH_AGE_S = 60.0
+# every flag AnomalyDetector.flags can emit (pre-created as Prometheus series)
+KNOWN_FLAGS = (
+    "status_error",
+    "latency_budget",
+    "latency_spike",
+    "brightness",
+    "blur",
+    "vlm_hazard",
+    "vlm_ood",
+)
 
 COLUMNS = [
     "request_id", "timestamp", "dt", "model", "model_version", "latency_ms", "status",
@@ -245,6 +255,7 @@ class BatchResult:
     invalid: int = 0
     duplicates: int = 0
     anomalies: int = 0
+    flag_counts: dict[str, int] = field(default_factory=dict)
 
 
 def object_key(prefix: str, dt: str, partition: int, first: int, last: int) -> str:
@@ -335,6 +346,8 @@ class LogMonitor:
             row = _flatten(msg, rec)
             row["anomalies"] = self.anomaly.flags(row)
             res.anomalies += bool(row["anomalies"])
+            for flag in row["anomalies"]:
+                res.flag_counts[flag] = res.flag_counts.get(flag, 0) + 1
             if row["anomalies"]:
                 logger.debug("flags %s for %s", row["anomalies"], row["request_id"])
             if self.alerter is not None:
@@ -380,15 +393,24 @@ class RunStats:
 
 
 def run_consumer(
-    consumer: Any, monitor: LogMonitor, *, batch_size: int = 500, batch_timeout_s: float = 1.0,
-    flush_rows: int = FLUSH_ROWS, flush_age_s: float = FLUSH_AGE_S, max_polls: int | None = None,
+    consumer: Any,
+    monitor: LogMonitor,
+    *,
+    batch_size: int = 500,
+    batch_timeout_s: float = 1.0,
+    flush_rows: int = FLUSH_ROWS,
+    flush_age_s: float = FLUSH_AGE_S,
+    max_polls: int | None = None,
     clock: Callable[[], float] = time.monotonic,
+    metrics: Any = None,
+    wall_clock: Callable[[], float] = time.time,
 ) -> RunStats:
     """Poll ``consumer`` (confluent_kafka.Consumer-like: consume/commit), accumulate records and
     flush (write + commit) when ``flush_rows`` are pending or the oldest pending record is
     ``flush_age_s`` old; pending records are flushed when ``max_polls`` ends the loop.
     ``batch_size``/``batch_timeout_s`` are per poll. A failing write propagates without
-    committing, so the pending records are re-delivered (at-least-once)."""
+    committing, so the pending records are re-delivered (at-least-once). ``metrics``
+    (``LogMonitorMetrics``) counts a batch only after its commit."""
     if flush_rows < 1 or flush_age_s < 0:
         raise ValueError("flush_rows must be >= 1 and flush_age_s >= 0")
     stats = RunStats()
@@ -399,6 +421,11 @@ def run_consumer(
         nonlocal pending, first_at
         res = monitor.process_batch(pending)
         consumer.commit(asynchronous=False)
+        if metrics is not None:
+            try:  # telemetry never breaks the write/commit flow
+                metrics.observe_flush(res, wall_clock())
+            except Exception:
+                logger.exception("metrics update failed")
         stats.batches += 1
         stats.rows += res.rows
         stats.invalid += res.invalid
@@ -466,6 +493,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--alert-window", type=float, default=300.0, help="seconds")
     p.add_argument("--alert-rate", type=float, default=0.05)
     p.add_argument("--alert-min-requests", type=int, default=200)
+    p.add_argument(
+        "--metrics-port",
+        type=int,
+        default=None,
+        help="serve Prometheus /metrics on this port (default: off)",
+    )
+    p.add_argument("--metrics-host", default="127.0.0.1")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     import yaml
@@ -480,6 +514,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         LocalObjectStore(args.store.split(":", 1)[1]) if args.store.startswith("local:")
         else S3ObjectStore()
     )
+    metrics = None
+    if args.metrics_port is not None:
+        from prometheus_client import start_http_server
+
+        from src.platform.observability.metrics import LogMonitorMetrics
+
+        metrics = LogMonitorMetrics(flags=KNOWN_FLAGS)
+        start_http_server(args.metrics_port, addr=args.metrics_host, registry=metrics.registry)
+        logger.info("metrics on http://%s:%d/metrics", args.metrics_host, args.metrics_port)
     from confluent_kafka import Consumer
 
     consumer = Consumer({
@@ -504,7 +547,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         run_consumer(consumer, monitor, batch_size=args.batch_size,
                      batch_timeout_s=args.batch_timeout, flush_rows=args.flush_rows,
-                     flush_age_s=args.flush_age)
+                     flush_age_s=args.flush_age, metrics=metrics)
     except KeyboardInterrupt:
         pass
     finally:

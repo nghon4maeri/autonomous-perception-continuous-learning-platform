@@ -7,10 +7,23 @@
   (``queue_full`` | ``kafka_error`` | ``invalid`` | ``kafka_delivery``).
 - ``apcl_gateway_log_queue_depth``: messages waiting in the gateway's bounded log queue.
 
+Log monitor (``LogMonitorMetrics``, counted only after a batch is written and committed, so a
+re-delivered batch is not counted twice):
+
+- ``apcl_log_monitor_rows_total``, ``apcl_log_monitor_flagged_rows_total``: stored rows, and
+  stored rows with at least one anomaly flag.
+- ``apcl_log_monitor_flags_total{flag}``: per-flag counts (a row may carry several flags); the
+  ``latency_spike`` share is ``rate(..{flag="latency_spike"}[5m]) / rate(rows_total[5m])``.
+- ``apcl_log_monitor_{invalid,duplicates,flushes}_total``,
+  ``apcl_log_monitor_last_flush_timestamp_seconds``.
+
 Each ``InferenceMetrics`` owns a registry (default: a fresh one), so tests never share state.
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -20,6 +33,9 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+
+if TYPE_CHECKING:
+    from src.platform.monitoring.log_monitor_service import BatchResult
 
 # 1 ms .. 2.5 s: covers GPU (~2 ms forward) to CPU (~20-30 ms) plus decode/network overhead.
 LATENCY_BUCKETS_S = (
@@ -50,3 +66,46 @@ class InferenceMetrics:
     def render(self) -> tuple[bytes, str]:
         """Prometheus text exposition and its content type."""
         return generate_latest(self.registry), CONTENT_TYPE_LATEST
+
+
+class LogMonitorMetrics:
+    """Log monitor counters (see the module docstring). ``flags`` are pre-created at 0 so
+    ``rate()`` sees the first increment and dashboards show 0 instead of "no data"."""
+
+    def __init__(
+        self, registry: CollectorRegistry | None = None, flags: Sequence[str] = ()
+    ) -> None:
+        self.registry = registry if registry is not None else CollectorRegistry()
+        reg = self.registry
+        self.rows = Counter("apcl_log_monitor_rows", "Rows written to Silver.", registry=reg)
+        self.flagged_rows = Counter(
+            "apcl_log_monitor_flagged_rows", "Stored rows with >= 1 anomaly flag.", registry=reg
+        )
+        self.flags = Counter(
+            "apcl_log_monitor_flags", "Anomaly flags on stored rows.", ["flag"], registry=reg
+        )
+        for flag in flags:
+            self.flags.labels(flag=flag).inc(0)
+        self.invalid = Counter("apcl_log_monitor_invalid", "Invalid log records.", registry=reg)
+        self.duplicates = Counter(
+            "apcl_log_monitor_duplicates", "Duplicate request ids in a batch.", registry=reg
+        )
+        self.flushes = Counter(
+            "apcl_log_monitor_flushes", "Batches written and committed.", registry=reg
+        )
+        self.last_flush = Gauge(
+            "apcl_log_monitor_last_flush_timestamp_seconds",
+            "Unix time of the last flush.",
+            registry=reg,
+        )
+
+    def observe_flush(self, result: BatchResult, now: float) -> None:
+        """Count one committed ``BatchResult`` (log_monitor_service)."""
+        self.rows.inc(result.rows)
+        self.flagged_rows.inc(result.anomalies)
+        for flag, n in result.flag_counts.items():
+            self.flags.labels(flag=flag).inc(n)
+        self.invalid.inc(result.invalid)
+        self.duplicates.inc(result.duplicates)
+        self.flushes.inc()
+        self.last_flush.set(now)

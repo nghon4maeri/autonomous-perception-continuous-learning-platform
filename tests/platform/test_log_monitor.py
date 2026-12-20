@@ -291,3 +291,120 @@ def test_s3_store_compaction_deletes_inputs():
     res = compact_dt(store, "2026-12-18", today="2026-12-19")
     assert [k for _, k in s3.objects] == res.outputs
     assert sorted(read_logs(store)["request_id"]) == ["a", "b"]
+
+
+# ------------------------------------------------------------------ Prometheus metrics
+
+
+def test_run_consumer_exports_metrics_only_after_commit(tmp_path):
+    from prometheus_client import CollectorRegistry
+
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    reg = CollectorRegistry()
+    metrics = LogMonitorMetrics(reg)
+    mon, _ = _monitor(tmp_path, latency_budget_ms=1.0)  # every GOOD row (12.5 ms) is flagged
+    batches = [[
+        _KMsg(0, 0, json.dumps(_log("a")).encode()),
+        _KMsg(0, 1, json.dumps(_log("a")).encode()),  # duplicate
+        _KMsg(0, 2, b"not json"),
+        _KMsg(0, 3, json.dumps(_log("b")).encode()),
+    ]]
+    run_consumer(FakeConsumer(batches), mon, batch_size=10, batch_timeout_s=0.01, flush_rows=1,
+                 max_polls=1, metrics=metrics, wall_clock=lambda: 1234.0)
+    get = reg.get_sample_value
+    assert get("apcl_log_monitor_rows_total") == 2
+    assert get("apcl_log_monitor_flags_total", {"flag": "latency_budget"}) == 2
+    assert get("apcl_log_monitor_flagged_rows_total") == 2
+    assert get("apcl_log_monitor_invalid_total") == 1
+    assert get("apcl_log_monitor_duplicates_total") == 1
+    assert get("apcl_log_monitor_flushes_total") == 1
+    assert get("apcl_log_monitor_last_flush_timestamp_seconds") == 1234.0
+
+
+def test_failed_write_does_not_count_metrics(tmp_path):
+    from prometheus_client import CollectorRegistry
+
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    class FailingStore(LocalObjectStore):
+        def put(self, key, data):
+            raise OSError("minio down")
+
+    reg = CollectorRegistry()
+    mon = LogMonitor(FailingStore(tmp_path / "s"), AnomalyDetector(AnomalyConfig()))
+    consumer = FakeConsumer([[_KMsg(0, 0, json.dumps(_log("a")).encode())]])
+    with pytest.raises(OSError):
+        run_consumer(consumer, mon, batch_size=10, batch_timeout_s=0.01, max_polls=1,
+                     metrics=LogMonitorMetrics(reg))
+    assert reg.get_sample_value("apcl_log_monitor_rows_total") == 0
+    assert reg.get_sample_value("apcl_log_monitor_flushes_total") == 0
+
+
+def test_failed_commit_does_not_count_metrics(tmp_path):
+    from prometheus_client import CollectorRegistry
+
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    class CommitFails(FakeConsumer):
+        def commit(self, asynchronous=True):
+            raise RuntimeError("broker gone")
+
+    reg = CollectorRegistry()
+    mon, _ = _monitor(tmp_path)
+    with pytest.raises(RuntimeError):
+        run_consumer(CommitFails([[_KMsg(0, 0, json.dumps(_log("a")).encode())]]), mon,
+                     batch_size=10, batch_timeout_s=0.01, max_polls=1,
+                     metrics=LogMonitorMetrics(reg))
+    assert reg.get_sample_value("apcl_log_monitor_rows_total") == 0
+
+
+def test_metrics_count_every_flag_of_a_row_and_precreate_known_flags(tmp_path):
+    from prometheus_client import CollectorRegistry
+
+    from src.platform.monitoring.log_monitor_service import KNOWN_FLAGS
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    reg = CollectorRegistry()
+    metrics = LogMonitorMetrics(reg, flags=KNOWN_FLAGS)
+    assert reg.get_sample_value("apcl_log_monitor_flags_total", {"flag": "latency_spike"}) == 0
+    mon, _ = _monitor(tmp_path, latency_budget_ms=1.0)
+    bad = _log("a", status="error")
+    run_consumer(FakeConsumer([[_KMsg(0, 0, json.dumps(bad).encode())]]), mon, batch_size=10,
+                 batch_timeout_s=0.01, max_polls=1, metrics=metrics)
+    get = reg.get_sample_value
+    flags = {f: get("apcl_log_monitor_flags_total", {"flag": f}) for f in KNOWN_FLAGS}
+    assert sum(flags.values()) >= 2 and flags["status_error"] == 1
+    assert get("apcl_log_monitor_flagged_rows_total") == 1
+
+
+def test_a_broken_metrics_object_does_not_break_the_consumer(tmp_path):
+    class Broken:
+        def observe_flush(self, result, now):
+            raise ValueError("bad label")
+
+    mon, store = _monitor(tmp_path)
+    consumer = FakeConsumer([[_KMsg(0, 0, json.dumps(_log("a")).encode())]])
+    stats = run_consumer(consumer, mon, batch_size=10, batch_timeout_s=0.01, max_polls=1,
+                         metrics=Broken())
+    assert consumer.commits == 1 and stats.rows == 1
+
+
+def test_log_monitor_metrics_are_served_over_http():
+    import urllib.request
+
+    from prometheus_client import start_http_server
+
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    metrics = LogMonitorMetrics(flags=("latency_spike",))
+    server, thread = start_http_server(0, addr="127.0.0.1", registry=metrics.registry)
+    try:
+        port = server.server_address[1]
+        body = urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5).read()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    text = body.decode()
+    assert 'apcl_log_monitor_flags_total{flag="latency_spike"} 0.0' in text
+    assert "apcl_log_monitor_rows_total 0.0" in text
