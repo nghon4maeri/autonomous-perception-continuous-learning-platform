@@ -1,0 +1,76 @@
+# Prometheus alert rules for input drift (Phase 3 exit demo, the design notes).
+# Metric names: src/platform/monitoring/drift_monitor.py (job "drift-monitor") and
+# src/platform/observability/metrics.py LogMonitorMetrics (job "log-monitor").
+# Unit tests: configs/observability/alerts/tests/apcl-drift.rules.test.yml (scripts/validate_alerts.sh).
+#
+# Why the extra conditions on APCLInputDrift: the monitor already sets detected=0 when its window
+# is unknown, but a frozen exporter (process hung, gauges kept) must not keep the alert firing,
+# so the rule also requires a full window (>= drift.MIN_ROWS = 1000) and an evaluation in the
+# last 120 s (4 x the default 30 s --interval-s; assumes a Prometheus scrape interval <= 30 s).
+# Thresholds are operating choices, not measurements.
+# All rules use severity warning/critical: configs/observability/alertmanager.yml routes only
+# those two (an "info" alert would be posted as [WARNING] anyway).
+groups:
+  - name: apcl-drift
+    rules:
+      - alert: APCLInputDrift
+        expr: |
+          max by (column) (apcl_drift_detected{job="drift-monitor"}) == 1
+            and on () (max(apcl_drift_window_rows{job="drift-monitor"}) >= 1000)
+            and on () (time() - max(apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}) < 120)
+        for: 1m
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'Input drift on {{ $labels.column }} (frame-paired window vs reference replay)'
+          description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
+      - alert: APCLDriftMonitorStale
+        expr: time() - max(apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}) > 120
+        for: 1m
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'Drift monitor has not evaluated for more than 120 s'
+      - alert: APCLDriftMonitorAbsent
+        # series go stale ~5 min after scraping stops, then the rules above see nothing;
+        # also covers a drift-monitor job missing from the scrape config (no `up` series)
+        expr: absent(apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"})
+        for: 5m
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'No drift-monitor metrics in Prometheus for 5 m (exporter gone or not scraped)'
+      - alert: APCLDriftMonitorDown
+        expr: up{job="drift-monitor"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'Prometheus cannot scrape the drift monitor'
+      - alert: APCLDriftEvalErrors
+        expr: increase(apcl_drift_eval_errors_total{job="drift-monitor"}[10m]) > 2
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'Drift monitor evaluations are failing (Silver read or Evidently errors)'
+      - alert: APCLDriftNoEvaluableWindow
+        expr: max(apcl_drift_state{job="drift-monitor", state="unknown"}) == 1
+        for: 30m
+        labels:
+          severity: warning
+          service: drift-monitor
+        annotations:
+          summary: 'Drift monitor has had no full frame-paired window for 30 m (no traffic, or reference run not found)'
+      - alert: APCLLogMonitorDown
+        expr: up{job="log-monitor"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: log-monitor
+        annotations:
+          summary: 'Prometheus cannot scrape the log monitor'

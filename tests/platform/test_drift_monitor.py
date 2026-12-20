@@ -421,3 +421,26 @@ def test_tick_keeps_drift_gauges_when_mlflow_fails_and_retries(monkeypatch):
     assert tr.logged is None
     dm.tick(cache, m, tr, _args(window_rows=1000), now=3090)
     assert tr.logged == "drift" and tr.retry_at == 0.0
+
+
+def test_drift_alert_rules_reference_only_exported_series():
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    from src.platform.monitoring.log_monitor_service import KNOWN_FLAGS
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    root = Path(__file__).resolve().parents[2]
+    rules = yaml.safe_load((root / "configs/observability/alerts/apcl-drift.rules.yml").read_text())
+    exprs = " ".join(r["expr"] for g in rules["groups"] for r in g["rules"])
+    used = set(re.findall(r"\bapcl_[a-z_]+", exprs))
+    reg = CollectorRegistry()
+    dm.DriftMetrics(registry=reg)
+    LogMonitorMetrics(reg, flags=KNOWN_FLAGS)
+    exported = {s.name for fam in reg.collect() for s in fam.samples}
+    assert used and used <= exported, used - exported
+    for g in rules["groups"]:
+        for r in g["rules"]:
+            assert r["labels"]["severity"] in {"warning", "critical"}  # alertmanager.yml routes

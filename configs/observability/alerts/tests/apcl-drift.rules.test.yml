@@ -1,0 +1,196 @@
+# promtool unit tests for ../apcl-drift.rules.yml (run by scripts/validate_alerts.sh).
+# Series values '0+60x10' at a 1m interval equal the sample time in seconds, i.e. a monitor
+# that evaluates every minute; '0x10' is a frozen exporter.
+rule_files:
+  - ../apcl-drift.rules.yml
+evaluation_interval: 30s
+
+tests:
+  - name: drift fires after 1m with a full, fresh window
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_detected{job="drift-monitor", column="brightness"}'
+        values: '0 0 1 1 1 1 1'
+      - series: 'apcl_drift_detected{job="drift-monitor", column="blur_score"}'
+        values: '0 0 0 0 0 0 0'
+      - series: 'apcl_drift_window_rows{job="drift-monitor"}'
+        values: '1000x6'
+      - series: 'apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}'
+        values: '0+60x6'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: APCLInputDrift
+        exp_alerts: []  # pending: detected since 2m, for: 1m not reached
+      - eval_time: 3m30s
+        alertname: APCLInputDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+              column: brightness
+            exp_annotations:
+              summary: 'Input drift on brightness (frame-paired window vs reference replay)'
+              description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
+      - eval_time: 3m30s
+        alertname: APCLDriftMonitorStale
+        exp_alerts: []
+
+  - name: no drift alert when the window is too small
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_detected{job="drift-monitor", column="brightness"}'
+        values: '1x6'
+      - series: 'apcl_drift_window_rows{job="drift-monitor"}'
+        values: '999x6'
+      - series: 'apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}'
+        values: '0+60x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: APCLInputDrift
+        exp_alerts: []
+
+  - name: frozen exporter stops the drift alert and raises the stale alert
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_detected{job="drift-monitor", column="brightness"}'
+        values: '1x8'
+      - series: 'apcl_drift_window_rows{job="drift-monitor"}'
+        values: '1000x8'
+      - series: 'apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: APCLInputDrift
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: APCLDriftMonitorStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+            exp_annotations:
+              summary: 'Drift monitor has not evaluated for more than 120 s'
+
+  - name: no-drift control stays silent
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_detected{job="drift-monitor", column="brightness"}'
+        values: '0x10'
+      - series: 'apcl_drift_window_rows{job="drift-monitor"}'
+        values: '1000x10'
+      - series: 'apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}'
+        values: '0+60x10'
+      - series: 'apcl_drift_state{job="drift-monitor", state="unknown"}'
+        values: '0x10'
+      - series: 'up{job="drift-monitor"}'
+        values: '1x10'
+      - series: 'up{job="log-monitor"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: APCLInputDrift
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: APCLDriftMonitorDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: APCLLogMonitorDown
+        exp_alerts: []
+
+  - name: scrape targets down
+    interval: 1m
+    input_series:
+      - series: 'up{job="drift-monitor", instance="127.0.0.1:9108"}'
+        values: '0x4'
+      - series: 'up{job="log-monitor", instance="127.0.0.1:9109"}'
+        values: '0x4'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: APCLDriftMonitorDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+              job: drift-monitor
+              instance: 127.0.0.1:9108
+            exp_annotations:
+              summary: 'Prometheus cannot scrape the drift monitor'
+      - eval_time: 3m
+        alertname: APCLLogMonitorDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: log-monitor
+              job: log-monitor
+              instance: 127.0.0.1:9109
+            exp_annotations:
+              summary: 'Prometheus cannot scrape the log monitor'
+
+  - name: repeated evaluation errors
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_eval_errors_total{job="drift-monitor"}'
+        values: '0 1 2 3 4 5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: APCLDriftEvalErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+              job: drift-monitor
+            exp_annotations:
+              summary: 'Drift monitor evaluations are failing (Silver read or Evidently errors)'
+
+  - name: vanished exporter raises the absent alert after 5m
+    interval: 1m
+    input_series:
+      - series: 'up{job="gateway"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: APCLDriftMonitorAbsent
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: APCLDriftMonitorAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+              job: drift-monitor
+            exp_annotations:
+              summary: 'No drift-monitor metrics in Prometheus for 5 m (exporter gone or not scraped)'
+
+  - name: window of exactly 1000 rows is full; unknown state for 30m is reported
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_detected{job="drift-monitor", column="brightness"}'
+        values: '1x40'
+      - series: 'apcl_drift_window_rows{job="drift-monitor"}'
+        values: '1000x40'
+      - series: 'apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}'
+        values: '0+60x40'
+      - series: 'apcl_drift_state{job="drift-monitor", state="unknown"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: APCLInputDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+              column: brightness
+            exp_annotations:
+              summary: 'Input drift on brightness (frame-paired window vs reference replay)'
+              description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
+      - eval_time: 29m
+        alertname: APCLDriftNoEvaluableWindow
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: APCLDriftNoEvaluableWindow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: drift-monitor
+            exp_annotations:
+              summary: 'Drift monitor has had no full frame-paired window for 30 m (no traffic, or reference run not found)'
