@@ -220,36 +220,51 @@ def test_golden_path_real_kafka(tmp_path):
     from src.platform.ingestion.kafka_producer import SensorProducer
     from src.platform.ingestion.schemas import validate_message
 
-    consumer = confluent_kafka.Consumer(
-        {
-            "bootstrap.servers": bootstrap,
-            "group.id": f"apcl-golden-{uuid.uuid4().hex[:8]}",
-            "auto.offset.reset": "earliest",
-            "enable.auto.commit": False,
-        }
-    )
-    consumer.subscribe([CAMERA_TOPIC, INFERENCE_TOPIC])
-    seen: dict[str, list[tuple[str, dict[str, Any]]]] = {CAMERA_TOPIC: [], INFERENCE_TOPIC: []}
-
-    def fetch(topic: str, seq: str, n: int) -> list[tuple[str, dict[str, Any]]]:
-        import json
-
-        deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline:
-            if len([1 for _, v in seen[topic] if v["sequence_id"] == seq]) >= n:
-                break
-            msg = consumer.poll(1.0)
-            if msg is None or msg.error():
-                continue
-            payload = json.loads(msg.value())
-            seen.setdefault(msg.topic(), []).append((msg.key().decode(), payload))
-        return [(k, v) for k, v in seen[topic] if v["sequence_id"] == seq]
-
+    consumer = None
     try:
+        consumer = confluent_kafka.Consumer(
+            {
+                "bootstrap.servers": bootstrap,
+                "group.id": f"apcl-golden-{uuid.uuid4().hex[:8]}",
+                "auto.offset.reset": "earliest",
+                "enable.auto.commit": False,
+            }
+        )
+        # Start at the current end of each partition: the dev broker is shared with replays and
+        # demos (tens of thousands of older messages), which the 30 s fetch deadline cannot skip.
+        start = []
+        for topic in (CAMERA_TOPIC, INFERENCE_TOPIC):
+            meta = consumer.list_topics(topic, timeout=10).topics.get(topic)
+            if meta is None or meta.error is not None or not meta.partitions:
+                pytest.fail(
+                    f"topic {topic} missing on {bootstrap}: run scripts/init_kafka_topics.py"
+                )
+            for part in meta.partitions:
+                tp = confluent_kafka.TopicPartition(topic, part)
+                _low, high = consumer.get_watermark_offsets(tp, timeout=10)
+                start.append(confluent_kafka.TopicPartition(topic, part, high))
+        consumer.assign(start)
+        seen: dict[str, list[tuple[str, dict[str, Any]]]] = {CAMERA_TOPIC: [], INFERENCE_TOPIC: []}
+
+        def fetch(topic: str, seq: str, n: int) -> list[tuple[str, dict[str, Any]]]:
+            import json
+
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline:
+                if len([1 for _, v in seen[topic] if v["sequence_id"] == seq]) >= n:
+                    break
+                msg = consumer.poll(1.0)
+                if msg is None or msg.error():
+                    continue
+                payload = json.loads(msg.value())
+                seen.setdefault(msg.topic(), []).append((msg.key().decode(), payload))
+            return [(k, v) for k, v in seen[topic] if v["sequence_id"] == seq]
+
         producer = SensorProducer(bootstrap_servers=bootstrap)
         out = _run_golden_path(tmp_path, producer, fetch, strict_order=False)
         for topic in (CAMERA_TOPIC, INFERENCE_TOPIC):
             for _key, payload in out["cam"] if topic == CAMERA_TOPIC else out["inf"]:
                 validate_message(topic, payload)
     finally:
-        consumer.close()
+        if consumer is not None:
+            consumer.close()
