@@ -167,7 +167,9 @@ def log_required_params(
 _VALID_SOURCES = frozenset({"real", "carla", "fixture"})
 
 
-def validate_source(source: str, experiment_name: str | None = None, allow_fixture: bool = False) -> str:
+def validate_source(
+    source: str, experiment_name: str | None = None, allow_fixture: bool = False
+) -> str:
     """Validate the ``source`` tag. ``fixture`` (synthetic test data) is only allowed in
     smoke experiments (name contains '/smoke-') or with ``allow_fixture=True``."""
     if source not in _VALID_SOURCES:
@@ -225,13 +227,23 @@ def start_apcl_run(
     client = MlflowClient()
     experiment = client.get_experiment_by_name(experiment_name)
     if experiment is None:
-        client.create_experiment(experiment_name, artifact_location=_artifact_location(experiment_name))
+        client.create_experiment(
+            experiment_name, artifact_location=_artifact_location(experiment_name)
+        )
         logger.info("Created MLflow experiment: %s", experiment_name)
 
-    with mlflow.start_run(experiment_id=client.get_experiment_by_name(experiment_name).experiment_id, run_name=run_name, tags=tags or {}) as run:
+    with mlflow.start_run(
+        experiment_id=client.get_experiment_by_name(experiment_name).experiment_id,
+        run_name=run_name,
+        tags=tags or {},
+    ) as run:
         log_required_tags(
-            track=track, dataset=dataset, split=split, source=source,
-            experiment_name=experiment_name, allow_fixture=allow_fixture,
+            track=track,
+            dataset=dataset,
+            split=split,
+            source=source,
+            experiment_name=experiment_name,
+            allow_fixture=allow_fixture,
         )
         yield run
 
@@ -318,12 +330,14 @@ def create_promotion_run(
         tags={"promotion": "true", "source_run_id": source_run_id},
     ) as run:
         mlflow.log_artifact(rollback_artifact_path)  # rollback plan BEFORE promoting
-        mlflow.log_metrics({
-            "baseline_map50": baseline_map50,
-            "candidate_map50": candidate_map50,
-            "map50_delta_pp": delta_pp,
-            "p99_latency_ms": p99_latency_ms,
-            "latency_budget_ms": latency_budget_ms,
-        })
+        mlflow.log_metrics(
+            {
+                "baseline_map50": baseline_map50,
+                "candidate_map50": candidate_map50,
+                "map50_delta_pp": delta_pp,
+                "p99_latency_ms": p99_latency_ms,
+                "latency_budget_ms": latency_budget_ms,
+            }
+        )
         mlflow.log_param("carla_pass", str(carla_pass))
         return run.info.run_id

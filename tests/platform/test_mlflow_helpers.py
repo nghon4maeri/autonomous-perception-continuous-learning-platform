@@ -10,7 +10,10 @@ from src.platform.tracking.mlflow_helpers import (
 
 class TestRequireExperimentPrefix:
     def test_valid_prefix(self):
-        assert require_experiment_prefix("apcl/track-a/kitti-detection") == "apcl/track-a/kitti-detection"
+        assert (
+            require_experiment_prefix("apcl/track-a/kitti-detection")
+            == "apcl/track-a/kitti-detection"
+        )
 
     def test_bare_name_raises(self):
         with pytest.raises(ValueError, match="must start with 'apcl/'"):
@@ -56,7 +59,9 @@ def test_artifact_root_env_keeps_artifacts_out_of_cwd(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'm.db'}")
     monkeypatch.setenv("APCL_MLFLOW_ARTIFACT_ROOT", str(tmp_path / "art"))
-    with start_apcl_run("apcl/track-a/kitti-detection", "r", track="A", dataset="kitti", split="train") as run:
+    with start_apcl_run(
+        "apcl/track-a/kitti-detection", "r", track="A", dataset="kitti", split="train"
+    ) as run:
         mlflow.log_text("x", "x.txt")
     uri = MlflowClient().get_run(run.info.run_id).info.artifact_uri
     assert uri.startswith((tmp_path / "art").as_uri())
@@ -100,13 +105,18 @@ class TestHardwareString:
 
 class TestPromotionGate:
     KW = dict(
-        experiment_name="apcl/track-a/kitti-detection", source_run_id="r1",
-        baseline_map50=0.500, candidate_map50=0.506, p99_latency_ms=9.0, latency_budget_ms=10.0,
+        experiment_name="apcl/track-a/kitti-detection",
+        source_run_id="r1",
+        baseline_map50=0.500,
+        candidate_map50=0.506,
+        p99_latency_ms=9.0,
+        latency_budget_ms=10.0,
         carla_pass=True,
     )
 
     def _fn(self):
         from src.platform.tracking.mlflow_helpers import create_promotion_run
+
         return create_promotion_run
 
     def _call(self, tmp_path, **over):
