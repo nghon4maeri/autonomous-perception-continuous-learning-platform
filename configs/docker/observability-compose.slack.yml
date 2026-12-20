@@ -2,6 +2,10 @@
 # APCL_SLACK_WEBHOOK_URL_FILE (a file containing the Slack incoming-webhook URL). Alertmanager then
 # posts to Slack and still to the local webhook receiver (configs/observability/alertmanager.slack.yml).
 # The URL never enters a repo file, an env var or `docker inspect`: only the file is mounted.
+# Compose (non-Swarm) bind-mounts the file with its host owner and mode, and Alertmanager runs as
+# nobody (65534) without capabilities: keep the file 0600 and grant read access with an ACL,
+#   setfacl -m u:65534:r "$APCL_SLACK_WEBHOOK_URL_FILE"
+# (without it Alertmanager starts fine and fails with EACCES only on the first Slack send).
 services:
   alertmanager:
     volumes:

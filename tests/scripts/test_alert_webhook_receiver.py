@@ -126,3 +126,53 @@ def test_stops_writing_when_the_file_limit_is_reached(server):
 def test_default_port_and_timeout():
     assert rx.build_parser().parse_args(["--out", "x.jsonl"]).port == 9095
     assert rx.REQUEST_TIMEOUT_S <= 30
+
+
+def _raw_post(url, body, host_header):
+    import http.client
+
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    conn.request("POST", "/alert", body, {"Content-Type": "application/json", "Host": host_header})
+    return conn.getresponse().status
+
+
+def test_rejects_foreign_host_header(server):
+    """DNS rebinding: a page on attacker.example resolving to 127.0.0.1 is same-origin, so the
+    content-type preflight does not protect it; the Host header still names the attacker."""
+    url, out = server
+    port = url.rsplit(":", 1)[1]
+    assert _raw_post(url, json.dumps(ALERT), f"attacker.example:{port}") == 421
+    assert not out.exists()
+    assert _raw_post(url, json.dumps(ALERT), f"localhost:{port}") == 200
+
+
+def test_tightens_mode_of_an_existing_output_file(tmp_path):
+    out = tmp_path / "alerts.jsonl"
+    out.write_text("")
+    out.chmod(0o644)
+    srv = rx.make_server("127.0.0.1", 0, out)
+    srv.server_close()
+    import stat
+
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+def test_huge_integer_is_a_client_error(server):
+    url, _ = server
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(url + "/alert", b'{"n": ' + b"9" * 5000 + b"}")
+    assert exc.value.code == 400
+
+
+def test_serves_ipv6_loopback(tmp_path):
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET6) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        pytest.skip("::1 not configured on this host")
+    srv = rx.make_server("::1", 0, tmp_path / "a.jsonl")
+    assert srv.address_family == socket.AF_INET6
+    srv.server_close()

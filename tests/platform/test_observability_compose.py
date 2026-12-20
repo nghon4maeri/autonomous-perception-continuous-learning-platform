@@ -53,6 +53,9 @@ def test_grafana_has_no_default_or_anonymous_access():
     assert env["GF_SECURITY_ADMIN_PASSWORD"].startswith("${APCL_GRAFANA_ADMIN_PASSWORD:?")
     assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "false"
     assert env["GF_SECURITY_COOKIE_SAMESITE"] == "strict"
+    # DNS rebinding: Grafana redirects any other Host to the configured loopback domain
+    assert env["GF_SERVER_ENFORCE_DOMAIN"] == "true"
+    assert env["GF_SERVER_DOMAIN"] == "127.0.0.1"
     assert env["GF_USERS_ALLOW_SIGN_UP"] == "false"
     assert env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"  # no unpinned downloads at start
     example = (ROOT / ".env.example").read_text()
@@ -81,6 +84,24 @@ def test_alertmanager_routes_to_the_local_receiver():
     assert rx.build_parser().parse_args(["--out", "x.jsonl"]).port == 9095
 
 
+def test_slack_config_also_delivers_to_the_local_receiver():
+    """The first route must catch every alert for the local receiver and continue to Slack."""
+    route = yaml.safe_load((OBS / "alertmanager.slack.yml").read_text())["route"]
+    first, *rest = route["routes"]
+    assert first["receiver"] == "local-webhook" and first.get("continue") is True
+    assert not first.get("matchers") and not first.get("match")
+    severities = {m for r in rest for m in r.get("matchers", [])}
+    assert {'severity="critical"', 'severity="warning"'} <= severities
+
+
+def test_rules_query_only_exported_series():
+    exported = _exported_series() | {"up"}
+    for f in sorted((OBS / "alerts").glob("*.rules.yml")):
+        exprs = [r["expr"] for g in yaml.safe_load(f.read_text())["groups"] for r in g["rules"]]
+        used = {n for e in exprs for n in re.findall(r"\bapcl_[a-z0-9_]+", e)}
+        assert used and used <= exported, (f.name, used - exported)
+
+
 def _exported_series() -> set[str]:
     from src.platform.monitoring import drift_monitor as dm
     from src.platform.monitoring.log_monitor_service import KNOWN_FLAGS
@@ -104,6 +125,9 @@ def test_dashboard_queries_only_exported_series_through_the_provisioned_datasour
     dash = json.loads((OBS / "grafana/dashboards/apcl-phase3.json").read_text())
     panels = [p for p in dash["panels"] if p["type"] != "row"]
     assert all(p["datasource"]["uid"] == uid for p in panels)
+    assert all(
+        t.get("datasource", {"uid": uid})["uid"] == uid for p in panels for t in p["targets"]
+    )
     exprs = [t["expr"] for p in panels for t in p["targets"]]
     used = {n for e in exprs for n in re.findall(r"\bapcl_[a-z0-9_]+", e)}
     exported = _exported_series()
@@ -124,9 +148,9 @@ def test_prometheus_scrapes_the_jobs_the_alert_rules_expect():
     assert targets["drift-monitor"] == ["127.0.0.1:9108"]
     assert targets["log-monitor"] == ["127.0.0.1:9109"]
     assert targets["gateway"] == ["127.0.0.1:8080"]
-    rules = (OBS / "alerts/apcl-drift.rules.yml").read_text()
-    for job in set(re.findall(r'job="([\w-]+)"', rules)):
-        assert job in targets, job
+    rules = "".join(f.read_text() for f in (OBS / "alerts").glob("*.rules.yml"))
+    jobs = set(re.findall(r'job="([\w-]+)"', rules))
+    assert jobs and jobs <= set(targets), jobs - set(targets)
     interval = prom["global"]["scrape_interval"]
     seconds = int(interval[:-1]) * {"s": 1, "m": 60}[interval[-1]]
     assert seconds <= 30  # apcl-drift.rules.yml staleness window

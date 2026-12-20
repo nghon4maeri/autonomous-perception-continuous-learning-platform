@@ -74,6 +74,10 @@ services:
     environment:
       GF_SERVER_HTTP_ADDR: 127.0.0.1
       GF_SERVER_HTTP_PORT: "3000"
+      # DNS rebinding guard: any other Host header is redirected to this domain
+      GF_SERVER_DOMAIN: 127.0.0.1
+      GF_SERVER_ROOT_URL: http://127.0.0.1:3000/
+      GF_SERVER_ENFORCE_DOMAIN: "true"
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${APCL_GRAFANA_ADMIN_PASSWORD:?set APCL_GRAFANA_ADMIN_PASSWORD in .env}
       GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "false"

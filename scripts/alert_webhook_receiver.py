@@ -6,8 +6,8 @@ appended to ``--out`` as one JSON line ``{"received_at": <unix s>, "path": ..., 
 — the evidence that the alert was routed, and the timestamp used to measure time-to-alert.
 The real Slack delivery is pending the owner's webhook.
 
-Loopback only (Alertmanager runs with network_mode host), no authentication. Hardening: JSON
-content type required (a cross-origin browser POST with it needs a CORS preflight, which this
+Loopback only (Alertmanager runs with network_mode host), no authentication. Hardening: Host
+header must be a loopback name (DNS rebinding), JSON content type required (a cross-origin browser POST with it needs a CORS preflight, which this
 server never grants), Content-Length required (Alertmanager always sends it), 1 MiB per request,
 a total size cap on the output file (mode 0600), and a socket timeout against stalled clients.
 Stdlib only.
@@ -22,6 +22,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 MAX_BODY = 1 << 20  # Alertmanager groups are a few KiB; refuse anything larger
 MAX_FILE_BYTES = 64 << 20  # total evidence file size; a demo writes a few KiB
 REQUEST_TIMEOUT_S = 10.0
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def make_server(
@@ -62,8 +64,19 @@ def make_server(
             else:
                 self._reply(404, "not found\n")
 
+        def _host_allowed(self) -> bool:
+            # DNS rebinding: a page on attacker.example that resolves to 127.0.0.1 is same-origin,
+            # so the JSON-content-type preflight does not stop it, but its Host header still names
+            # the attacker. Alertmanager sends Host 127.0.0.1:<port>.
+            host = self.headers.get("Host", "")
+            name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+            return name.strip("[]").lower() in ALLOWED_HOSTS
+
         def do_POST(self) -> None:  # noqa: N802
             received = clock()
+            if not self._host_allowed():
+                self._reply(421, "Host must be a loopback name\n")
+                return
             ctype = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             if ctype != "application/json":
                 self._reply(415, "Content-Type must be application/json\n")
@@ -82,27 +95,19 @@ def make_server(
                 return
             try:
                 payload = json.loads(self.rfile.read(length))
-            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-                self._reply(400, "body is not JSON\n")
+                record = {"received_at": received, "path": self.path, "payload": payload}
+                line = json.dumps(record, sort_keys=True) + "\n"
+            except (ValueError, RecursionError):  # ValueError covers JSONDecodeError, bad UTF-8
+                self._reply(400, "body is not JSON\n")  # and >4300-digit integers
                 return
-            line = (
-                json.dumps(
-                    {"received_at": received, "path": self.path, "payload": payload}, sort_keys=True
-                )
-                + "\n"
-            )
             try:
-                with lock:
-                    size = out.stat().st_size if out.exists() else 0
-                    if size + len(line) > max_file_bytes:
-                        self._reply(507, "evidence file size limit reached\n")
-                        return
-                    fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-                    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                        fh.write(line)
+                stored = _append(line)
             except OSError:
                 logger.exception("cannot write %s", out)
                 self._reply(500, "cannot store payload\n")
+                return
+            if not stored:
+                self._reply(507, "evidence file size limit reached\n")
                 return
             status = payload.get("status") if isinstance(payload, dict) else None
             logger.info("alert %s on %s stored", status, self.path)
@@ -111,10 +116,26 @@ def make_server(
         def log_message(self, fmt: str, *args) -> None:  # route access logs to logging
             logger.debug(fmt, *args)
 
+    def _append(line: str) -> bool:
+        """Append under the lock (no socket I/O inside it); False when the size cap is reached."""
+        with lock:
+            size = out.stat().st_size if out.exists() else 0
+            if size + len(line) > max_file_bytes:
+                return False
+            fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(line)
+            return True
+
     out.parent.mkdir(parents=True, exist_ok=True)
-    srv = ThreadingHTTPServer((host, port), Handler)
-    srv.daemon_threads = True
-    return srv
+    if out.exists():
+        out.chmod(0o600)  # os.open's mode only applies on creation
+
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        daemon_threads = True
+
+    return Server((host, port), Handler)
 
 
 def build_parser() -> argparse.ArgumentParser:
