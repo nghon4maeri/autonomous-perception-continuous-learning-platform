@@ -1,0 +1,423 @@
+"""Continuous drift monitor (Phase 3 exit demo): frame-paired windows, explicit
+unknown state, Prometheus gauges, debounced MLflow runs, incremental Silver reads."""
+
+from __future__ import annotations
+
+import io
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from prometheus_client import CollectorRegistry
+
+from src.platform.monitoring import drift_monitor as dm
+
+
+def _rows(run_id, n, brightness=100.0, t0=1000.0, seqs=("0019", "0020"), seed=0, status="ok"):
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        seq = seqs[i % len(seqs)]
+        frame = f"{i // len(seqs):06d}"
+        out.append(
+            {
+                "request_id": f"{run_id}/{seq}/{frame}/cam2",
+                "timestamp": t0 + i * 0.05,
+                "status": status,
+                "brightness": float(brightness + rng.normal(0, 5)),
+                "blur_score": float(300 + rng.normal(0, 20)),
+                "width": 1242,
+                "height": 375,
+                "sequence_id": seq,
+                "frame_id": frame,
+                "loop_index": 0,
+            }
+        )
+    return pd.DataFrame(out)
+
+
+def _paired(run_id, ref, factor=1.0, t0=2000.0):
+    """Same frames as ``ref`` replayed under ``run_id`` with brightness x factor (stats per frame
+    are deterministic, as with real replays)."""
+    cur = ref.copy()
+    cur["request_id"] = cur["request_id"].str.replace(r"^[^/]+", run_id, regex=True)
+    cur["timestamp"] = t0 + np.arange(len(cur)) * 0.05
+    cur["brightness"] = cur["brightness"] * factor
+    return cur
+
+
+def test_frame_key_strips_run_id_and_loop_suffix():
+    assert dm.frame_key("R1/0019/000004__L2/cam2") == ("0019", "000004", "cam2")
+    assert dm.frame_key("R1/0019/000004/cam2") == ("0019", "000004", "cam2")
+    with pytest.raises(ValueError):
+        dm.frame_key("no-slashes")
+
+
+def test_windows_pair_reference_by_frame_and_exclude_the_reference_run():
+    ref = _rows("BASE", 400)
+    cur = _paired("CTRL", ref.iloc[:150])  # only part of the frames
+    w = dm.select_windows(pd.concat([ref, cur]), "BASE", window_rows=100, max_age_s=1e9, now=3000)
+    assert len(w.current) == 100 and not w.current["request_id"].str.startswith("BASE/").any()
+    # latest 100 current rows, and the reference holds exactly their frames
+    assert set(map(dm.frame_key, w.current["request_id"])) == set(
+        map(dm.frame_key, w.reference["request_id"])
+    )
+    assert w.current_runs == ["CTRL"]
+
+
+def test_windows_drop_old_and_error_rows():
+    ref = _rows("BASE", 50)
+    cur = pd.concat([_paired("OLD", ref, t0=100.0), _paired("ERR", ref, t0=2000.0)])
+    cur.loc[cur["request_id"].str.startswith("ERR/"), "status"] = "error"
+    w = dm.select_windows(pd.concat([ref, cur]), "BASE", window_rows=50, max_age_s=60, now=2100)
+    assert w.current.empty
+
+
+def test_evaluate_unknown_when_window_too_small():
+    ref = _rows("BASE", 300)
+    ev = dm.evaluate(
+        pd.concat([ref, _paired("C", ref.iloc[:50])]),
+        "BASE",
+        window_rows=200,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=200,
+    )
+    assert ev.state == "unknown" and ev.report is None and ev.n_current == 50
+
+
+def test_evaluate_no_drift_for_same_frames_and_drift_for_darkened():
+    ref = _rows("BASE", 600)
+    same = dm.evaluate(
+        pd.concat([ref, _paired("CTRL", ref)]),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+    )
+    assert same.state == "no_drift"
+    assert all(c.score == pytest.approx(0.0, abs=1e-9) for c in same.report.columns)
+    dark = dm.evaluate(
+        pd.concat([ref, _paired("INJ", ref, factor=0.3)]),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+    )
+    assert dark.state == "drift"
+    assert {c.column: c.drifted for c in dark.report.columns}["brightness"] is True
+
+
+def test_metrics_reflect_state_and_reset_detected_when_unknown():
+    reg = CollectorRegistry()
+    m = dm.DriftMetrics(reg)
+    ref = _rows("BASE", 600)
+    m.update(
+        dm.evaluate(
+            pd.concat([ref, _paired("INJ", ref, factor=0.3)]),
+            "BASE",
+            window_rows=400,
+            max_age_s=1e9,
+            now=3000,
+            min_rows=400,
+        ),
+        now=3000,
+    )
+    assert reg.get_sample_value("apcl_drift_detected", {"column": "brightness"}) == 1.0
+    assert reg.get_sample_value("apcl_drift_state", {"state": "drift"}) == 1.0
+    assert reg.get_sample_value("apcl_drift_window_rows") == 400
+    m.update(dm.Evaluation(state="unknown", report=None, n_current=3), now=3100)
+    assert reg.get_sample_value("apcl_drift_detected", {"column": "brightness"}) == 0.0
+    assert reg.get_sample_value("apcl_drift_state", {"state": "unknown"}) == 1.0
+    assert reg.get_sample_value("apcl_drift_state", {"state": "drift"}) == 0.0
+    assert reg.get_sample_value("apcl_drift_last_eval_timestamp_seconds") == 3100
+
+
+def test_state_tracker_debounces_and_ignores_unknown():
+    tr = dm.StateTracker(confirm_evals=2)
+    assert tr.observe("unknown") is False
+    assert tr.observe("no_drift") is False  # first sighting, not confirmed yet
+    assert tr.observe("no_drift") is True  # confirmed initial state -> log once
+    tr.mark_logged("no_drift")
+    assert tr.observe("no_drift") is False
+    assert tr.observe("drift") is False
+    assert tr.observe("unknown") is False  # unknown neither confirms nor resets
+    assert tr.observe("drift") is True  # second consecutive known "drift"
+    tr.mark_logged("drift")
+    assert tr.observe("no_drift") is False and tr.observe("drift") is False  # flapping
+
+
+def test_state_tracker_retries_a_transition_whose_logging_failed():
+    tr = dm.StateTracker(confirm_evals=1)
+    assert tr.observe("drift") is True
+    # MLflow failed: mark_logged not called -> the next evaluation asks again
+    assert tr.observe("drift") is True
+    tr.mark_logged("drift")
+    assert tr.observe("drift") is False
+
+
+class _CountingStore:
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+        self.gets = 0
+
+    def put(self, key, data):
+        self.objects[key] = data
+
+    def get(self, key):
+        self.gets += 1
+        return self.objects[key]
+
+    def list(self, prefix):
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+
+def _parquet(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), buf)
+    return buf.getvalue()
+
+
+def test_silver_cache_fetches_each_object_once_and_reads_only_given_dts():
+    store = _CountingStore()
+    a, b = _rows("A", 10), _rows("B", 10)
+    for df in (a, b):
+        df["kafka_partition"], df["kafka_offset"] = 0, range(len(df))
+    store.put("inference-logs/dt=2026-12-20/part-p000-a.parquet", _parquet(a))
+    store.put("inference-logs/dt=2026-12-01/part-p000-old.parquet", _parquet(b))
+    cache = dm.SilverCache(store)
+    assert len(cache.rows(["2026-12-20"])) == 10 and store.gets == 1
+    assert len(cache.rows(["2026-12-20"])) == 10 and store.gets == 1  # cached
+    store.put("inference-logs/dt=2026-12-20/part-p001-b.parquet", _parquet(b))
+    assert len(cache.rows(["2026-12-20"])) == 20 and store.gets == 2  # only the new key
+
+
+def test_utc_dts_cover_today_and_yesterday_in_utc():
+    # 2026-12-20 00:30 UTC is 07:30 local (UTC+7); partitions are UTC dates
+    assert dm.utc_dts(1797726600.0) == ["2026-12-19", "2026-12-20"]
+
+
+def test_log_transition_records_traceability_params(monkeypatch):
+    import mlflow
+
+    ref = _rows("BASE", 600)
+    ev = dm.evaluate(
+        pd.concat([ref, _paired("INJ", ref, factor=0.3)]),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+    )
+    run_id = dm.log_transition(
+        ev,
+        reference_run_id="BASE",
+        dataset="kitti",
+        split="val",
+        experiment="apcl/track-c/smoke-drift-monitor",
+        source="fixture",
+    )
+    run = mlflow.get_run(run_id)
+    assert run.data.params["reference_run_id"] == "BASE"
+    assert run.data.params["current_replay_runs"] == "INJ"
+    assert run.data.params["state"] == "drift"
+    assert run.data.tags["drift_monitor"] == "true"
+    assert float(run.data.metrics["brightness_drifted"]) == 1.0
+
+
+def test_windows_pair_before_taking_the_tail():
+    # 300 unpaired recent rows (frames absent from the reference) must not use up window slots
+    ref = _rows("BASE", 400)
+    cur = _paired("CUR", ref, t0=2000)
+    extra = _rows("CUR", 300, seqs=("9999",), t0=5000)
+    w = dm.select_windows(
+        pd.concat([ref, cur, extra]), "BASE", window_rows=400, max_age_s=1e9, now=6000
+    )
+    assert len(w.current) == 400 and len(w.reference) == 400
+    assert w.pairing_coverage == pytest.approx(400 / 700)
+
+
+def test_windows_skip_malformed_and_null_request_ids():
+    ref = _rows("BASE", 100)
+    cur = _paired("CUR", ref)
+    bad = cur.head(3).copy()
+    bad["request_id"] = ["no-slashes", None, "a/b/c"]
+    w = dm.select_windows(
+        pd.concat([ref, cur, bad]), "BASE", window_rows=500, max_age_s=1e9, now=3000
+    )
+    assert len(w.current) == 100
+
+
+def test_evaluation_reports_run_shares_and_newest_row_age():
+    ref = _rows("BASE", 600)
+    base = _paired("CTRL", ref, t0=2000)
+    dark = _paired("INJ", ref, factor=0.3, t0=2100)
+    ev = dm.evaluate(
+        pd.concat([ref, base, dark.head(150)]),
+        "BASE",
+        window_rows=600,
+        max_age_s=1e9,
+        now=2200,
+        min_rows=400,
+    )
+    assert ev.run_shares == {"CTRL": pytest.approx(450 / 600), "INJ": pytest.approx(150 / 600)}
+    assert ev.newest_row_age_s == pytest.approx(2200 - (2100 + 149 * 0.05))
+
+
+def test_metrics_score_is_nan_and_errors_counted_when_unknown():
+    import math
+
+    reg = CollectorRegistry()
+    m = dm.DriftMetrics(registry=reg)
+    ref = _rows("BASE", 500)
+    ev = dm.evaluate(
+        pd.concat([ref, _paired("INJ", ref, factor=0.3)]),
+        "BASE",
+        window_rows=500,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+    )
+    m.update(ev, now=3000)
+    assert reg.get_sample_value("apcl_drift_score", {"column": "brightness"}) > 0.1
+    m.update(dm.Evaluation(state="unknown", report=None, n_current=0), now=3100)
+    assert math.isnan(reg.get_sample_value("apcl_drift_score", {"column": "brightness"}))
+    m.record_error(now=3200)
+    assert reg.get_sample_value("apcl_drift_eval_errors_total") == 1
+    assert reg.get_sample_value("apcl_drift_state", {"state": "unknown"}) == 1
+
+
+def test_silver_cache_evicts_keys_no_longer_listed():
+    store = _CountingStore()
+    a = _rows("A", 10)
+    store.put("inference-logs/dt=2026-12-19/part-p000-a.parquet", _parquet(a))
+    store.put("inference-logs/dt=2026-12-20/part-p000-b.parquet", _parquet(_rows("B", 10)))
+    cache = dm.SilverCache(store)
+    assert len(cache.rows(["2026-12-19", "2026-12-20"])) == 20
+    assert len(cache.rows(["2026-12-20"])) == 10
+    assert list(cache._frames) == ["inference-logs/dt=2026-12-20/part-p000-b.parquet"]
+
+
+def test_log_transition_records_window_bounds_shares_and_reference_snapshot(monkeypatch):
+    import mlflow
+
+    ref = _rows("BASE", 600)
+    ev = dm.evaluate(
+        pd.concat([ref, _paired("INJ", ref, factor=0.3)]),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+    )
+    run_id = dm.log_transition(
+        ev,
+        reference_run_id="BASE",
+        dataset="kitti",
+        split="val",
+        experiment="apcl/track-c/smoke-drift-monitor",
+        source="fixture",
+        demo_run_id="d" * 32,
+    )
+    run = mlflow.get_run(run_id)
+    assert run.data.tags["demo_run_id"] == "d" * 32
+    assert run.data.metrics["window_share.INJ"] == 1.0
+    assert run.data.metrics["window_end_ts"] >= run.data.metrics["window_start_ts"]
+    assert int(run.data.params["reference_rows"]) == 400
+    assert len(run.data.params["reference_request_ids_sha256"]) == 64
+    assert run.data.params["evidently_version"]
+
+
+def test_drift_extra_params_may_not_override_computed_params():
+    from src.platform.monitoring.drift import log_drift_to_mlflow
+
+    ref = _rows("BASE", 500)
+    ev = dm.evaluate(
+        pd.concat([ref, _paired("INJ", ref)]),
+        "BASE",
+        window_rows=500,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+    )
+    with pytest.raises(ValueError, match="collide"):
+        log_drift_to_mlflow(
+            ev.report,
+            dataset="kitti",
+            split="val",
+            reference_desc="r",
+            current_desc="c",
+            experiment="apcl/track-c/smoke-drift-monitor",
+            source="fixture",
+            extra_params={"brightness_method": "x"},
+        )
+
+
+def _args(**kw):
+    import argparse
+
+    base = dict(
+        reference_dt=None,
+        reference_run_id="BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        dataset="kitti",
+        split="val",
+        experiment="apcl/track-c/smoke-drift-monitor",
+        demo_run_id=None,
+    )
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+class _BrokenCache:
+    def rows(self, dts):
+        raise OSError("s3 down")
+
+
+class _FrameCache:
+    def __init__(self, df):
+        self.df = df
+
+    def rows(self, dts):
+        return self.df
+
+
+def test_tick_survives_a_read_error_and_reports_unknown():
+    reg = CollectorRegistry()
+    m = dm.DriftMetrics(registry=reg)
+    assert dm.tick(_BrokenCache(), m, dm.StateTracker(), _args(), now=3000) is None
+    assert reg.get_sample_value("apcl_drift_eval_errors_total") == 1
+    assert reg.get_sample_value("apcl_drift_state", {"state": "unknown"}) == 1
+
+
+def test_tick_keeps_drift_gauges_when_mlflow_fails_and_retries(monkeypatch):
+    reg = CollectorRegistry()
+    m, tr = dm.DriftMetrics(registry=reg), dm.StateTracker(confirm_evals=1)
+    ref = _rows("BASE", 1000)
+    cache = _FrameCache(pd.concat([ref, _paired("INJ", ref, factor=0.3)]))
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("mlflow down")
+
+    monkeypatch.setattr(dm, "log_transition", boom)
+    ev = dm.tick(cache, m, tr, _args(window_rows=1000), now=3000)
+    assert ev is not None and ev.state == "drift"
+    assert reg.get_sample_value("apcl_drift_detected", {"column": "brightness"}) == 1
+    assert reg.get_sample_value("apcl_drift_mlflow_log_errors_total") == 1
+    assert reg.get_sample_value("apcl_drift_eval_errors_total") == 0
+    dm.tick(cache, m, tr, _args(window_rows=1000), now=3010)
+    assert len(calls) == 1  # backoff: 30 s after the first failure
+    dm.tick(cache, m, tr, _args(window_rows=1000), now=3030)
+    assert len(calls) == 2  # retried because the first log failed; next backoff 60 s
+    monkeypatch.setattr(dm, "log_transition", lambda *a, **k: "r" * 32)
+    dm.tick(cache, m, tr, _args(window_rows=1000), now=3060)
+    assert tr.logged is None
+    dm.tick(cache, m, tr, _args(window_rows=1000), now=3090)
+    assert tr.logged == "drift" and tr.retry_at == 0.0

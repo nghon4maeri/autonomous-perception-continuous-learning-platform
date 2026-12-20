@@ -157,29 +157,57 @@ def compute_drift(
 
 
 def log_drift_to_mlflow(
-    report: DriftReport, *, dataset: str, split: str, reference_desc: str, current_desc: str,
+    report: DriftReport,
+    *,
+    dataset: str,
+    split: str,
+    reference_desc: str,
+    current_desc: str,
     experiment: str = EXPERIMENT,
+    source: str = "real",
+    extra_params: dict[str, Any] | None = None,
+    extra_metrics: dict[str, float] | None = None,
+    tags: dict[str, str] | None = None,
 ) -> str:
-    """One MLflow run: per-column method/threshold params, score/drifted metrics, JSON report."""
+    """One MLflow run: per-column method/threshold params, score/drifted metrics, JSON report.
+
+    ``extra_params``/``extra_metrics``/``tags`` carry traceability (e.g. the drift monitor's
+    reference run id and the replay runs of the current window); ``source`` follows the
+    mlflow-tracking rules. Extra keys may not override computed ones."""
     import mlflow
 
     from src.platform.tracking.mlflow_helpers import _hardware_string, start_apcl_run
 
-    with start_apcl_run(experiment, f"drift-{current_desc}", track="C", dataset=dataset,
-                        split=split, source="real") as run:
-        params: dict[str, Any] = {
-            "reference": reference_desc, "current": current_desc,
-            "n_reference": report.n_reference, "n_current": report.n_current,
-            "evidently_version": "0.7.23", "hardware": _hardware_string(),
-        }
-        for c in report.columns:
-            params[f"{c.column}_method"] = c.method
-            params[f"{c.column}_threshold"] = c.threshold
+    params: dict[str, Any] = {
+        "reference": reference_desc, "current": current_desc,
+        "n_reference": report.n_reference, "n_current": report.n_current,
+        "evidently_version": "0.7.23", "hardware": _hardware_string(),
+    }
+    metrics = {"drift_share": report.drift_share, "size_mismatch": float(report.size_mismatch)}
+    for c in report.columns:
+        params[f"{c.column}_method"] = c.method
+        params[f"{c.column}_threshold"] = c.threshold
+        metrics[f"{c.column}_drift_score"] = c.score
+        metrics[f"{c.column}_drifted"] = float(c.drifted)
+    # checked before the run opens, so a bad call leaves no FAILED run behind
+    checks = (("params", params, extra_params), ("metrics", metrics, extra_metrics))
+    for name, computed, extra in checks:
+        clash = sorted(set(computed) & set(extra or {}))
+        if clash:
+            raise ValueError(f"extra_{name} collide with computed {name}: {clash}")
+    params.update(extra_params or {})
+    metrics.update(extra_metrics or {})
+
+    with start_apcl_run(
+        experiment,
+        f"drift-{current_desc}",
+        track="C",
+        dataset=dataset,
+        split=split,
+        source=source,
+        tags=tags,
+    ) as run:
         mlflow.log_params(params)
-        metrics = {"drift_share": report.drift_share, "size_mismatch": float(report.size_mismatch)}
-        for c in report.columns:
-            metrics[f"{c.column}_drift_score"] = c.score
-            metrics[f"{c.column}_drifted"] = float(c.drifted)
         mlflow.log_metrics(metrics)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "drift_report.json"
