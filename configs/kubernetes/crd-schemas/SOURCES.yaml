@@ -12,6 +12,16 @@
 #       --kind InferenceService --kind ServingRuntime --kind ScaledObject \
 #       "$d"/kserve-crd/templates/serving.kserve.io_inferenceservices.yaml \
 #       "$d"/kserve-crd/templates/serving.kserve.io_servingruntimes.yaml "$d/keda.yaml"
+#   # Istio + Gateway API (task 3.9):
+#   helm pull base --repo https://blob.istio.io/istio-release/charts --version 1.32.2 --destination "$d"
+#   echo "0f03833c6bc321914a79f65a252f55c73b8e7ed8989d785bed863f9634a14a90  $d/base-1.32.2.tgz" | sha256sum -c -
+#   tar -xzf "$d/base-1.32.2.tgz" -C "$d"
+#   curl -fsSL -o "$d/gw.yaml" https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+#   echo "4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1  $d/gw.yaml" | sha256sum -c -
+#   python scripts/gen_crd_schemas.py --out configs/kubernetes/crd-schemas \
+#       --kind AuthorizationPolicy --kind PeerAuthentication --kind Gateway \
+#       --api security.istio.io/v1 --api gateway.networking.k8s.io/v1 \
+#       "$d/base/files/crd-all.gen.yaml" "$d/gw.yaml"
 sources:
   kserve-crd:
     chart: oci://ghcr.io/kserve/charts/kserve-crd
@@ -25,7 +35,20 @@ sources:
     url: https://github.com/kedacore/keda/releases/download/v2.21.2/keda-2.21.2.yaml
     version: 2.21.2
     sha256: 92f869dfbc7f028cdde5f976dc6d3851d746783c47c2f8f68d8ff689f97c89e0
+  istio-base:
+    chart: base (https://blob.istio.io/istio-release/charts)
+    version: 1.32.2
+    tgz_sha256: 0f03833c6bc321914a79f65a252f55c73b8e7ed8989d785bed863f9634a14a90  # TOFU, no upstream checksum
+    files:
+      - files/crd-all.gen.yaml
+  gateway-api:
+    url: https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+    version: v1.7.0
+    sha256: 4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
 schemas:
+  gateway.networking.k8s.io/gateway_v1.json: c24a9dd4f82580c3602ef987329ad01d176239782ff71623ca6cf616ee1a425c
   keda.sh/scaledobject_v1alpha1.json: cbbdde35d86618e91f6a7445ab61d12ba3f547ba6c4a688d28f6d9ef54b14e4f
   serving.kserve.io/inferenceservice_v1beta1.json: d29c18f4eec0aa82da5b33cbfb21f612a5538007ffe44aa010fecb84d8de8ec5
   serving.kserve.io/servingruntime_v1alpha1.json: ab1e42c3f9aad41b933ef55fa33cf80e98c4d1112e77c1a709dae605bb2aa3bc
+  security.istio.io/authorizationpolicy_v1.json: 5f1de1adfd237b555e0e8c30214d48832b93ad721fcca449279a6ca09ff3fffa
+  security.istio.io/peerauthentication_v1.json: 3f5a23b6c0730d3bf6ca8109e1ac980c0d070ad0b13e42710f0d60af04e0bcc1

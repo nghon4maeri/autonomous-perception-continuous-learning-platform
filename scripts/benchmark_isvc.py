@@ -37,6 +37,7 @@ HELPER = "apcl-model-loader"
 HELPER_IMAGE = "docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 PYTHON_IMAGE = "docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
 EXPERIMENT = "apcl/track-c/kitti-isvc-latency"
+LOADGEN_SA = "apcl-isvc-loadgen"  # configs/kubernetes/serving/serviceaccount.yaml
 DEFAULT_URL = "http://yolo11n-predictor.apcl-serving.svc.cluster.local/v2/models/yolo11n/infer"
 _RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
@@ -183,6 +184,8 @@ def loadgen_job(name: str, loadgen_args: list[str], timeout_s: int, cpu: str = "
                 "metadata": {"labels": {"app": "apcl-isvc-loadgen"}},
                 "spec": {
                     "restartPolicy": "Never",
+                    # mesh identity admitted by the predictor's L7 AuthorizationPolicy (task 3.9)
+                    "serviceAccountName": LOADGEN_SA,
                     "automountServiceAccountToken": False,
                     "securityContext": _SAFE,
                     "containers": [
@@ -313,6 +316,7 @@ def cmd_log(args: argparse.Namespace) -> int:
                     "onnx_sha256": args.onnx_sha256,
                     "triton_image": args.triton_image,
                     "kserve_version": args.kserve_version,
+                    "mesh": args.mesh,
                     "deployment": "isvc-gpu",
                     "mode": res["mode"],
                     "concurrency": res["concurrency"],
@@ -377,6 +381,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--onnx-sha256", required=True)
     p.add_argument("--triton-image", required=True)
     p.add_argument("--kserve-version", default="v0.21.0")
+    p.add_argument(
+        "--mesh",
+        default="none",
+        help='request path, e.g. "none" or "istio-1.32.2-ambient+waypoint"',
+    )
     p.add_argument("--sequence-id", required=True)
     p.add_argument("--mlflow-uri", default=os.getenv("MLFLOW_TRACKING_URI"))
     args = ap.parse_args(argv)

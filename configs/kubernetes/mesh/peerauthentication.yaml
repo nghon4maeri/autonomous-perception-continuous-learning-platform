@@ -1,0 +1,19 @@
+# mTLS STRICT for every APCL namespace: plaintext from outside the mesh is refused (reset).
+# keda is enrolled in ambient but stays PERMISSIVE (kube-apiserver calls its webhooks in plaintext).
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: apcl-serving}
+spec:
+  mtls: {mode: STRICT}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: apcl-monitoring}
+spec:
+  mtls: {mode: STRICT}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: apcl-training}
+spec:
+  mtls: {mode: STRICT}

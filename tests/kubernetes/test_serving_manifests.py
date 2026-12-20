@@ -16,6 +16,7 @@ from tests.kubernetes.test_resource_quota import K8S, S1, _kind, _mib, _overlay_
 
 SERVING = K8S / "serving"
 MONITORING = K8S / "monitoring"
+MESH = K8S / "mesh"
 SCHEMAS = K8S / "crd-schemas"
 CORE_GROUPS = {"", "v1", "apps", "batch", "rbac.authorization.k8s.io", "policy"}
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
@@ -92,6 +93,16 @@ def test_all_images_pinned_by_tag_and_digest(root):
             assert ":" in c["image"].split("@")[0] and _DIGEST.search(c["image"]), c["image"]
 
 
+def test_benchmark_job_runs_as_its_mesh_identity():
+    """The loadgen Job runs as apcl-isvc-loadgen, which the predictor's L7 policy admits."""
+    from scripts.benchmark_isvc import LOADGEN_SA, loadgen_job
+
+    pod = loadgen_job("x", [], 60)["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == LOADGEN_SA
+    names = {sa["metadata"]["name"] for sa in _kind(_overlay_docs(SERVING), "ServiceAccount")}
+    assert LOADGEN_SA in names
+
+
 def test_benchmark_job_images_pinned():
     from scripts import benchmark_isvc as b
 
@@ -119,28 +130,40 @@ def test_rbac_is_namespaced_only():
     assert role["rules"] == [
         {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}
     ]
-    sa = _kind(_overlay_docs(SERVING), "ServiceAccount")[0]
-    assert sa["automountServiceAccountToken"] is False
+    for sa in _kind(_overlay_docs(SERVING), "ServiceAccount"):
+        assert sa["automountServiceAccountToken"] is False, sa["metadata"]["name"]
+
+
+def _waypoint_limits() -> dict:
+    (cm,) = _kind(_overlay_docs(MESH), "ConfigMap")
+    dep = yaml.safe_load(cm["data"]["deployment"])
+    (c,) = dep["spec"]["template"]["spec"]["containers"]
+    assert c["name"] == "istio-proxy"
+    return c["resources"]["limits"]
 
 
 def test_s1_pods_fit_the_quotas():
-    """predictor + benchmark Job + model-loader helper in apcl-serving; Prometheus in monitoring."""
+    """predictor + waypoint + benchmark Job / model-loader helper in apcl-serving;
+    Prometheus in monitoring."""
     from scripts.benchmark_isvc import helper_pod_manifest, loadgen_job
 
     pred = _isvc()["spec"]["predictor"]["model"]["resources"]["limits"]
-    job = loadgen_job("x", [], 60, cpu="2")["spec"]["template"]["spec"]["containers"][0]
+    way = _waypoint_limits()
+    job = loadgen_job("x", [], 60)["spec"]["template"]["spec"]["containers"][0]
     helper = helper_pod_manifest()["spec"]["containers"][0]
     serving = _quota("apcl-serving")
-    # Limits = requests for every container here; predictor 2 CPU + loadgen --cpu 2 = 4 CPU
-    # is exactly the quota (no headroom; a 3rd pod in apcl-serving needs --cpu 1).
+    # Predictor 2 CPU/2Gi + waypoint 1 CPU/256Mi + loadgen (default --cpu 1)/256Mi is exactly
+    # the quota: with the mesh, --cpu 2 (used in task 3.8 before the waypoint) no longer fits.
     # benchmark_isvc.py never runs the loader and the Job together (load-* deletes the loader
-    # before `run`), so the two co-resident sets are predictor+Job and predictor+loader.
+    # before `run`), so the co-resident sets are predictor+waypoint+Job and +loader.
     for extra in (job, helper):
         lim = extra["resources"]["limits"]
-        assert _mib(pred["memory"]) + _mib(lim["memory"]) <= _mib(serving["limits.memory"])
-        assert float(pred["cpu"]) + _cpu(lim["cpu"]) <= float(serving["limits.cpu"])
+        mem = _mib(pred["memory"]) + _mib(way["memory"]) + _mib(lim["memory"])
+        cpu = float(pred["cpu"]) + _cpu(way["cpu"]) + _cpu(lim["cpu"])
+        assert mem <= _mib(serving["limits.memory"])
+        assert cpu <= float(serving["limits.cpu"])
     max_replicas = int(_isvc()["spec"]["predictor"]["maxReplicas"])
-    assert max_replicas + 2 <= int(serving["pods"])  # + loadgen Job pod + loader pod
+    assert max_replicas + 3 <= int(serving["pods"])  # + waypoint + loadgen Job + loader
     prom = _kind(_overlay_docs(MONITORING), "Deployment")[0]["spec"]["template"]["spec"][
         "containers"
     ][0]
@@ -158,7 +181,7 @@ def test_vendored_crd_schemas_match_provenance():
 
 
 def test_every_non_core_kind_has_a_schema():
-    for root in (K8S / "base", S1, SERVING, MONITORING):
+    for root in (K8S / "base", S1, SERVING, MONITORING, MESH, MESH / "training"):
         for d in _overlay_docs(root):
             group, _, version = d["apiVersion"].rpartition("/")
             if group in CORE_GROUPS:
@@ -201,7 +224,13 @@ def test_gen_crd_schemas_strict_conversion():
             ],
         },
     }
-    assert list(crd_schemas([crd], {"Foo"})) == ["g.io/foo_v1.json"]
+    out = crd_schemas([crd], {"Foo"})
+    assert list(out) == ["g.io/foo_v1.json"]
+    # root keeps apiVersion/kind/metadata even when the CRD (Istio) declares only spec/status
+    assert {"apiVersion", "kind", "metadata"} <= set(out["g.io/foo_v1.json"]["properties"])
+    crd["spec"]["versions"][1]["served"] = True
+    assert list(crd_schemas([crd], {"Foo"}, {"g.io/v0"})) == ["g.io/foo_v0.json"]
+    assert len(crd_schemas([crd], {"Foo"})) == 2
 
 
 def test_latency_spike_yaml_has_isvc_profile_with_sources():

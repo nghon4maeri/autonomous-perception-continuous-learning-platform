@@ -49,8 +49,11 @@ def to_strict(node: Any) -> Any:
     return out
 
 
-def crd_schemas(docs: list[dict], kinds: set[str]) -> dict[str, dict]:
-    """{"<group>/<kind lower>_<version>.json": schema} for served versions of the wanted kinds."""
+def crd_schemas(docs: list[dict], kinds: set[str], apis: set[str] | None = None) -> dict[str, dict]:
+    """{"<group>/<kind lower>_<version>.json": schema} for served versions of the wanted kinds.
+
+    ``apis`` ("<group>/<version>") keeps only those API versions; None keeps every served one.
+    """
     out: dict[str, dict] = {}
     for d in docs:
         if not d or d.get("kind") != "CustomResourceDefinition":
@@ -62,7 +65,15 @@ def crd_schemas(docs: list[dict], kinds: set[str]) -> dict[str, dict]:
         for ver in spec["versions"]:
             if not ver.get("served", False):
                 continue
+            if apis is not None and f"{spec['group']}/{ver['name']}" not in apis:
+                continue
             schema = copy.deepcopy(ver["schema"]["openAPIV3Schema"])
+            # Some CRDs (Istio) declare only spec/status at the root; every object also carries
+            # these, and the root is strict (additionalProperties: false) like every other level.
+            props = schema.setdefault("properties", {})
+            props.setdefault("apiVersion", {"type": "string"})
+            props.setdefault("kind", {"type": "string"})
+            props.setdefault("metadata", {"type": "object"})
             out[f"{spec['group']}/{kind.lower()}_{ver['name']}.json"] = to_strict(schema)
     return out
 
@@ -85,8 +96,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("sources", nargs="+", type=Path, help="CRD YAML files")
     ap.add_argument("--kind", action="append", required=True, help="CRD kind to export (repeat)")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--api", action="append", help="keep only <group>/<version> (repeat)")
     args = ap.parse_args(argv)
-    schemas = crd_schemas(load_yaml_docs(args.sources), set(args.kind))
+    apis = set(args.api) if args.api else None
+    schemas = crd_schemas(load_yaml_docs(args.sources), set(args.kind), apis)
     missing = {
         k for k in args.kind if not any(Path(n).name.startswith(k.lower() + "_") for n in schemas)
     }

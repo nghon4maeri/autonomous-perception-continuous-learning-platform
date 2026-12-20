@@ -1,0 +1,26 @@
+# Istio ambient enrollment for the S1 namespaces (task 3.9). Labels only; harmless without Istio.
+# - istio.io/dataplane-mode=ambient: ztunnel captures the pods (mTLS/HBONE, L4 policy).
+# - istio.io/use-waypoint on apcl-serving: Service traffic goes through the waypoint
+#   apcl-serving-waypoint (configs/kubernetes/mesh/waypoint.yaml) for L7 AuthorizationPolicy.
+#   Namespace-level because KServe owns (and reconciles) the predictor Service object.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apcl-serving
+  labels:
+    istio.io/dataplane-mode: ambient
+    istio.io/use-waypoint: apcl-serving-waypoint
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apcl-monitoring
+  labels:
+    istio.io/dataplane-mode: ambient
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apcl-training
+  labels:
+    istio.io/dataplane-mode: ambient

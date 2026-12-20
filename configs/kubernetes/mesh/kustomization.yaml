@@ -1,0 +1,15 @@
+# Istio ambient security for the S1 slice (task 3.9). Needs Istio 1.32.2 ambient + Gateway API
+# v1.7.0 (scripts/k8s_install_istio.sh) and the laptop-s1 overlay (namespace labels).
+# kfp-webhook-trigger policies live in ./training (S3: needs a waypoint in apcl-training).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - peerauthentication.yaml
+  - deny-by-default.yaml
+  - waypoint.yaml
+  - authz-serving.yaml
+  - authz-monitoring.yaml

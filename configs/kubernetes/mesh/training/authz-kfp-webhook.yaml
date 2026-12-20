@@ -1,0 +1,21 @@
+# M3: only the log monitor and Alertmanager may trigger a retrain (POST /webhook/retrain).
+# Prepared in task 3.9; the workload and its waypoint arrive in S3 — untested until then.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: kfp-webhook-trigger-l7
+  namespace: apcl-training
+spec:
+  targetRefs:
+    - {group: "", kind: Service, name: kfp-webhook-trigger}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor
+              - cluster.local/ns/apcl-monitoring/sa/alertmanager
+      to:
+        - operation:
+            methods: [POST]
+            paths: [/webhook/retrain]

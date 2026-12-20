@@ -1,0 +1,19 @@
+# Deny by default (M3): an ALLOW policy with an empty spec matches nothing, so every workload in
+# the namespace refuses in-mesh connections unless another ALLOW policy below admits them.
+# Enforced by ztunnel (L4). Kubelet probes are not affected (ambient exempts them).
+# apcl-log-monitor needs no inbound at all: it consumes Kafka (outbound). "Only gateway/predictor
+# may send logs" is a Kafka topic ACL on apcl.inference.logs, not a mesh rule (S2 compose; gap).
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-nothing, namespace: apcl-serving}
+spec: {}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-nothing, namespace: apcl-monitoring}
+spec: {}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-nothing, namespace: apcl-training}
+spec: {}

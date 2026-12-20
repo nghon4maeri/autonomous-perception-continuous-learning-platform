@@ -1,0 +1,71 @@
+# AuthZ for the yolo11n predictor (M3: only the gateway may predict; review 3.8 SR-3).
+# KServe Standard: requests reach the predictor pods directly (no Knative activator/queue-proxy),
+# so the source principal at the waypoint is the real client SA. With KServe Serverless it would be
+# the activator's SA and "only the gateway" would need the knative-serving principal added.
+#
+# 1) L7, attached to the predictor Service (enforced by the waypoint): allow only the gateway and
+#    the benchmark loadgen identities, only inference + read-only health/metadata calls.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: yolo11n-predictor-l7
+  namespace: apcl-serving
+spec:
+  targetRefs:
+    - {group: "", kind: Service, name: yolo11n-predictor}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/apcl-serving/sa/apcl-client-gateway
+              - cluster.local/ns/apcl-serving/sa/apcl-isvc-loadgen
+      to:
+        - operation:
+            methods: [POST]
+            paths: [/v2/models/yolo11n/infer]
+        - operation:
+            methods: [GET]
+            paths: [/v2/health/live, /v2/health/ready, /v2/models/yolo11n, /v2/models/yolo11n/ready]
+---
+# 2) L7 explicit DENY (defense in depth, also for allowed identities): Triton's model repository,
+#    shared-memory registration, logging and trace endpoints.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: yolo11n-predictor-deny-admin
+  namespace: apcl-serving
+spec:
+  targetRefs:
+    - {group: "", kind: Service, name: yolo11n-predictor}
+  action: DENY
+  rules:
+    - to:
+        - operation:
+            paths: ["/v2/repository*", "/v2/systemsharedmemory*", "/v2/cudasharedmemory*",
+                    "/v2/logging*", "/v2/trace*"]
+---
+# 3) L4 on the predictor pods (enforced by ztunnel): the HTTP port only from the waypoint (so the
+#    L7 rules cannot be skipped by dialing the pod IP), Triton metrics only from Prometheus.
+#    gRPC 9000 is admitted for nobody.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: yolo11n-predictor-l4
+  namespace: apcl-serving
+spec:
+  selector:
+    matchLabels:
+      serving.kserve.io/inferenceservice: yolo11n
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-serving/sa/apcl-serving-waypoint]
+      to:
+        - operation: {ports: ["8080"]}
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["8002"]}
