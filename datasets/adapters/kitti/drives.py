@@ -122,6 +122,11 @@ def _check_drive(name: str, where: str) -> str:
     return name
 
 
+def _check_match(seq: str, frame: str, obj: str) -> None:
+    if not (_SEQ_RE.fullmatch(seq) and _FRAME_RE.fullmatch(frame) and _FRAME_RE.fullmatch(obj)):
+        raise ValueError(f"malformed match (seq NNNN, frames NNNNNN): {(seq, frame, obj)!r}")
+
+
 def _content_lines(path: Path) -> list[str]:
     """Lines without trailing blank lines; an interior blank line would shift 1-based indexes."""
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -147,8 +152,15 @@ def load_object_raw_frames(
         if not drive.startswith(cols[0] + "_drive_"):
             raise ValueError(f"{where}: date {cols[0]} does not match drive {drive}")
         rows.append(RawFrame(drive, int(cols[2])))
-    fields = rand_path.read_text(encoding="utf-8").strip().replace("\r", "").replace("\n", ",")
-    fields_list = [x.strip() for x in fields.split(",")]
+    text = rand_path.read_text(encoding="utf-8").replace("\r", "")
+    # one or more lines of comma-separated integers; a comma at a line end is allowed
+    lines = [ln.strip() for ln in text.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    if any(not ln for ln in lines):
+        raise ValueError(f"{rand_path}: blank line inside the file")
+    lines = [ln.removesuffix(",") for ln in lines]
+    fields_list = [x.strip() for x in ",".join(lines).split(",")]
     if any(not _INT_RE.fullmatch(x) for x in fields_list):
         raise ValueError(f"{rand_path}: empty or non-integer entry (expected 'n1,n2,...')")
     rand = [int(x) for x in fields_list]
@@ -200,6 +212,7 @@ def _tracking_drives_from_matches(
     """
     seen: dict[str, set[str]] = {}
     for seq, _frame, obj in matches:
+        _check_match(seq, _frame, obj)
         if obj not in object_drives:
             raise ValueError(f"object frame {obj} (matched by tracking {seq}) has no drive mapping")
         seen.setdefault(seq, set()).add(object_drives[obj])
@@ -232,6 +245,7 @@ def verify_tracking_offsets(
     drives: dict[str, set[str]] = {}
     frames: dict[str, set[str]] = {}
     for seq, frame, obj in matches:
+        _check_match(seq, frame, obj)
         if obj not in object_raw:
             raise ValueError(f"object frame {obj} (matched by tracking {seq}) has no raw mapping")
         r = object_raw[obj]
@@ -277,7 +291,8 @@ def assert_disjoint_splits(
     object_drives: Mapping[str, str], val_ids: Sequence[str], train_ids: Sequence[str]
 ) -> None:
     """The object train and val splits must not share a drive (3DOP is assumed drive-level)."""
-    if not list(train_ids):
+    val_ids, train_ids = list(val_ids), list(train_ids)
+    if not train_ids:
         raise ValueError("train id list is empty")
     missing = [t for t in train_ids if t not in object_drives]
     if missing:

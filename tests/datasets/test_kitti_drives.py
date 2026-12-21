@@ -368,3 +368,46 @@ def test_train_rand_rejects_empty_field_and_accepts_multiline(tmp_path):
 def test_assert_disjoint_splits_requires_mapped_train_ids():
     with pytest.raises(ValueError, match="train frames without"):
         assert_disjoint_splits({"000000": D5}, ["000000"], ["000003"])
+
+
+def test_assert_disjoint_splits_with_generators_still_detects_shared_drive():
+    obj = {"000000": D5, "000001": D5}
+    with pytest.raises(ValueError, match=D5):
+        assert_disjoint_splits(obj, (v for v in ["000000"]), (t for t in ["000001"]))
+
+
+@pytest.mark.parametrize(
+    "match",
+    [
+        ("0001", "0", "000000"),
+        ("0001", "-5", "000000"),
+        ("1", "000000", "000000"),
+        ("0001", "000000", "x"),
+    ],
+)
+def test_offsets_and_derivation_reject_malformed_matches(match):
+    raw = {"000000": RawFrame(D5, 3), "000001": RawFrame(D5, 4)}
+    with pytest.raises(ValueError, match="malformed match"):
+        verify_tracking_offsets([match, ("0001", "000001", "000001")], raw)
+    with pytest.raises(ValueError, match="malformed match"):
+        _tracking_drives_from_matches([match], {"000000": D5})
+
+
+def test_train_rand_allows_comma_at_line_end(tmp_path):
+    m, r = _object_files(
+        tmp_path, [f"2011_09_26 {D5} 1", f"2011_09_26 {D9} 2", f"2011_09_26 {D11} 3"], [1, 2, 3]
+    )
+    r.write_text("3,1,\n2,\n")
+    assert load_object_drive_map(m, r, n_frames=3) == {"000000": D11, "000001": D5, "000002": D9}
+
+
+@pytest.mark.parametrize(
+    "text, why", [("3,1,,\n2\n", "empty or non-integer"), ("3,1\n\n2\n", "blank line")]
+)
+def test_train_rand_rejects_double_comma_and_interior_blank_line(tmp_path, text, why):
+    m, r = _object_files(
+        tmp_path, [f"2011_09_26 {D5} 1", f"2011_09_26 {D9} 2", f"2011_09_26 {D11} 3"], [1, 2, 3]
+    )
+    r.write_text(text)
+    with pytest.raises(ValueError, match=why):
+        load_object_drive_map(m, r, n_frames=3)
