@@ -82,10 +82,28 @@ KNOWN_FLAGS = (
 )
 
 COLUMNS = [
-    "request_id", "timestamp", "dt", "model", "model_version", "latency_ms", "status",
-    "object_uri", "width", "height", "brightness", "blur_score", "sequence_id", "frame_id",
-    "loop_index", "vlm_model", "vlm_scene_tags", "vlm_hazard", "vlm_ood", "kafka_partition",
-    "kafka_offset", "anomalies",
+    "request_id",
+    "timestamp",
+    "dt",
+    "model",
+    "model_version",
+    "latency_ms",
+    "status",
+    "object_uri",
+    "width",
+    "height",
+    "brightness",
+    "blur_score",
+    "sequence_id",
+    "frame_id",
+    "loop_index",
+    "vlm_model",
+    "vlm_scene_tags",
+    "vlm_hazard",
+    "vlm_ood",
+    "kafka_partition",
+    "kafka_offset",
+    "anomalies",
 ]
 
 
@@ -224,8 +242,10 @@ class AnomalyDetector:
                     out.append("latency_spike")
             hist.append(float(latency))
         b = row.get("brightness")
-        if c.brightness_range is not None and b is not None and not (
-            c.brightness_range[0] <= b <= c.brightness_range[1]
+        if (
+            c.brightness_range is not None
+            and b is not None
+            and not (c.brightness_range[0] <= b <= c.brightness_range[1])
         ):
             out.append("brightness")
         blur = row.get("blur_score")
@@ -295,16 +315,32 @@ def _to_parquet(rows: list[dict[str, Any]]) -> bytes:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    schema = pa.schema([
-        ("request_id", pa.string()), ("timestamp", pa.float64()), ("dt", pa.string()),
-        ("model", pa.string()), ("model_version", pa.string()), ("latency_ms", pa.float64()),
-        ("status", pa.string()), ("object_uri", pa.string()), ("width", pa.int32()),
-        ("height", pa.int32()), ("brightness", pa.float64()), ("blur_score", pa.float64()),
-        ("sequence_id", pa.string()), ("frame_id", pa.string()), ("loop_index", pa.int32()),
-        ("vlm_model", pa.string()), ("vlm_scene_tags", pa.list_(pa.string())),
-        ("vlm_hazard", pa.bool_()), ("vlm_ood", pa.bool_()), ("kafka_partition", pa.int32()),
-        ("kafka_offset", pa.int64()), ("anomalies", pa.list_(pa.string())),
-    ])
+    schema = pa.schema(
+        [
+            ("request_id", pa.string()),
+            ("timestamp", pa.float64()),
+            ("dt", pa.string()),
+            ("model", pa.string()),
+            ("model_version", pa.string()),
+            ("latency_ms", pa.float64()),
+            ("status", pa.string()),
+            ("object_uri", pa.string()),
+            ("width", pa.int32()),
+            ("height", pa.int32()),
+            ("brightness", pa.float64()),
+            ("blur_score", pa.float64()),
+            ("sequence_id", pa.string()),
+            ("frame_id", pa.string()),
+            ("loop_index", pa.int32()),
+            ("vlm_model", pa.string()),
+            ("vlm_scene_tags", pa.list_(pa.string())),
+            ("vlm_hazard", pa.bool_()),
+            ("vlm_ood", pa.bool_()),
+            ("kafka_partition", pa.int32()),
+            ("kafka_offset", pa.int64()),
+            ("anomalies", pa.list_(pa.string())),
+        ]
+    )
     table = pa.Table.from_pylist(rows, schema=schema)
     buf = io.BytesIO()
     pq.write_table(table, buf)
@@ -316,7 +352,10 @@ class LogMonitor:
     stored and logged at DEBUG, Slack is driven by the flag RATE (``rate_alert.py``)."""
 
     def __init__(
-        self, store: ObjectStore, anomaly: AnomalyDetector, prefix: str = PREFIX,
+        self,
+        store: ObjectStore,
+        anomaly: AnomalyDetector,
+        prefix: str = PREFIX,
         alerter: Any = None,
     ) -> None:
         self.store = store
@@ -370,8 +409,11 @@ def read_logs(store: ObjectStore, prefix: str = PREFIX):
     import pandas as pd
     import pyarrow.parquet as pq
 
-    frames = [pq.read_table(io.BytesIO(store.get(k))).to_pandas()
-              for k in store.list(prefix + "/") if k.endswith(".parquet")]
+    frames = [
+        pq.read_table(io.BytesIO(store.get(k))).to_pandas()
+        for k in store.list(prefix + "/")
+        if k.endswith(".parquet")
+    ]
     if not frames:
         return pd.DataFrame(columns=COLUMNS)
     df = pd.concat(frames, ignore_index=True)
@@ -431,8 +473,13 @@ def run_consumer(
         stats.invalid += res.invalid
         stats.duplicates += res.duplicates
         stats.anomalies += res.anomalies
-        logger.info("flushed %d records -> %d rows, %d objects, %d flagged",
-                    len(pending), res.rows, len(res.written_keys), res.anomalies)
+        logger.info(
+            "flushed %d records -> %d rows, %d objects, %d flagged",
+            len(pending),
+            res.rows,
+            len(res.written_keys),
+            res.anomalies,
+        )
         pending, first_at = [], None
 
     polls = 0
@@ -455,8 +502,10 @@ def run_consumer(
 
 
 def resolve_latency_spike(
-    deployment: str | None, config: str | None,
-    mad_k: float | None = None, floor_ms: float | None = None,
+    deployment: str | None,
+    config: str | None,
+    mad_k: float | None = None,
+    floor_ms: float | None = None,
 ) -> tuple[float, float | None]:
     """(k, floor) for latency_spike: explicit values win, the rest comes from the deployment
     profile (``latency_profile.py``). A negative explicit floor disables it (None)."""
@@ -465,9 +514,14 @@ def resolve_latency_spike(
     prof = load_latency_profile(deployment, config)
     k = prof.mad_k if mad_k is None else mad_k
     floor = prof.latency_floor_ms if floor_ms is None else (None if floor_ms < 0 else floor_ms)
-    logger.info("latency_spike: deployment=%s k=%s floor_ms=%s (%s%s)", prof.deployment, k,
-                floor, prof.source, ", CLI override" if mad_k is not None or floor_ms is not None
-                else "")
+    logger.info(
+        "latency_spike: deployment=%s k=%s floor_ms=%s (%s%s)",
+        prof.deployment,
+        k,
+        floor,
+        prof.source,
+        ", CLI override" if mad_k is not None or floor_ms is not None else "",
+    )
     return k, floor
 
 
@@ -481,15 +535,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--flush-rows", type=int, default=FLUSH_ROWS)
     p.add_argument("--flush-age", type=float, default=FLUSH_AGE_S, help="seconds")
     p.add_argument("--latency-budget-ms", type=float, default=None)
-    p.add_argument("--deployment", default=None,
-                   help="latency_spike profile (configs/monitoring/latency_spike.yaml); "
-                        "default $APCL_DEPLOYMENT or the file's default (gateway-cpu)")
-    p.add_argument("--latency-config", default=None,
-                   help="profile file; default $APCL_LATENCY_SPIKE_CONFIG or the repo file")
+    p.add_argument(
+        "--deployment",
+        default=None,
+        help="latency_spike profile (configs/monitoring/latency_spike.yaml); "
+        "default $APCL_DEPLOYMENT or the file's default (gateway-cpu)",
+    )
+    p.add_argument(
+        "--latency-config",
+        default=None,
+        help="profile file; default $APCL_LATENCY_SPIKE_CONFIG or the repo file",
+    )
     p.add_argument("--mad-k", type=float, default=None, help="override the profile's k")
-    p.add_argument("--latency-floor-ms", type=float, default=None,
-                   help="override the profile's floor; latency_spike never fires at or below "
-                        "it; < 0 disables the floor")
+    p.add_argument(
+        "--latency-floor-ms",
+        type=float,
+        default=None,
+        help="override the profile's floor; latency_spike never fires at or below "
+        "it; < 0 disables the floor",
+    )
     p.add_argument("--alert-window", type=float, default=300.0, help="seconds")
     p.add_argument("--alert-rate", type=float, default=0.05)
     p.add_argument("--alert-min-requests", type=int, default=200)
@@ -505,13 +569,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     import yaml
 
     try:
-        mad_k, floor = resolve_latency_spike(args.deployment, args.latency_config,
-                                             args.mad_k, args.latency_floor_ms)
+        mad_k, floor = resolve_latency_spike(
+            args.deployment, args.latency_config, args.mad_k, args.latency_floor_ms
+        )
     except (OSError, ValueError, yaml.YAMLError) as exc:
         p.error(str(exc))
 
     store: ObjectStore = (
-        LocalObjectStore(args.store.split(":", 1)[1]) if args.store.startswith("local:")
+        LocalObjectStore(args.store.split(":", 1)[1])
+        if args.store.startswith("local:")
         else S3ObjectStore()
     )
     metrics = None
@@ -525,10 +591,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.info("metrics on http://%s:%d/metrics", args.metrics_host, args.metrics_port)
     from confluent_kafka import Consumer
 
-    consumer = Consumer({
-        "bootstrap.servers": args.bootstrap, "group.id": args.group,
-        "enable.auto.commit": False, "auto.offset.reset": "earliest",
-    })
+    consumer = Consumer(
+        {
+            "bootstrap.servers": args.bootstrap,
+            "group.id": args.group,
+            "enable.auto.commit": False,
+            "auto.offset.reset": "earliest",
+        }
+    )
     consumer.subscribe([TOPICS["logs"]])
     from src.platform.monitoring.rate_alert import RateAlertConfig, RateAlerter
     from src.platform.observability.notifier import SlackNotifier
@@ -536,18 +606,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     notifier = SlackNotifier.from_env()  # disabled (logs only) when no webhook is configured
     if not notifier.enabled:
         logger.warning("Slack webhook not configured: rate alerts are logged only")
-    alerter = RateAlerter(notifier, RateAlertConfig(
-        window_s=args.alert_window, max_rate=args.alert_rate,
-        min_requests=args.alert_min_requests,
-    ))
-    anomaly = AnomalyDetector(AnomalyConfig(
-        latency_budget_ms=args.latency_budget_ms, mad_k=mad_k, latency_floor_ms=floor,
-    ))
+    alerter = RateAlerter(
+        notifier,
+        RateAlertConfig(
+            window_s=args.alert_window,
+            max_rate=args.alert_rate,
+            min_requests=args.alert_min_requests,
+        ),
+    )
+    anomaly = AnomalyDetector(
+        AnomalyConfig(
+            latency_budget_ms=args.latency_budget_ms,
+            mad_k=mad_k,
+            latency_floor_ms=floor,
+        )
+    )
     monitor = LogMonitor(store, anomaly, alerter=alerter)
     try:
-        run_consumer(consumer, monitor, batch_size=args.batch_size,
-                     batch_timeout_s=args.batch_timeout, flush_rows=args.flush_rows,
-                     flush_age_s=args.flush_age, metrics=metrics)
+        run_consumer(
+            consumer,
+            monitor,
+            batch_size=args.batch_size,
+            batch_timeout_s=args.batch_timeout,
+            flush_rows=args.flush_rows,
+            flush_age_s=args.flush_age,
+            metrics=metrics,
+        )
     except KeyboardInterrupt:
         pass
     finally:

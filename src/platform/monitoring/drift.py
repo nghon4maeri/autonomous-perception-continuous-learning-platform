@@ -133,7 +133,9 @@ def _column_drift(ref, cur, spec: ColumnDrift, min_rows: int) -> ColumnResult:
 
 
 def compute_drift(
-    reference, current, columns: Sequence[ColumnDrift] = DEFAULT_LOG_COLUMNS,
+    reference,
+    current,
+    columns: Sequence[ColumnDrift] = DEFAULT_LOG_COLUMNS,
     min_rows: int = MIN_ROWS,
 ) -> DriftReport:
     """Drift of ``current`` vs ``reference`` (pandas DataFrames of log rows).
@@ -150,9 +152,12 @@ def compute_drift(
     n_cur = min((len(cur[s.column].dropna()) for s in columns), default=len(cur))
     ref_sizes, cur_sizes = _sizes(ref), _sizes(cur)
     return DriftReport(
-        columns=results, n_reference=n_ref, n_current=n_cur,
+        columns=results,
+        n_reference=n_ref,
+        n_current=n_cur,
         size_mismatch=bool(ref_sizes and cur_sizes and ref_sizes != cur_sizes),
-        reference_sizes=ref_sizes, current_sizes=cur_sizes,
+        reference_sizes=ref_sizes,
+        current_sizes=cur_sizes,
     )
 
 
@@ -179,9 +184,12 @@ def log_drift_to_mlflow(
     from src.platform.tracking.mlflow_helpers import _hardware_string, start_apcl_run
 
     params: dict[str, Any] = {
-        "reference": reference_desc, "current": current_desc,
-        "n_reference": report.n_reference, "n_current": report.n_current,
-        "evidently_version": "0.7.23", "hardware": _hardware_string(),
+        "reference": reference_desc,
+        "current": current_desc,
+        "n_reference": report.n_reference,
+        "n_current": report.n_current,
+        "evidently_version": "0.7.23",
+        "hardware": _hardware_string(),
     }
     metrics = {"drift_share": report.drift_share, "size_mismatch": float(report.size_mismatch)}
     for c in report.columns:
@@ -226,7 +234,11 @@ def _seq_list(value: str | None) -> list[str] | None:
 
 
 def select_window(
-    df, dt: str, sequences: Sequence[str] | None = None, *, include_replay_loops: bool = False,
+    df,
+    dt: str,
+    sequences: Sequence[str] | None = None,
+    *,
+    include_replay_loops: bool = False,
 ):
     """Rows of one ``dt`` partition, optionally only some ``sequence_id``; and a description.
 
@@ -256,12 +268,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--current-dt", required=True)
     p.add_argument("--dataset", required=True, help="dataset the logged traffic came from")
     p.add_argument("--split", required=True, choices=["train", "val", "test"])
-    p.add_argument("--reference-sequences", default=None,
-                   help="comma list of sequence_id kept in the reference window (default: all)")
-    p.add_argument("--current-sequences", default=None,
-                   help="comma list of sequence_id kept in the current window (default: all)")
-    p.add_argument("--include-replay-loops", action="store_true",
-                   help="keep loop_index > 0 rows (load-test repeats; excluded by default)")
+    p.add_argument(
+        "--reference-sequences",
+        default=None,
+        help="comma list of sequence_id kept in the reference window (default: all)",
+    )
+    p.add_argument(
+        "--current-sequences",
+        default=None,
+        help="comma list of sequence_id kept in the current window (default: all)",
+    )
+    p.add_argument(
+        "--include-replay-loops",
+        action="store_true",
+        help="keep loop_index > 0 rows (load-test repeats; excluded by default)",
+    )
     p.add_argument("--mlflow-uri", default=os.getenv("MLFLOW_TRACKING_URI"))
     p.add_argument("--experiment", default=EXPERIMENT, help="MLflow experiment (apcl/ prefix)")
     args = p.parse_args(argv)
@@ -276,21 +297,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.reference_dt == args.current_dt and (
         ref_seqs is None or cur_seqs is None or set(ref_seqs) & set(cur_seqs)
     ):
-        print("error: same dt for both windows needs disjoint --reference-sequences and "
-              "--current-sequences (otherwise the windows share rows)")
+        print(
+            "error: same dt for both windows needs disjoint --reference-sequences and "
+            "--current-sequences (otherwise the windows share rows)"
+        )
         return 2
     os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri
-    store = (LocalObjectStore(args.store.split(":", 1)[1]) if args.store.startswith("local:")
-             else S3ObjectStore())
+    store = (
+        LocalObjectStore(args.store.split(":", 1)[1])
+        if args.store.startswith("local:")
+        else S3ObjectStore()
+    )
     df = read_logs(store)
-    ref, ref_desc = select_window(df, args.reference_dt, ref_seqs,
-                                  include_replay_loops=args.include_replay_loops)
-    cur, cur_desc = select_window(df, args.current_dt, cur_seqs,
-                                  include_replay_loops=args.include_replay_loops)
+    ref, ref_desc = select_window(
+        df, args.reference_dt, ref_seqs, include_replay_loops=args.include_replay_loops
+    )
+    cur, cur_desc = select_window(
+        df, args.current_dt, cur_seqs, include_replay_loops=args.include_replay_loops
+    )
     report = compute_drift(ref, cur)
-    run_id = log_drift_to_mlflow(report, dataset=args.dataset, split=args.split,
-                                 reference_desc=ref_desc, current_desc=cur_desc,
-                                 experiment=args.experiment)
+    run_id = log_drift_to_mlflow(
+        report,
+        dataset=args.dataset,
+        split=args.split,
+        reference_desc=ref_desc,
+        current_desc=cur_desc,
+        experiment=args.experiment,
+    )
     print(json.dumps({**report.to_dict(), "mlflow_run_id": run_id}, indent=2))
     return 0
 
