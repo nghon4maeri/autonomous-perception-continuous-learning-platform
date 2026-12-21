@@ -12,13 +12,14 @@ from datasets.adapters.kitti.drives import (
     DriveLeakageError,
     FrameRef,
     RawFrame,
+    _tracking_drives_from_matches,
     assert_disjoint_splits,
     check_flywheel_frames,
+    derive_tracking_drives,
     load_object_drive_map,
     load_object_raw_frames,
     load_tracking_drive_map,
     protected_drives,
-    tracking_drives_from_matches,
     verify_tracking_offsets,
 )
 
@@ -107,16 +108,27 @@ def test_protected_drives_requires_every_val_frame_mapped():
 
 
 def test_frame_ref_parse_and_validation():
-    assert FrameRef.parse("tracking/0017/000123") == FrameRef("tracking", "0017", "000123")
-    assert FrameRef.parse("object/000042") == FrameRef("object", None, "000042")
-    for bad in ["tracking/0017", "object/1/2", "raw/000001", "tracking/17/000001", "object/abc"]:
+    assert FrameRef.parse("tracking/training/0017/000123") == FrameRef(
+        "tracking", "training", "0017", "000123"
+    )
+    assert FrameRef.parse("object/training/000042") == FrameRef(
+        "object", "training", None, "000042"
+    )
+    for bad in [
+        "tracking/training/0017",
+        "object/000001",
+        "raw/training/000001",
+        "tracking/training/17/000001",
+        "object/training/abc",
+        "object/val/000001",
+    ]:
         with pytest.raises(ValueError):
             FrameRef.parse(bad)
 
 
 def test_check_accepts_disjoint_drives_and_reports():
     rep = check_flywheel_frames(
-        [FrameRef.parse("tracking/0001/000000"), FrameRef.parse("object/000002")],
+        [FrameRef.parse("tracking/training/0001/000000"), FrameRef.parse("object/training/000002")],
         object_drives={"000002": D11},
         tracking_drives={"0001": D9},
         protected=frozenset({D5}),
@@ -128,7 +140,10 @@ def test_check_accepts_disjoint_drives_and_reports():
 def test_check_rejects_frame_from_protected_drive():
     with pytest.raises(DriveLeakageError, match=D5) as ei:
         check_flywheel_frames(
-            [FrameRef.parse("tracking/0000/000005"), FrameRef.parse("tracking/0001/000000")],
+            [
+                FrameRef.parse("tracking/training/0000/000005"),
+                FrameRef.parse("tracking/training/0001/000000"),
+            ],
             object_drives={},
             tracking_drives={"0000": D5, "0001": D9},
             protected=frozenset({D5}),
@@ -139,19 +154,19 @@ def test_check_rejects_frame_from_protected_drive():
 def test_check_is_fail_closed_on_unknown_drive():
     with pytest.raises(DriveLeakageError, match="unknown drive") as ei:
         check_flywheel_frames(
-            [FrameRef.parse("tracking/0020/000000")],
+            [FrameRef.parse("tracking/training/0020/000000")],
             object_drives={},
             tracking_drives={"0001": D9},
             protected=frozenset({D5}),
         )
-    assert ei.value.unknown == ["tracking/0020/000000"]
+    assert ei.value.unknown == ["tracking/training/0020/000000"]
 
 
 def test_check_rejects_empty_protected_set():
     # an empty protected set means the val mapping was not loaded: never pass silently
     with pytest.raises(ValueError, match="protected"):
         check_flywheel_frames(
-            [FrameRef.parse("object/000002")],
+            [FrameRef.parse("object/training/000002")],
             object_drives={"000002": D11},
             tracking_drives={},
             protected=frozenset(),
@@ -162,7 +177,7 @@ def test_check_rejects_object_val_frame_itself():
     # an object frame from a val drive is a leak even if the caller forgot to filter val ids
     with pytest.raises(DriveLeakageError):
         check_flywheel_frames(
-            [FrameRef.parse("object/000000")],
+            [FrameRef.parse("object/training/000000")],
             object_drives={"000000": D5},
             tracking_drives={},
             protected=frozenset({D5}),
@@ -177,18 +192,18 @@ def test_tracking_drives_from_pixel_matches():
         ("0002", "000010", "000002"),
     ]
     obj = {"000000": D5, "000001": D5, "000002": D9}
-    assert tracking_drives_from_matches(matches, obj) == {"0001": D5, "0002": D9}
+    assert _tracking_drives_from_matches(matches, obj) == {"0001": D5, "0002": D9}
 
 
-def test_tracking_drives_from_matches_rejects_conflicting_drives():
+def test__tracking_drives_from_matches_rejects_conflicting_drives():
     matches = [("0001", "000000", "000000"), ("0001", "000004", "000001")]
     with pytest.raises(ValueError, match="0001"):
-        tracking_drives_from_matches(matches, {"000000": D5, "000001": D9})
+        _tracking_drives_from_matches(matches, {"000000": D5, "000001": D9})
 
 
-def test_tracking_drives_from_matches_rejects_unmapped_object_frame():
+def test__tracking_drives_from_matches_rejects_unmapped_object_frame():
     with pytest.raises(ValueError, match="000009"):
-        tracking_drives_from_matches([("0001", "000000", "000009")], {"000000": D5})
+        _tracking_drives_from_matches([("0001", "000000", "000009")], {"000000": D5})
 
 
 def test_object_map_rejects_interior_blank_line(tmp_path):
@@ -259,13 +274,16 @@ def test_check_rejects_empty_frames_and_reports_overlap_and_unknown_together():
         check_flywheel_frames([], object_drives={}, tracking_drives={}, protected=frozenset({D5}))
     with pytest.raises(DriveLeakageError) as ei:
         check_flywheel_frames(
-            [FrameRef.parse("tracking/0000/000000"), FrameRef.parse("tracking/0009/000000")],
+            [
+                FrameRef.parse("tracking/training/0000/000000"),
+                FrameRef.parse("tracking/training/0009/000000"),
+            ],
             object_drives={},
             tracking_drives={"0000": D5},
             protected=frozenset({D5}),
         )
     assert ei.value.overlapping == {D5: 1}
-    assert ei.value.unknown == ["tracking/0009/000000"]
+    assert ei.value.unknown == ["tracking/training/0009/000000"]
 
 
 def test_leakage_error_is_not_a_value_error():
@@ -274,11 +292,79 @@ def test_leakage_error_is_not_a_value_error():
 
 def test_frame_ref_rejects_inconsistent_fields():
     for args in [
-        ("tracking", None, "000001"),
-        ("object", "0001", "000001"),
-        ("raw", None, "000001"),
+        ("tracking", "training", None, "000001"),
+        ("object", "training", "0001", "000001"),
+        ("raw", "training", None, "000001"),
+        ("object", "val", None, "000001"),
     ]:
         with pytest.raises(ValueError):
             FrameRef(*args)
     with pytest.raises(ValueError):
-        FrameRef.parse("object/000001\n")
+        FrameRef.parse("object/training/000001\n")
+
+
+def test_testing_frames_are_always_unknown():
+    # testing ids reuse training ids but come from other drives
+    with pytest.raises(DriveLeakageError, match="unknown drive"):
+        check_flywheel_frames(
+            [
+                FrameRef.parse("tracking/testing/0001/000000"),
+                FrameRef.parse("object/testing/000002"),
+            ],
+            object_drives={"000002": D11},
+            tracking_drives={"0001": D9},
+            protected=frozenset({D5}),
+        )
+
+
+@pytest.mark.parametrize("bad", ["", "unknown", D5 + " ", "2011_09_26_drive_0005"])
+def test_check_rejects_malformed_drive_names(bad):
+    with pytest.raises(ValueError, match="raw drive"):
+        check_flywheel_frames(
+            [FrameRef.parse("tracking/training/0001/000000")],
+            object_drives={},
+            tracking_drives={"0001": bad},
+            protected=frozenset({D5}),
+        )
+    with pytest.raises(ValueError, match="raw drive"):
+        check_flywheel_frames(
+            [FrameRef.parse("tracking/training/0001/000000")],
+            object_drives={},
+            tracking_drives={"0001": D9},
+            protected=frozenset({bad}),
+        )
+
+
+def test_offsets_reject_empty_single_frame_and_negative_offset():
+    raw = {"000000": RawFrame(D5, 3), "000001": RawFrame(D5, 4)}
+    with pytest.raises(ValueError, match="no pixel matches"):
+        verify_tracking_offsets([], raw)
+    with pytest.raises(ValueError, match="< 2"):
+        verify_tracking_offsets([("0001", "000000", "000000"), ("0001", "000000", "000000")], raw)
+    with pytest.raises(ValueError, match="contiguous"):
+        verify_tracking_offsets([("0001", "000010", "000000"), ("0001", "000011", "000001")], raw)
+
+
+def test_derive_tracking_drives_runs_offset_check():
+    raw = {"000000": RawFrame(D5, 3), "000001": RawFrame(D5, 4), "000002": RawFrame(D5, 9)}
+    assert derive_tracking_drives(
+        [("0001", "000000", "000000"), ("0001", "000001", "000001")], raw
+    ) == {"0001": D5}
+    with pytest.raises(ValueError, match="contiguous"):
+        derive_tracking_drives([("0001", "000000", "000000"), ("0001", "000001", "000002")], raw)
+
+
+def test_train_rand_rejects_empty_field_and_accepts_multiline(tmp_path):
+    m, r = _object_files(
+        tmp_path, [f"2011_09_26 {D5} 1", f"2011_09_26 {D9} 2", f"2011_09_26 {D11} 3"], [1, 2, 3]
+    )
+    r.write_text("1,,2,3\n")
+    with pytest.raises(ValueError, match="empty or non-integer"):
+        load_object_drive_map(m, r, n_frames=3)
+    r.write_text("3,1\n2\n")
+    assert load_object_drive_map(m, r, n_frames=3) == {"000000": D11, "000001": D5, "000002": D9}
+
+
+def test_assert_disjoint_splits_requires_mapped_train_ids():
+    with pytest.raises(ValueError, match="train frames without"):
+        assert_disjoint_splits({"000000": D5}, ["000000"], ["000003"])

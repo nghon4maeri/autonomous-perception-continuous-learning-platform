@@ -4,7 +4,7 @@ A pixel-identical pair is the same raw frame, so the tracking sequence and the o
 come from the same raw drive. The summary tells which tracking sequences share frames with
 the object val split (3DOP) — the flywheel must never add those to train — and gives the
 (seq, tracking frame, object frame) triples that ``datasets.adapters.kitti.drives.
-tracking_drives_from_matches`` turns into drive names once the object devkit mapping exists.
+derive_tracking_drives`` turns into drive names once the object devkit mapping exists.
 
 This is a lower bound on overlap: a sequence with no identical frame may still share a drive.
 
@@ -29,7 +29,7 @@ import numpy as np
 
 def pixel_digest(img: np.ndarray) -> str:
     """sha256 of the decoded pixels and shape (PNG encoding differences do not matter)."""
-    h = hashlib.sha256(repr(img.shape).encode())
+    h = hashlib.sha256(f"{img.shape}|{img.dtype}".encode())
     h.update(np.ascontiguousarray(img).tobytes())
     return h.hexdigest()
 
@@ -44,14 +44,27 @@ def _digest_file(path: str) -> tuple[str, str | None]:
 def find_matches(
     object_digests: Mapping[str, str], tracking_digests: Mapping[tuple[str, str], str]
 ) -> list[tuple[str, str, str]]:
-    """Sorted (seq, tracking frame, object frame) triples with identical pixels."""
+    """Sorted (seq, tracking frame, object frame) triples with identical pixels.
+
+    A digest shared by several object frames (blank or duplicated image) is ambiguous and is
+    not used as evidence.
+    """
     by_digest: dict[str, list[str]] = {}
     for obj, d in object_digests.items():
         by_digest.setdefault(d, []).append(obj)
+    by_digest = {d: objs for d, objs in by_digest.items() if len(objs) == 1}
     out = [
         (seq, fr, obj) for (seq, fr), d in tracking_digests.items() for obj in by_digest.get(d, [])
     ]
     return sorted(out)
+
+
+def ambiguous_digest_frames(object_digests: Mapping[str, str]) -> int:
+    """Number of object frames whose digest is shared with another object frame (not evidence)."""
+    counts: dict[str, int] = {}
+    for d in object_digests.values():
+        counts[d] = counts.get(d, 0) + 1
+    return sum(c for c in counts.values() if c > 1)
 
 
 def summarise(
@@ -82,6 +95,10 @@ def summarise(
 def check_imagesets(val_ids: set[str], train_ids: set[str], object_ids: set[str]) -> list[str]:
     """Problems with the object ImageSets: val/train must be disjoint and name existing frames."""
     problems = []
+    if not val_ids or not train_ids:
+        problems.append("val or train id list is empty")
+    if object_ids - (val_ids | train_ids):
+        problems.append(f"{len(object_ids - (val_ids | train_ids))} object frames in neither split")
     if val_ids & train_ids:
         problems.append(f"{len(val_ids & train_ids)} ids in both val and train")
     missing = (val_ids | train_ids) - object_ids
@@ -143,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         "n_train_ids": len(train_ids),
         "n_tracking_frames": len(trk),
         "n_matches": len(matches),
+        "n_ambiguous_object_frames": ambiguous_digest_frames(obj),
         **summary,
         "matches": matches,
     }

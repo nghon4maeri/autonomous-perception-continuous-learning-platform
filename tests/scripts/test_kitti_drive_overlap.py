@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from scripts.kitti_drive_overlap import check_imagesets, find_matches, main, pixel_digest, summarise
+from scripts.kitti_drive_overlap import (
+    ambiguous_digest_frames,
+    check_imagesets,
+    find_matches,
+    main,
+    pixel_digest,
+    summarise,
+)
 
 
 def test_pixel_digest_depends_on_pixels_not_encoding():
@@ -57,3 +64,23 @@ def test_main_rejects_bad_workers_and_missing_inputs(tmp_path, capsys):
     assert main(["--out", str(tmp_path / "o.json"), "--workers", "0"]) == 2
     assert main(["--kitti-root", str(tmp_path), "--out", str(tmp_path / "o.json")]) == 2
     assert "error" in capsys.readouterr().err
+
+
+def test_digest_includes_dtype_and_ambiguous_object_digests_are_ignored():
+    a = np.zeros((2, 2), np.uint8)
+    assert pixel_digest(a) != pixel_digest(np.zeros((2, 2), np.int8))
+    obj = {"000000": "blank", "000001": "blank", "000002": "h3"}
+    trk = {("0001", "000000"): "blank", ("0002", "000000"): "h3"}
+    assert find_matches(obj, trk) == [("0002", "000000", "000002")]
+
+
+def test_check_imagesets_rejects_empty_and_uncovered():
+    assert any("empty" in p for p in check_imagesets(set(), {"000001"}, {"000001"}))
+    assert any(
+        "neither" in p
+        for p in check_imagesets({"000000"}, {"000001"}, {"000000", "000001", "000002"})
+    )
+
+
+def test_ambiguous_digest_frames_counted():
+    assert ambiguous_digest_frames({"000000": "b", "000001": "b", "000002": "c"}) == 2
