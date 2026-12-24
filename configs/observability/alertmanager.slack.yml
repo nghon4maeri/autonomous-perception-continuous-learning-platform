@@ -2,7 +2,7 @@
 # configs/docker/observability-compose.slack.yml, used when APCL_SLACK_WEBHOOK_URL_FILE is set).
 # The webhook URL is a credential: it is read from the mounted secret file, never from this file.
 # Alerts go to Slack AND to the local webhook receiver (continue: true), so the time-to-alert
-# evidence is the same file in both modes. Not exercised until the owner provides the webhook.
+# evidence is the same file in both modes. Exercised with a real webhook on 2026-12-24 (warning route).
 global:
   slack_api_url_file: /run/secrets/slack_webhook_url
   resolve_timeout: 5m
