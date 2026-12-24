@@ -58,8 +58,8 @@ _MAD_SCALE = 1.4826  # MAD -> standard deviation for normal data
 # tail, which is why k is large. Re-calibrate when the serving path changes (GPU, KServe).
 DEFAULT_MAD_K = 40.0
 # Absolute floor for latency_spike: a request is never a "spike" while within budget.
-# the design notes has no row for yolo11n or for gateway latency on CPU, so the floor is the
-# CPU-fallback inference hard limit of the design notes (100 ms), which is also the the design notes
+# There is no budget yet for yolo11n or for gateway latency on CPU, so the floor is the
+# CPU-fallback inference hard limit (100 ms), which is also the
 # p99 alert and the GatewayP99LatencyHigh rule. These two constants are only the dataclass
 # defaults; the CLI takes k and floor per deployment from configs/monitoring/latency_spike.yaml
 # (latency_profile.py), default deployment gateway-cpu = the same values.

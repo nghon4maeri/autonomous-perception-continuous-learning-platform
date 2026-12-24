@@ -275,7 +275,7 @@ def archive_run(run_id: str) -> None:
     logger.info("Run %s archived.", run_id)
 
 
-MIN_MAP50_GAIN_PP = 0.5  # the design notes: +0.5 absolute percentage points of mAP50
+MIN_MAP50_GAIN_PP = 0.5  # promotion gate: +0.5 absolute percentage points of mAP50
 
 
 def _check_fraction(name: str, value: float) -> None:
@@ -295,14 +295,14 @@ def create_promotion_run(
     carla_pass: bool,
     rollback_artifact_path: str,
 ) -> str:
-    """Create a separate promotion run, enforcing the design notes.
+    """Create a separate promotion run, enforcing the promotion gate.
 
     Args:
         baseline_map50: production model mAP50 on the official KITTI val split, FRACTION 0-1.
         candidate_map50: candidate mAP50 on the same split/protocol, FRACTION 0-1.
         p99_latency_ms: candidate p99 latency (batch=1, FP16, RTX 4060, >=100 passes after
             10 warmup), milliseconds.
-        latency_budget_ms: p99 budget from the design notes for this model, milliseconds.
+        latency_budget_ms: p99 budget for this model, milliseconds.
 
     Raises:
         ValueError: any criterion fails (mAP50 gain < +0.5 pp absolute, p99 over budget,

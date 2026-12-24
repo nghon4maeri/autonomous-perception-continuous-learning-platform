@@ -1,4 +1,4 @@
-"""Alertmanager -> KFP retrain webhook trigger (task 3.12, the design notes / C6).
+"""Alertmanager -> KFP retrain webhook trigger (task 3.12).
 
 Runs on the host bound to loopback (same hardening pattern as ``scripts/alert_webhook_receiver.py``)
 and talks to Kubeflow Pipelines v2 over a local ``kubectl port-forward`` (loopback only).

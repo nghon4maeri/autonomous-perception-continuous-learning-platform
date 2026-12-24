@@ -8,7 +8,7 @@ the rule is silent for ``cooldown_s``; when the rate drops back below the thresh
 
 Defaults and why:
 
-- ``window_s=300``: the "sustained 5 min" convention of the design notes's latency alerts.
+- ``window_s=300``: the "sustained 5 min" convention of the latency alerts.
 - ``max_rate=0.05``: the flag's k is calibrated so a clean run flags <= 1%; 5% is five times
   that ceiling.
 - ``min_requests=200``: at a 1% base rate, P(>= 10 flagged of 200) is about 5e-5 (binomial

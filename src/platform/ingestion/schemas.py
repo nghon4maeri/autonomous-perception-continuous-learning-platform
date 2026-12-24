@@ -1,8 +1,7 @@
 """Kafka message contracts: schema loading, validation and message builders.
 
-The JSON Schema files in ``schemas/kafka/<topic>.schema.json`` are the source of truth
-(the design notes only illustrates them). Producers validate every payload with
-``validate_message`` before it reaches the broker.
+The JSON Schema files in ``schemas/kafka/<topic>.schema.json`` are the source of truth.
+Producers validate every payload with ``validate_message`` before it reaches the broker.
 
 URI policy (ADR-014): messages carry the MinIO location in ``object_uri`` (``s3://``).
 ``file://`` URIs only exist inside ``SensorFrame`` and never appear on the wire.

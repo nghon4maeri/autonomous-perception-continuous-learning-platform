@@ -1,4 +1,4 @@
-# Prometheus alert rules for input drift (Phase 3 exit demo, the design notes).
+# Prometheus alert rules for input drift (Phase 3 exit demo).
 # Metric names: src/platform/monitoring/drift_monitor.py (job "drift-monitor") and
 # src/platform/observability/metrics.py LogMonitorMetrics (job "log-monitor").
 # Unit tests: configs/observability/alerts/tests/apcl-drift.rules.test.yml (scripts/validate_alerts.sh).

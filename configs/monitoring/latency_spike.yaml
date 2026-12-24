@@ -1,4 +1,4 @@
-# latency_spike parameters per serving deployment (log monitor, the design notes, D-latency).
+# latency_spike parameters per serving deployment (log monitor, D-latency).
 # A request is flagged latency_spike when latency > max(median + mad_k * 1.4826 * MAD,
 # latency_floor_ms) over the model's rolling window. Select a deployment with
 # --deployment or $APCL_DEPLOYMENT (default below); override the file with
@@ -11,7 +11,7 @@ deployments:
   gateway-cpu:
     # yolo11n ONNX, onnxruntime CPU, imgsz 640, batch 1, FastAPI gateway.
     # Measured server p99 34.89 ms (MLflow run e16b51e961034544b37ae760b5591652).
-    # Floor = CPU-fallback inference hard limit, the design notes (100 ms).
+    # Floor = CPU-fallback inference hard limit (100 ms).
     latency_floor_ms: 100.0
     # Calibrated on the S2 E2E logs (4760 requests, no injection): k=40 flags 0.84%
     # (pass 0 0.88%, pass 1 0.80%), the smallest tested k with control <= 1%.

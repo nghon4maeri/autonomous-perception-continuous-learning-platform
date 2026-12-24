@@ -2,8 +2,7 @@
 
 The live ``drift_monitor`` service alerts on a sliding window; it cannot produce a threshold:
 it logs to MLflow only on state changes and its window depends on the wall clock. This module
-evaluates a fixed PLAN instead. Rules (ecc:mle-reviewer on 0666ab5, then ecc:mle-reviewer,
-ecc:code-reviewer on the first T-9 draft):
+evaluates a fixed PLAN instead. Rules:
 
 - current rows are selected by EXACT replay run id (no prefix match, no time window); a run is
   the current window of at most one replicate, and the runs of one replicate share no frame;

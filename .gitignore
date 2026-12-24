@@ -152,4 +152,6 @@ docs/
 # Graphify local knowledge graph output
 graphify-out/
 
+# Local MCP registration (absolute paths) and local instructions
 .mcp.json
+CLAUDE.local.md

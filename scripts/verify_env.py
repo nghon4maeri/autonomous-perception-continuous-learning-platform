@@ -61,7 +61,7 @@ def _cuda():
     import torch
     avail = torch.cuda.is_available()
     if not avail:
-        raise RuntimeError("torch.cuda.is_available() = False — NVIDIA driver missing? blocker B1")
+        raise RuntimeError("torch.cuda.is_available() = False — NVIDIA driver missing? run scripts/check_gpu.py")
     return f"CUDA {torch.version.cuda}, device: {torch.cuda.get_device_name(0)}"
 
 

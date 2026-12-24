@@ -1,4 +1,4 @@
-"""Prometheus metrics shared by serving components (names fixed by the design notes).
+"""Prometheus metrics shared by serving components (names are a contract with the dashboards and alerts).
 
 - ``apcl_inference_total{model, status}``: requests, ``status`` = ``success`` | ``error``.
 - ``apcl_inference_latency_seconds{model}``: end-to-end gateway latency histogram (p99 via

@@ -3,7 +3,7 @@
 Every ``--interval-s`` it reads the Silver inference logs, compares a sliding window of the latest
 rows with a fixed reference replay run, exports the result as Prometheus gauges (alerted on by
 ``configs/observability/alerts/apcl-drift.rules.yml``) and logs an MLflow run when the state
-changes. Design notes (reviewed by ecc:architect):
+changes. Design notes:
 
 - **Frame-paired windows.** KITTI sequences differ in brightness by more than the drift threshold
   (S2 smoke: 0.172 > 0.1 between sequences), so the reference holds exactly the frames of the
@@ -136,7 +136,7 @@ def select_windows(
 
     In paired mode (default, ``unpaired=False``), only recent rows whose frame exists in the
     reference are kept, and the reference holds those exact frames (one per frame, first by
-    timestamp). In unpaired mode (``unpaired=True``, the design notes), the latest ``window_rows``
+    timestamp). In unpaired mode (``unpaired=True``), the latest ``window_rows``
     usable recent rows are compared against the full deduplicated reference distribution without
     frame-key pairing (``pairing_coverage=None``).
 
@@ -586,7 +586,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--unpaired",
         action="store_true",
         help="compare the current window against the full reference run distribution without "
-        "frame-key pairing (for cross-sequence / production traffic, the design notes)",
+        "frame-key pairing (for cross-sequence / production traffic)",
     )
     p.add_argument("--confirm-evals", type=int, default=2)
     p.add_argument(

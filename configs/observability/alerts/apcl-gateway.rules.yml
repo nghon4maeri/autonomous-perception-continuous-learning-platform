@@ -1,6 +1,6 @@
 # Prometheus alert rules for the serving gateway (metric names: src/platform/observability/metrics.py).
-# Thresholds are provisional operating choices, not measurements: revisit once the design notes
-# fixes the gateway budget. Reference point: gateway p99 57.64 ms on ORT CPU, concurrency 1
+# Thresholds are provisional operating choices, not measurements: revisit once
+# the gateway budget is fixed. Reference point: gateway p99 57.64 ms on ORT CPU, concurrency 1
 # (MLflow run bd423b906e3e49e197b04e36978420f8).
 groups:
   - name: apcl-gateway
