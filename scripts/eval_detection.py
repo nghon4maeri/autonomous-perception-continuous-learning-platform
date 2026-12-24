@@ -28,12 +28,14 @@ import torch  # noqa: E402
 
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 from scripts.train_detection import UsageError, ensure_dataset, labels_sha256, split_hashes  # noqa: E402
+from src.common.val_stats import ValStatsRecorder  # noqa: E402
 from src.perception.detection.trainer import (  # noqa: E402
     EVAL_PROTOCOL,
     YOLOTrainer,
     _git_commit,
     _ultralytics_mlflow_off,
     describe_hardware,
+    log_val_stats,
 )
 from src.platform.tracking.mlflow_helpers import (  # noqa: E402
     hash_config_file,
@@ -79,11 +81,13 @@ def config_name(run_id: str) -> str:
     return names[0]
 
 
-def validate(weights: Path, dataset_yaml: Path, settings: dict[str, Any]) -> Any:
+def validate(weights: Path, dataset_yaml: Path, settings: dict[str, Any], recorder: ValStatsRecorder) -> Any:
     from ultralytics import YOLO
 
+    model = YOLO(str(weights))
+    model.add_callback("on_val_batch_end", recorder)
     with tempfile.TemporaryDirectory() as tmp, _ultralytics_mlflow_off():
-        return YOLO(str(weights)).val(
+        return model.val(
             data=str(dataset_yaml), **settings, workers=4, plots=False, verbose=False,
             device=0 if torch.cuda.is_available() else "cpu", project=tmp, name="val",
         )
@@ -126,13 +130,15 @@ def evaluate(run_id: str, kitti_root: Path, yolo_out: Path, experiment: str = EX
             })
             mlflow.log_artifact(str(config))
             mlflow.log_artifact(str(weights))
-            results = validate(weights, dataset_yaml, settings)
+            recorder = ValStatsRecorder()
+            results = validate(weights, dataset_yaml, settings, recorder)
             metrics = YOLOTrainer._extract_metrics(results)
             mlflow.log_metrics(metrics)
             mlflow.log_dict(
                 YOLOTrainer._eval_results(results, model_name, val_hash, params["split_hash"], seed, metrics),
                 "eval_results.json",
             )
+            log_val_stats(recorder)
             return run.info.run_id, metrics
 
 

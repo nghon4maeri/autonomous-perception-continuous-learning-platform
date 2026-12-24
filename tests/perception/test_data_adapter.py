@@ -56,6 +56,13 @@ class TestAnnotationToYOLOLine:
     def test_dontcare_returns_none(self):
         assert _annotation_to_yolo_line(self._ann("DontCare"), img_w=1242, img_h=375) is None
 
+    def test_sitting_person_of_the_tracking_benchmark_is_a_pedestrian(self):
+        assert _annotation_to_yolo_line(self._ann("Person"), img_w=1242, img_h=375).startswith("1 ")
+
+    def test_unknown_class_is_an_error_not_a_dropped_object(self):
+        with pytest.raises(ValueError, match="Bus"):
+            _annotation_to_yolo_line(self._ann("Bus"), img_w=1242, img_h=375)
+
     def test_misc_returns_none(self):
         assert _annotation_to_yolo_line(self._ann("Misc"), img_w=1242, img_h=375) is None
 
@@ -233,4 +240,5 @@ class TestClassMapping:
 
     def test_all_kitti_classes_have_mapping(self):
         expected = {"Car", "Van", "Truck", "Pedestrian", "Person_sitting", "Cyclist", "Tram", "Misc", "DontCare"}
+        expected |= {"Person"}  # tracking benchmark
         assert expected == set(KITTI_TO_YOLO.keys())

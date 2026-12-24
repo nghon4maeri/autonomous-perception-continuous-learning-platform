@@ -22,6 +22,8 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,17 +31,30 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import mlflow  # noqa: E402
 import torch  # noqa: E402
 
 from datasets.adapters.kitti.adapter import KITTIDetectionAdapter  # noqa: E402
+from datasets.adapters.kitti.drives import DriveLeakageError  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
-from src.perception.detection.data_adapter import KITTIYOLOAdapter  # noqa: E402
+from src.perception.detection.data_adapter import (  # noqa: E402
+    TRACKING_PREFIX,
+    KITTIYOLOAdapter,
+    add_tracking_frames,
+)
 from src.perception.detection.trainer import YOLOTrainer  # noqa: E402
 from src.platform.tracking.mlflow_helpers import require_experiment_prefix  # noqa: E402
+from src.platform.training.flywheel import (  # noqa: E402
+    MANIFEST_ARTIFACT,
+    MATCHES_ARTIFACT,
+    GuardData,
+    load_manifest,
+    verify_manifest,
+)
 
 EXPERIMENT = "apcl/track-a/kitti-detection"
 DEFAULT_MODELS = ("yolov8n", "yolo11n")
-RESERVED_TAGS = {"track", "dataset", "split", "source", "promotion"}
+RESERVED_TAGS = {"track", "dataset", "split", "source", "promotion", "label_source"}
 MANIFEST_NAME = "apcl_manifest.json"
 MANIFEST_VERSION = 2  # 1: labels normalised with a fixed 1242x375, wrong for images of another size
 EXIT_USAGE = 2
@@ -74,6 +89,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--no-cache", action="store_true", help="read the images from disk every epoch")
     ap.add_argument("--experiment", default=EXPERIMENT, help="MLflow experiment (apcl/...)")
     ap.add_argument("--tag", action="append", default=[], metavar="KEY=VALUE", help="extra MLflow run tag")
+    ap.add_argument("--flywheel-run", default=None, help="MLflow run with a manifest of extra training frames")
+    ap.add_argument("--flywheel-sha256", default=None, help="hash of that manifest (required with --flywheel-run)")
     ap.add_argument("--mlflow-uri", default=None, help="default: $MLFLOW_TRACKING_URI")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
@@ -158,10 +175,15 @@ def dataset_stats(yolo_out: Path) -> dict[str, dict[str, int]]:
     return stats
 
 
-def labels_sha256(yolo_out: Path, split: str) -> str:
-    """Identifies the label content. The split hash only covers the frame ids, not how labels were made."""
+def labels_sha256(yolo_out: Path, split: str, *, official_only: bool = False) -> str:
+    """Identifies the label content. The split hash only covers the frame ids, not how labels were made.
+
+    ``official_only`` leaves out the flywheel frames, to compare trainings with and without them.
+    """
     h = hashlib.sha256()
     for p in sorted((yolo_out / "labels" / split).glob("*.txt")):
+        if official_only and p.name.startswith(TRACKING_PREFIX):
+            continue
         h.update(f"{p.name}\n{p.read_text()}\n".encode())
     return h.hexdigest()
 
@@ -177,7 +199,7 @@ def disk_used_bytes(path: Path) -> int:
 
 
 def _manifest_matches(yolo_out: Path, kitti_root: Path, train_hash: str, val_hash: str, profile: str,
-                      counts: dict[str, int]) -> bool:
+                      counts: dict[str, int], flywheel_sha256: str | None) -> bool:
     mpath = yolo_out / MANIFEST_NAME
     if not mpath.is_file() or not (yolo_out / "dataset.yaml").is_file():
         return False
@@ -188,19 +210,60 @@ def _manifest_matches(yolo_out: Path, kitti_root: Path, train_hash: str, val_has
     if (m.get("version"), m.get("kitti_root"), m.get("train_hash"), m.get("val_hash"), m.get("profile")) != (
             MANIFEST_VERSION, str(kitti_root), train_hash, val_hash, profile):
         return False
+    if m.get("flywheel_sha256") != flywheel_sha256:
+        return False
     stats = dataset_stats(yolo_out)
     return all(stats[s]["images"] == counts[s] and stats[s]["labels"] == counts[s]
                and stats[s]["broken_images"] == 0 for s in ("train", "val"))
 
 
+@dataclass(frozen=True)
+class Flywheel:
+    """Extra training frames selected from production logs (src/platform/training/flywheel.py)."""
+
+    run_id: str
+    sha256: str
+    label_source: str
+    frames: tuple[tuple[str, str], ...]  # KITTI tracking (sequence, frame)
+
+
+def load_flywheel(run_id: str, sha256: str, mlflow_uri: str, kitti_root: Path) -> Flywheel:
+    """The manifest a selection run has logged. ``sha256`` makes sure that it is the one that was checked, and the
+    leakage checks are repeated against the dataset copy that is trained on."""
+    mlflow.set_tracking_uri(mlflow_uri)
+    selection = mlflow.get_run(run_id)
+    if selection.info.status != "FINISHED" or selection.data.tags.get("archived") == "true":
+        raise UsageError(f"selection run {run_id} is archived or did not finish")
+    with tempfile.TemporaryDirectory() as tmp:
+        def artifact(name: str) -> Path:
+            return Path(mlflow.artifacts.download_artifacts(
+                run_id=run_id, artifact_path=name, dst_path=tmp, tracking_uri=mlflow_uri
+            ))
+
+        try:
+            manifest = load_manifest(artifact(MANIFEST_ARTIFACT), sha256)
+            if manifest["label_source"] != "dataset_gt":
+                raise ValueError("only label_source=dataset_gt can be trained on: there is no store of reviewed labels")
+            refs = verify_manifest(manifest, GuardData.load(kitti_root, artifact(MATCHES_ARTIFACT)))
+        except (ValueError, DriveLeakageError, FileNotFoundError) as e:
+            raise UsageError(f"flywheel manifest refused: {e}") from None
+    return Flywheel(run_id, sha256, manifest["label_source"], tuple((r.sequence or "", r.frame) for r in refs))
+
+
 def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: str,
-                   val_hash: str, counts: dict[str, int]) -> tuple[Path, bool]:
-    """Reuse yolo_out if its manifest and contents match; otherwise rebuild. -> (yaml, reused)."""
+                   val_hash: str, counts: dict[str, int], flywheel: Flywheel | None = None) -> tuple[Path, bool]:
+    """Reuse yolo_out if its manifest and contents match; otherwise rebuild. -> (yaml, reused).
+
+    The hashes and ``counts`` describe the official split; ``flywheel`` frames are added to train only.
+    """
+    flywheel_sha256 = flywheel.sha256 if flywheel else None
+    if flywheel:
+        counts = {**counts, "train": counts["train"] + len(flywheel.frames)}
     if _inside(yolo_out, REPO_ROOT):
         raise UsageError(f"--yolo-out must not be inside the repo: {yolo_out}")
     if _inside(yolo_out, kitti_root) or _inside(kitti_root, yolo_out):
         raise UsageError(f"--yolo-out must be separate from the KITTI data: {yolo_out}")
-    if _manifest_matches(yolo_out, kitti_root, train_hash, val_hash, profile, counts):
+    if _manifest_matches(yolo_out, kitti_root, train_hash, val_hash, profile, counts, flywheel_sha256):
         return yolo_out / "dataset.yaml", True
     manifest = yolo_out / MANIFEST_NAME
     existing = [sub for sub in ("images", "labels") if (yolo_out / sub).exists()]
@@ -212,6 +275,8 @@ def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: s
     yolo_out.mkdir(parents=True, exist_ok=True)
     manifest.write_text("{}")  # marks the directory as ours, so an interrupted build can be replaced
     yaml_path = KITTIYOLOAdapter(kitti_root, yolo_out, profile=profile).build()
+    if flywheel:
+        add_tracking_frames(resolve_dataset_root("kitti_tracking"), flywheel.frames, yolo_out)
     stats = dataset_stats(yolo_out)
     for s in ("train", "val"):
         if stats[s]["images"] != counts[s] or stats[s]["labels"] != counts[s]:
@@ -219,7 +284,7 @@ def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: s
                                f"got {stats[s]} (missing source images?)")
     manifest.write_text(json.dumps({
         "version": MANIFEST_VERSION, "train_hash": train_hash, "val_hash": val_hash,
-        "profile": profile, "kitti_root": str(kitti_root), "counts": counts,
+        "profile": profile, "kitti_root": str(kitti_root), "counts": counts, "flywheel_sha256": flywheel_sha256,
     }, indent=2))
     return yaml_path, False
 
@@ -239,6 +304,12 @@ def main(argv: list[str] | None = None) -> int:
         configs = {m: resolve_config(m, args.config, len(args.models)) for m in args.models}
         weights = {m: resolve_weights(m, args.weights_dir) for m in args.models}
 
+        if bool(args.flywheel_run) != bool(args.flywheel_sha256):
+            raise UsageError("--flywheel-run and --flywheel-sha256 belong together")
+        flywheel = None
+        if args.flywheel_run:
+            flywheel = load_flywheel(args.flywheel_run, args.flywheel_sha256, mlflow_uri, kitti_root)
+
         train_hash, val_hash, counts = split_hashes(kitti_root, args.profile)
         print(f"split_hash train={train_hash} ({counts['train']} frames)  "
               f"val={val_hash} ({counts['val']} frames)  profile={args.profile}")
@@ -251,12 +322,17 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_NO_CUDA
 
         dataset_yaml, reused = ensure_dataset(kitti_root, yolo_out, args.profile,
-                                              train_hash, val_hash, counts)
+                                              train_hash, val_hash, counts, flywheel)
         stats = dataset_stats(yolo_out)
         print(f"dataset: {dataset_yaml} ({'reused' if reused else 'rebuilt'}); "
               f"images/labels {stats}; disk used {disk_used_bytes(yolo_out) / 1e6:.1f} MB "
               "(symlinked images, targets not counted)")
         data_params = {f"{s}_labels_sha256": labels_sha256(yolo_out, s) for s in ("train", "val")}
+        if flywheel:
+            tags["label_source"] = flywheel.label_source
+            data_params |= {"base_train_labels_sha256": labels_sha256(yolo_out, "train", official_only=True),
+                            "flywheel_run": flywheel.run_id, "flywheel_manifest_sha256": flywheel.sha256,
+                            "flywheel_frames": str(len(flywheel.frames))}
         if args.dry_run:
             for m in args.models:
                 print(f"plan: {m} config={configs[m]} weights={weights[m] or '<auto>'} "

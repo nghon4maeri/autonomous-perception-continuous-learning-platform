@@ -254,6 +254,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--experiment", default=EXPERIMENT)
+    ap.add_argument("--purpose", default="pipeline-check", help="MLflow tag of the run")
+    ap.add_argument("--deadline-s", type=int, default=3600, help="the cluster stops the job after this time")
     ap.add_argument("--min-available-mib", type=int, default=1024)
     return ap.parse_args(argv)
 
@@ -271,9 +273,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     name = f"{args.model}-{time.strftime('%m%d-%H%M%S')}"
-    tags = {"runtime": "trainjob", "trainjob": name, "image": args.image, "purpose": "pipeline-check"}
+    tags = {"runtime": "trainjob", "trainjob": name, "image": args.image, "purpose": args.purpose}
     job = build_trainjob(
-        name, args.image, detection_args(args.model, args.epochs, args.seed, args.experiment, tags)
+        name, args.image, detection_args(args.model, args.epochs, args.seed, args.experiment, tags),
+        deadline_s=args.deadline_s,
     )
     out = REPO_ROOT / "runs" / "trainjobs" / name
     out.mkdir(parents=True)

@@ -25,6 +25,7 @@ import hashlib
 import logging
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -37,6 +38,8 @@ import numpy as np
 import torch
 import yaml
 
+from src.common.val_stats import ARTIFACT as VAL_STATS_ARTIFACT
+from src.common.val_stats import ValStatsRecorder
 from src.platform.tracking.mlflow_helpers import (
     _hardware_string,
     hash_config_file,
@@ -170,6 +173,17 @@ def _load_config(config_path: str | Path, model_name: str) -> dict[str, Any]:
         )
     _check_keys(raw, str(config_path))
     return raw
+
+
+def log_val_stats(recorder: ValStatsRecorder) -> None:
+    """Artifact ``val_stats.npz`` of the active run; the promotion gate resamples it."""
+    if recorder.stats is None:
+        logger.warning("no per-image validation results: the promotion gate will refuse this run")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / VAL_STATS_ARTIFACT
+        recorder.stats.save(path)
+        mlflow.log_artifact(str(path))
 
 
 def describe_hardware(cuda: bool) -> str:
@@ -323,6 +337,8 @@ class YOLOTrainer:
             mlflow.log_artifact(str(config_path))
 
             model = YOLO(weights_arg)
+            recorder = ValStatsRecorder()
+            model.add_callback("on_val_batch_end", recorder)
             t0 = time.monotonic()
             with _ultralytics_mlflow_off():
                 results = model.train(
@@ -368,6 +384,7 @@ class YOLOTrainer:
                     f"best.pt not found in {save_dir}; a weights artifact is required (mlflow-tracking rules)."
                 )
             mlflow.log_artifact(str(best_weights))
+            log_val_stats(recorder)
 
             return TrainResult(
                 run_id=run.info.run_id,

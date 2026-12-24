@@ -56,7 +56,7 @@ def test_evaluation_run_records_what_was_used(tmp_path, monkeypatch):
     mlflow.create_experiment(ed.EXPERIMENT, artifact_location=(tmp_path / "art2").as_uri())
     seen = {}
 
-    def fake_validate(weights, dataset_yaml, settings):
+    def fake_validate(weights, dataset_yaml, settings, recorder):
         seen.update(settings, weights=weights.read_bytes(), yaml=dataset_yaml)
         box = SimpleNamespace(ap_class_index=np.array([0]), ap50=np.array([0.5]), ap=np.array([[0.3]]))
         return SimpleNamespace(results_dict={"metrics/mAP50(B)": 0.5, "metrics/mAP50-95(B)": 0.3}, box=box, names={0: "Car"})

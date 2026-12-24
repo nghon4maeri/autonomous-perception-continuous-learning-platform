@@ -50,6 +50,9 @@ class FakeYOLO:
         self.trainer = None
         FakeYOLO.instances.append(self)
 
+    def add_callback(self, event, callback):
+        self.callbacks = {event: callback}
+
     def train(self, **kw):
         self.train_kwargs = kw
         project = Path(kw["project"])

@@ -20,8 +20,11 @@ import pytest
 import yaml
 from mlflow.tracking import MlflowClient
 
+from src.common.val_stats import ARTIFACT as VAL_STATS_ARTIFACT
+from src.common.val_stats import ValStats
 from src.perception.detection import trainer as trainer_mod
 from src.perception.detection.trainer import YOLOTrainer
+from tests.common.test_val_stats import _validator
 
 RECIPE = {
     "lr0": 0.02, "lrf": 0.01, "momentum": 0.9, "weight_decay": 0.0005, "optimizer": "SGD",
@@ -53,6 +56,9 @@ class _FakeYOLO:
         self.active_params_at_train: dict | None = None
         _FakeYOLO.instances.append(self)
 
+    def add_callback(self, event, callback):
+        self.callbacks = {event: callback}
+
     def train(self, **kwargs):
         self.train_kwargs = kwargs
         run = mlflow.active_run()
@@ -60,6 +66,7 @@ class _FakeYOLO:
         save_dir = Path(kwargs["project"]) / kwargs["name"]
         (save_dir / "weights").mkdir(parents=True, exist_ok=True)
         (save_dir / "weights" / "best.pt").write_bytes(b"fake-weights")
+        self.callbacks["on_val_batch_end"](_validator())
         return _FakeResults(save_dir, dict(self.results_dict))
 
 
@@ -105,6 +112,14 @@ def test_config_hyperparameters_reach_model_train(env):
     for k, v in RECIPE.items():
         assert kwargs[k] == v, k
     assert "model" not in kwargs  # architecture is chosen by weights, not passed as a train kwarg
+
+
+def test_per_image_validation_results_are_logged(env):
+    """The promotion gate cannot judge a run without them."""
+    tmp_path, cfg = env
+    run = _run(_train(tmp_path, cfg))
+    path = mlflow.artifacts.download_artifacts(run_id=run.info.run_id, artifact_path=VAL_STATS_ARTIFACT)
+    assert ValStats.load(Path(path)).images.tolist() == ["000003", "000007"]
 
 
 def test_config_model_mismatch_rejected(env):

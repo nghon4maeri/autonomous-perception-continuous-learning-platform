@@ -1,0 +1,21 @@
+# Hard-case selection from the inference logs (src/platform/training/hard_cases.py). No ground truth is used.
+# These are starting values, not tuned ones: tune them with the results of a human review and log them to MLflow.
+weights:  # a signal without data is left out of the average, it does not count as "easy"
+  confidence: 1.0       # detections close to the decision threshold (the logs have no confidences yet)
+  fragmentation: 0.0    # broken tracks (no source yet)
+  camera_lidar: 0.0     # camera and LiDAR disagree (needs the fusion)
+  anomaly: 1.0          # image darker, brighter or less sharp than the reference window
+  vlm: 1.0              # hazard or out-of-distribution flag of the VLM
+
+confidence:
+  decision_threshold: 0.25
+  band_width: 0.2
+
+anomaly:
+  brightness_factor: 2.0  # half or double the reference brightness gives the full signal
+  sharpness_factor: 4.0   # a quarter of the reference sharpness gives the full signal
+
+selection:
+  score_threshold: 0.5
+  min_consecutive: 3  # shorter episodes are treated as noise
+  stride: 5           # one frame of every five in an episode; neighbours at 10 Hz are almost the same image

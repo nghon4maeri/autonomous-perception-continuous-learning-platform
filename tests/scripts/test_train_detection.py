@@ -1,5 +1,6 @@
 """scripts/train_detection.py on a tiny synthetic KITTI fixture (CPU, no real data, fake trainer)."""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -7,6 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from src.platform.training import flywheel as fw
+from tests.datasets.test_adapters import write_fake_png
+from tests.platform.test_flywheel import GUARD
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -258,3 +263,105 @@ def test_dataset_of_another_kitti_copy_is_rebuilt(tmp_path, kitti, weights, caps
     capsys.readouterr()
     assert td.main(_argv(tmp_path, other, weights, "--dry-run")) == 0
     assert "rebuilt" in capsys.readouterr().out
+
+
+# --- extra frames from the flywheel
+
+
+def _tracking_root(tmp_path, monkeypatch):
+    """Sequence 0000 with three frames; frame 1 has a car, a sitting person and a tram."""
+    monkeypatch.setenv("APCL_DATA_ROOT", str(tmp_path / "data"))
+    root = tmp_path / "data/kitti/tracking/training"
+    for i in range(3):
+        write_fake_png(root / "image_02/0000" / f"{i:06d}.png", 100, 50)
+    box3d = "1.5 1.6 3.9 0 1.5 10 0"
+    (root / "calib").mkdir()
+    (root / "calib/0000.txt").write_text(f"P2: {smoke.P2}\n")
+    (root / "label_02").mkdir()
+    (root / "label_02/0000.txt").write_text("".join(
+        f"1 {i} {cls} 0 0 0 10 5 60 30 {box3d}\n" for i, cls in enumerate(("Car", "Person", "Tram"))
+    ))
+
+
+def _flywheel_run(tmp_path, monkeypatch, ref="tracking/training/0000/000001", label_source="dataset_gt"):
+    monkeypatch.setattr(td.GuardData, "load", lambda root, matches: GUARD if matches.is_file() else 1 / 0)
+    manifest = {"version": 1, "label_source": label_source, "sources": GUARD.sources,
+                "frames": [{"ref": ref, "score": 1.0, "request_id": "r"}]}
+    td.mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'm.db'}")
+    exp = td.mlflow.create_experiment("apcl/track-c/smoke-flywheel", artifact_location=(tmp_path / "art").as_uri())
+    with td.mlflow.start_run(experiment_id=exp) as run:
+        td.mlflow.log_text(fw.manifest_bytes(manifest).decode(), fw.MANIFEST_ARTIFACT)
+        td.mlflow.log_text("{}", fw.MATCHES_ARTIFACT)
+    return ["--flywheel-run", run.info.run_id, "--flywheel-sha256", hashlib.sha256(fw.manifest_bytes(manifest)).hexdigest()]
+
+
+def test_flywheel_frames_are_added_to_train_only(tmp_path, kitti, weights, monkeypatch):
+    td.main(_argv(tmp_path, kitti, weights))
+    plain = FakeTrainer.calls[0]
+    _tracking_root(tmp_path, monkeypatch)
+    extra = _flywheel_run(tmp_path, monkeypatch)
+    assert td.main(_argv(tmp_path, kitti, weights, *extra)) == 0
+    call = FakeTrainer.calls[2]
+    stats = td.dataset_stats(tmp_path / "yolo")
+    assert (stats["train"]["images"], stats["val"]["images"]) == (7, 3)
+    label = (tmp_path / "yolo/labels/train/tracking_0000_000001.txt").read_text().splitlines()
+    assert label == ["0 0.350000 0.350000 0.500000 0.500000", "1 0.350000 0.350000 0.500000 0.500000"]
+    assert (call["split_hash"], call["val_split_hash"]) == (plain["split_hash"], plain["val_split_hash"])
+    params, before = call["data_params"], plain["data_params"]
+    assert params["val_labels_sha256"] == before["val_labels_sha256"]
+    assert params["train_labels_sha256"] != before["train_labels_sha256"]
+    assert params["base_train_labels_sha256"] == before["train_labels_sha256"]
+    assert (params["flywheel_run"], params["flywheel_manifest_sha256"], params["flywheel_frames"]) == (extra[1], extra[3], "1")
+    assert call["tags"]["label_source"] == "dataset_gt"
+
+
+def test_flywheel_dataset_is_not_reused_for_a_plain_training(tmp_path, kitti, weights, monkeypatch, capsys):
+    _tracking_root(tmp_path, monkeypatch)
+    extra = _flywheel_run(tmp_path, monkeypatch)
+    td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra))
+    td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra))
+    assert "(reused)" in capsys.readouterr().out
+    td.main(_argv(tmp_path, kitti, weights, "--dry-run"))
+    assert "(rebuilt)" in capsys.readouterr().out
+    assert td.dataset_stats(tmp_path / "yolo")["train"]["images"] == 6
+
+
+@pytest.mark.parametrize("change", [
+    {"label_source": "human"}, {"ref": "object/training/000001"}, {"ref": "tracking/testing/0000/000001"},
+    {"ref": "tracking/training/0001/000001"},  # a val drive
+])
+def test_unsupported_flywheel_manifest_is_refused(tmp_path, kitti, weights, monkeypatch, change):
+    _tracking_root(tmp_path, monkeypatch)
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run", *_flywheel_run(tmp_path, monkeypatch, **change))) == 2
+    assert not (tmp_path / "yolo").exists()
+
+
+def test_changed_flywheel_manifest_is_refused(tmp_path, kitti, weights, monkeypatch, capsys):
+    _tracking_root(tmp_path, monkeypatch)
+    extra = _flywheel_run(tmp_path, monkeypatch)[:3] + ["0" * 64]
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra)) == 2
+    assert "sha256" in capsys.readouterr().err
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra[:2])) == 2  # run without hash
+
+
+def test_flywheel_frame_without_image_or_labels_fails(tmp_path, monkeypatch):
+    _tracking_root(tmp_path, monkeypatch)
+    root = tmp_path / "data/kitti/tracking"
+    for sub in ("images/train", "labels/train"):
+        (tmp_path / "out" / sub).mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="no images"):
+        td.add_tracking_frames(root, [("0000", "000009")], tmp_path / "out")
+    with pytest.raises(FileNotFoundError, match="0002.txt"):
+        td.add_tracking_frames(root, [("0002", "000001")], tmp_path / "out")
+
+
+def test_archived_or_failed_selection_is_refused(tmp_path, kitti, weights, monkeypatch, capsys):
+    _tracking_root(tmp_path, monkeypatch)
+    extra = _flywheel_run(tmp_path, monkeypatch)
+    client = td.mlflow.MlflowClient()
+    client.set_terminated(extra[1], "FAILED")
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra)) == 2
+    client.set_terminated(extra[1], "FINISHED")
+    client.set_tag(extra[1], "archived", "true")
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra)) == 2
+    assert capsys.readouterr().err.count("archived or did not finish") == 2

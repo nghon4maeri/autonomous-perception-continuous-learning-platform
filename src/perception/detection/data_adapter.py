@@ -23,11 +23,12 @@ where all coords are normalized to [0, 1] by image dimensions.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
 
-from datasets.adapters.kitti.adapter import KITTIDetectionAdapter
+from datasets.adapters.kitti.adapter import KITTIDetectionAdapter, KITTITrackingAdapter
 from datasets.adapters.schema import Annotation, SensorFrame
 from datasets.adapters.uri import uri_to_local_path
 
@@ -45,6 +46,7 @@ KITTI_TO_YOLO: dict[str, int | None] = {
     "Van": 0,
     "Pedestrian": 1,
     "Person_sitting": 1,
+    "Person": 1,  # what the tracking benchmark calls Person_sitting
     "Cyclist": 2,
     "Truck": None,
     "Tram": None,
@@ -55,7 +57,9 @@ KITTI_TO_YOLO: dict[str, int | None] = {
 
 def _annotation_to_yolo_line(ann: Annotation, img_w: int, img_h: int) -> str | None:
     """Convert a single Annotation to a YOLO label line, or None if the class is skipped."""
-    yolo_cls = KITTI_TO_YOLO.get(ann.class_name)
+    if ann.class_name not in KITTI_TO_YOLO:  # do not drop objects silently
+        raise ValueError(f"unknown KITTI class {ann.class_name!r}")
+    yolo_cls = KITTI_TO_YOLO[ann.class_name]
     if yolo_cls is None or ann.bbox_2d is None:
         return None
 
@@ -76,6 +80,42 @@ def _annotation_to_yolo_line(ann: Annotation, img_w: int, img_h: int) -> str | N
     h = (y_max - y_min) / img_h
 
     return f"{yolo_cls} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}"
+
+
+TRACKING_PREFIX = "tracking_"  # file names of the frames that are not in the official train split
+
+
+def _write_frame(frame: SensorFrame, name: str, img_dir: Path, lbl_dir: Path) -> None:
+    cam = frame.cameras["cam2"]
+    lines = (_annotation_to_yolo_line(ann, cam.width, cam.height) for ann in frame.annotations)
+    dst_img = img_dir / f"{name}.png"
+    if not dst_img.exists():  # a symlink: the images take about 20 GB
+        dst_img.symlink_to(uri_to_local_path(cam.image_uri))
+    (lbl_dir / f"{name}.txt").write_text("\n".join(ln for ln in lines if ln is not None))
+
+
+def add_tracking_frames(tracking_root: Path, frames: Iterable[tuple[str, str]], output_dir: Path) -> int:
+    """Add frames (sequence, frame) of the KITTI tracking training set, with their ground truth, to the train split.
+
+    The caller has checked that they do not come from a val drive (src/platform/training/flywheel.py).
+    """
+    wanted: dict[str, set[str]] = {}
+    for sequence, frame_id in frames:
+        wanted.setdefault(sequence, set()).add(frame_id)
+    adapter = KITTITrackingAdapter(root=tracking_root, split="train", profile="local-gpu")
+    for sequence, ids in sorted(wanted.items()):
+        label_file = tracking_root / "training" / "label_02" / f"{sequence}.txt"
+        if not label_file.is_file():  # the adapter would return frames without objects
+            raise FileNotFoundError(label_file)
+        found = set()
+        for frame in adapter.iter_frames(sequence):
+            if frame.frame_id in ids:
+                name = f"{TRACKING_PREFIX}{sequence}_{frame.frame_id}"
+                _write_frame(frame, name, output_dir / "images" / "train", output_dir / "labels" / "train")
+                found.add(frame.frame_id)
+        if found != ids:
+            raise FileNotFoundError(f"tracking sequence {sequence} has no images for {sorted(ids - found)[:3]}")
+    return sum(map(len, wanted.values()))
 
 
 class KITTIYOLOAdapter:
@@ -103,11 +143,6 @@ class KITTIYOLOAdapter:
         logger.info("YOLO dataset ready: %s", yaml_path)
         return yaml_path
 
-    @staticmethod
-    def _image_path(uri: str) -> Path:
-        """file:// URI -> Path. Raises ValueError for anything else (dataset-integrity URI rule)."""
-        return uri_to_local_path(uri)
-
     def _build_split(self, split: str) -> None:
         adapter = KITTIDetectionAdapter(root=self.kitti_root, split=split, profile=self.profile)
         sequences = adapter.list_sequences_capped()
@@ -121,30 +156,13 @@ class KITTIYOLOAdapter:
         written = 0
         for seq_id in sequences:
             for frame in adapter.iter_frames(seq_id):
-                cam = frame.cameras.get("cam2")
-                if cam is None:  # the label needs the image size
+                if "cam2" not in frame.cameras:  # the label needs the image size
                     missing += 1
                     continue
-                label_lines = self._frame_to_label_lines(frame, cam.width, cam.height)
-
-                # Symlink image (avoid copying ~20 GB)
-                dst_img = img_dir / f"{frame.frame_id}.png"
-                if not dst_img.exists():
-                    dst_img.symlink_to(self._image_path(cam.image_uri))
-
-                lbl_path = lbl_dir / f"{frame.frame_id}.txt"
-                lbl_path.write_text("\n".join(label_lines))
+                _write_frame(frame, frame.frame_id, img_dir, lbl_dir)
                 written += 1
 
         logger.info("Split %s: %d frames written, %d images missing", split, written, missing)
-
-    def _frame_to_label_lines(self, frame: SensorFrame, img_w: int, img_h: int) -> list[str]:
-        lines = []
-        for ann in frame.annotations:
-            line = _annotation_to_yolo_line(ann, img_w, img_h)
-            if line is not None:
-                lines.append(line)
-        return lines
 
     def _write_dataset_yaml(self) -> Path:
         content = {

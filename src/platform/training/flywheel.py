@@ -1,0 +1,185 @@
+"""Turn selected hard frames into a training manifest, with every leakage check on the way.
+
+The manifest is the only thing a training accepts as extra data (``train_detection.py --flywheel-run``). A frame from a
+val drive, a frame of unknown origin or a label nobody reviewed stops the build. The training repeats the checks against
+its own copy of the dataset (``verify_manifest``), so a manifest from elsewhere gets no further.
+
+Supports frames of the KITTI tracking benchmark (replayed as "production" traffic). They come from the same raw drives
+as the KITTI object images, so the check works on drives, not on file names.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from datasets.adapters.kitti.drives import (
+    DriveLeakageError,
+    FrameRef,
+    assert_disjoint_splits,
+    check_flywheel_frames,
+    derive_tracking_drives,
+    load_object_raw_frames,
+    protected_drives,
+)
+from src.platform.training.hard_cases import HardFrame, usable
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+MANIFEST_VERSION = 1
+MANIFEST_ARTIFACT = "flywheel_manifest.json"  # names in the MLflow run of the selection
+MATCHES_ARTIFACT = "kitti_tracking_object_overlap.json"
+MAX_BRIGHTNESS_SPREAD = 0.02  # measured on 100 frames: 0.0004 for the right frames, 0.185 for other sequences
+LABEL_SOURCES = ("auto", "human", "dataset_gt")
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True)
+class GuardData:
+    """What is known about the origin of the KITTI frames."""
+
+    object_drives: Mapping[str, str]
+    tracking_drives: Mapping[str, str]
+    val_ids: frozenset[str]
+    train_ids: frozenset[str]
+    same_picture: Mapping[tuple[str, str], str]  # (tracking sequence, frame) -> object frame with equal pixels
+    sources: Mapping[str, str]  # file name -> sha256
+
+    @classmethod
+    def load(cls, object_root: Path, matches_path: Path) -> GuardData:
+        """``matches_path``: result of ``scripts/kitti_drive_overlap.py``. A missing file is an error, never a skip."""
+        mapping, rand = (object_root / "devkit" / "mapping" / f"train_{n}.txt" for n in ("mapping", "rand"))
+        val_file, train_file = (object_root / "ImageSets" / f"{n}.txt" for n in ("val", "train"))
+        raw = load_object_raw_frames(mapping, rand)
+        object_drives = {k: v.drive for k, v in raw.items()}
+        val_ids, train_ids = val_file.read_text().split(), train_file.read_text().split()
+        assert_disjoint_splits(object_drives, val_ids, train_ids)
+        matches = [(seq, frame, obj) for seq, frame, obj in json.loads(matches_path.read_text())["matches"]]
+        return cls(
+            object_drives=object_drives,
+            tracking_drives=derive_tracking_drives(matches, raw),
+            val_ids=frozenset(val_ids),
+            train_ids=frozenset(train_ids),
+            same_picture={(seq, frame): obj for seq, frame, obj in matches},
+            sources={p.name: sha256_file(p) for p in (mapping, rand, val_file, train_file)}
+            | {MATCHES_ARTIFACT: sha256_file(matches_path)},  # the file may have any name on the selecting machine
+        )
+
+
+def check_label_source(label_source: str, allow_dataset_gt: bool) -> None:
+    if label_source not in LABEL_SOURCES:
+        raise ValueError(f"label_source must be one of {LABEL_SOURCES}, got {label_source!r}")
+    if label_source == "auto":
+        raise ValueError("labels of a model are not used for training before a person has reviewed them")
+    if label_source == "dataset_gt" and not allow_dataset_gt:
+        raise ValueError("label_source=dataset_gt is for demonstrations only; it needs allow_dataset_gt=true")
+
+
+def check_frames(refs: Collection[FrameRef], guard: GuardData) -> tuple[list[str], set[FrameRef]]:
+    """-> (drives of the frames, frames whose picture is in the training set already). Raises for val data."""
+    report = check_flywheel_frames(
+        refs,
+        object_drives=guard.object_drives,
+        tracking_drives=guard.tracking_drives,
+        protected=protected_drives(guard.object_drives, sorted(guard.val_ids)),
+    )
+    # Second line of defence, on the pictures themselves.
+    twins = {ref: guard.same_picture.get((ref.sequence or "", ref.frame)) for ref in refs}
+    in_val = sorted(str(ref) for ref, obj in twins.items() if obj in guard.val_ids)
+    if in_val:
+        raise DriveLeakageError(f"{len(in_val)} frame(s) are val images, e.g. {in_val[:3]}", overlapping={}, unknown=[])
+    return sorted(report.drives), {ref for ref, obj in twins.items() if obj in guard.train_ids}
+
+
+def check_replayed_frames(logs: pd.DataFrame, tracking_root: Path, sample: int = 100) -> None:
+    """The logs name a sequence and a frame, but not the benchmark split they were replayed from.
+
+    The testing split uses the same numbers for other pictures. When the logs belong to the training pictures, a replay
+    has changed the brightness of all of them by about the same factor; for other pictures the factor jumps around.
+    """
+    import cv2
+
+    from src.common.image import image_stats
+
+    logs = usable(logs)  # a failed request has no brightness, a repeated pass has no file of its own
+    if logs.empty:
+        raise ValueError("no successful request in the logs")
+    rows = logs.sort_values(["sequence_id", "frame_id"]).iloc[np.linspace(0, len(logs) - 1, sample).astype(int)]
+    ratios = []
+    for r in rows.itertuples():
+        path = tracking_root / "training" / "image_02" / str(r.sequence_id) / f"{r.frame_id}.png"
+        image = cv2.imread(str(path))
+        if image is None:
+            raise ValueError(f"logged frame {r.sequence_id}/{r.frame_id} is not a KITTI tracking training image")
+        ratios.append(r.brightness / image_stats(image)["brightness"])
+    spread = float(np.std(ratios) / np.mean(ratios))
+    if not spread <= MAX_BRIGHTNESS_SPREAD:
+        raise ValueError(f"the logs do not belong to the KITTI tracking training images (brightness spread {spread:.3f})")
+
+
+def build_manifest(
+    frames: Sequence[HardFrame], guard: GuardData, *, label_source: str, allow_dataset_gt: bool = False
+) -> dict[str, Any]:
+    """Raises ``DriveLeakageError`` for val data and ``ValueError`` for unusable input."""
+    check_label_source(label_source, allow_dataset_gt)
+    refs = {FrameRef("tracking", "training", f.sequence_id, f.frame_id): f for f in frames}
+    if len(refs) != len(frames):
+        raise ValueError("a frame is listed twice")
+    drives, known = check_frames(refs, guard)
+    kept = {ref: f for ref, f in refs.items() if ref not in known}  # a known picture would count twice
+    if not kept:
+        raise ValueError("every selected frame is in the training set already")
+    return {
+        "version": MANIFEST_VERSION,
+        "label_source": label_source,
+        "frames": [
+            {"ref": str(ref), "score": round(f.score, 6), "request_id": f.request_id}
+            for ref, f in sorted(kept.items(), key=lambda kv: str(kv[0]))
+        ],
+        "already_in_train": len(refs) - len(kept),
+        "drives": drives,
+        "sources": dict(sorted(guard.sources.items())),
+    }
+
+
+def verify_manifest(manifest: Mapping[str, Any], guard: GuardData) -> list[FrameRef]:
+    """The frames of a manifest, after checking them against the dataset copy that will be trained on."""
+    if manifest["sources"] != dict(guard.sources):
+        changed = sorted(k for k in guard.sources if manifest["sources"].get(k) != guard.sources[k])
+        raise ValueError(f"the manifest was made with other dataset files: {', '.join(changed) or 'extra entries'}")
+    refs = [FrameRef.parse(f["ref"]) for f in manifest["frames"]]
+    if len(set(refs)) != len(refs):
+        raise ValueError("the manifest lists a frame twice")
+    if any(r.benchmark != "tracking" or r.split != "training" for r in refs):
+        raise ValueError("the manifest may only hold KITTI tracking training frames")
+    _, known = check_frames(refs, guard)
+    if known:
+        raise ValueError(f"{len(known)} frame(s) of the manifest are in the training set already")
+    return refs
+
+
+def manifest_bytes(manifest: Mapping[str, Any]) -> bytes:
+    return (json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode()
+
+
+def load_manifest(path: Path, sha256: str | None = None) -> dict[str, Any]:
+    """Read a manifest and, when the hash is given, make sure it is the expected one."""
+    data = path.read_bytes()
+    if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError(f"{path}: not the expected manifest (sha256 differs)")
+    manifest = json.loads(data)
+    if manifest.get("version") != MANIFEST_VERSION:
+        raise ValueError(f"{path}: manifest version {manifest.get('version')}, expected {MANIFEST_VERSION}")
+    if not manifest["frames"]:
+        raise ValueError(f"{path}: no frames")
+    return manifest
