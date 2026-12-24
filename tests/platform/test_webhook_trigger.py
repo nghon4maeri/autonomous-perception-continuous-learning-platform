@@ -1065,11 +1065,17 @@ def test_uncertain_create_keeps_guard_and_retry_reconciles_existing_run(tmp_path
 
 
 def test_uncertain_create_without_run_is_cleared_and_resubmitted(tmp_path: Path):
+    now = [1_797_847_300.0]
     kfp = _FakeKfpClient(uncertain_create=True)
-    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp, cooldown_s=0.0, now_box=now)
     key = engine.handle_payload(_alert_payload())[0].idempotency_key
     kfp.created.clear()  # KFP never stored the run
     kfp.uncertain_create = False
+    # a young guard is kept even though KFP lists no run (the POST may still land)
+    now[0] += wt.RECONCILE_MIN_AGE_S - 1
+    assert engine.handle_payload(_alert_payload())[0].decision == "skipped_duplicate"
+    assert kfp.created == []
+    now[0] += 2
     r2 = engine.handle_payload(_alert_payload())[0]
     assert r2.decision == "triggered" and len(kfp.created) == 1
     decisions = [a["decision"] for a in engine.state_store.audit_decisions(key)]
@@ -1272,3 +1278,83 @@ def test_kfp_http_client_find_run_by_name_filters_and_rechecks():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_relative_state_db_never_chmods_a_shared_dir(tmp_path: Path, monkeypatch):
+    shared = tmp_path / "repo"
+    shared.mkdir()
+    shared.chmod(0o755)
+    (shared / "README.md").write_text("x")
+    monkeypatch.chdir(shared)
+    with pytest.raises(ValueError, match="not dedicated"):
+        wt.TriggerStateStore(Path("state.db"))
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o755
+
+
+def test_make_server_rejects_short_or_empty_token(tmp_path: Path):
+    engine, _, _ = _make_engine(tmp_path)
+    for bad in ("", "short"):
+        with pytest.raises(ValueError, match=">= 32"):
+            wt.make_server("127.0.0.1", 0, engine, auth_token=bad)
+
+
+def test_kfp_errors_are_logged_once_per_interval(tmp_path: Path):
+    now = [1_797_847_300.0]
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=_FakeKfpClient(fail_active=True),
+                                now_box=now)
+    results = []
+    for step in (0.0, 60.0, wt.ERROR_LOG_INTERVAL_S):
+        now[0] += step
+        results.append(engine.handle_payload(_alert_payload())[0])
+    assert [r.decision for r in results] == ["error_kfp_unavailable"] * 3
+    assert [r.mlflow_run_id is not None for r in results] == [True, False, True]
+    assert len(engine.state_store.audit_decisions()) == 2
+
+
+def test_find_run_by_name_pages_when_filter_is_ignored():
+    import urllib.parse as up
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    pages = {"": ({"display_name": "a", "run_id": "1"}, "p2"),
+             "p2": ({"display_name": "apcl-retrain-x", "run_id": "r-2"}, "")}
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            tok = up.parse_qs(up.urlparse(self.path).query).get("page_token", [""])[0]
+            run, nxt = pages[tok]  # ignores the filter, like a KFP without filter support
+            raw = json.dumps({"runs": [run], "next_page_token": nxt}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *a: Any) -> None:
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        client = wt.KfpHttpClient(f"http://127.0.0.1:{srv.server_address[1]}")
+        assert client.find_run_by_name("apcl-retrain-x") == "r-2"
+        assert client.find_run_by_name("missing") is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_concurrent_identical_alerts_submit_once(tmp_path: Path):
+    engine, kfp, _ = _make_engine(tmp_path, dry_run=False)
+    barrier = threading.Barrier(4)
+    out: list[str] = []
+
+    def worker() -> None:
+        barrier.wait()
+        out.append(engine.handle_payload(_alert_payload())[0].decision)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(out) == ["skipped_duplicate"] * 3 + ["triggered"]
+    assert len(kfp.created) == 1

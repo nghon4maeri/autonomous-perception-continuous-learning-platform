@@ -79,6 +79,11 @@ DEFAULT_COOLDOWN_S = 86_400.0
 DEFAULT_MAX_RUNS_PER_DAY = 1
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MIN_AUTH_TOKEN_LEN = 32
+# a guard younger than this is never cleared: a timed-out POST may still finish server-side
+RECONCILE_MIN_AGE_S = 2 * REQUEST_TIMEOUT_S + 30.0
+ERROR_LOG_INTERVAL_S = 900.0  # one audit row / MLflow run per (key, error) per 15 min
+KFP_LIST_PAGE_SIZE = 100
+KFP_LIST_MAX_PAGES = 50
 
 _FINGERPRINT_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _COLUMN_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -219,7 +224,7 @@ class TriggerStateStore:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
-        _secure_state_dir(self.db_path.parent)
+        _secure_state_dir(self.db_path)
         with self._connect() as conn:
             conn.executescript(
                 """
@@ -324,13 +329,22 @@ class TriggerStateStore:
     def has_key(self, idempotency_key: str, *, include_dry_run: bool = True) -> bool:
         return self.key_decision(idempotency_key, include_dry_run=include_dry_run) is not None
 
-    def has_audit(self, idempotency_key: str, decision: str) -> bool:
+    def has_audit(self, idempotency_key: str, decision: str, *, since: float | None = None) -> bool:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT 1 FROM decision_audit WHERE idempotency_key = ? AND decision = ? LIMIT 1",
-                (idempotency_key, decision),
+                "SELECT 1 FROM decision_audit WHERE idempotency_key = ? AND decision = ? "
+                "AND recorded_at >= ? LIMIT 1",
+                (idempotency_key, decision, float("-inf") if since is None else since),
             ).fetchone()
         return row is not None
+
+    def submission_started_at(self, idempotency_key: str) -> float | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT seen_at FROM seen_keys WHERE idempotency_key = ? AND decision = 'submitting'",
+                (idempotency_key,),
+            ).fetchone()
+        return float(row[0]) if row else None
 
     def last_accepted_at(self) -> float | None:
         with self._connect() as conn:
@@ -483,19 +497,24 @@ class TriggerStateStore:
         ]
 
 
-def _secure_state_dir(path: Path) -> None:
-    """Create the state dir 0700, or tighten an existing one we own. Refuses a dir owned by
-    another user and the home/root dir (chmod there would break other software): use a
-    dedicated directory."""
+def _secure_state_dir(db_path: Path) -> None:
+    """Create the state dir 0700, or tighten an existing one we own. A group/world accessible
+    dir is tightened only when it holds nothing but this DB (and its sqlite side files), so a
+    relative ``--state-db`` never chmods the cwd, the repo or ``$HOME``: use a dedicated
+    directory."""
+    path = db_path.parent
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = path.stat()
     if st.st_uid != os.getuid():
         raise ValueError(f"state dir {path} is not owned by the current user")
     if st.st_mode & 0o077:
-        resolved = path.resolve()
-        if resolved in (Path.home().resolve(), Path("/")):
+        own = {db_path.name + suffix for suffix in ("", "-journal", "-wal", "-shm")}
+        others = sorted(e.name for e in path.iterdir() if e.name not in own)
+        if others or path.resolve() in (Path.home().resolve(), Path("/")):
             raise ValueError(
-                f"state dir {path} is group/world accessible; use a dedicated directory"
+                f"state dir {path} is group/world accessible and not dedicated "
+                f"(contains {len(others)} other entr{'y' if len(others) == 1 else 'ies'}); "
+                "use a dedicated directory"
             )
         logger.warning("state dir %s had mode %o; tightening to 0700", path, st.st_mode & 0o777)
         path.chmod(0o700)
@@ -564,12 +583,19 @@ class KfpHttpClient:
         """
         flt = json.dumps({"predicates": [
             {"key": "display_name", "operation": "EQUALS", "string_value": run_name}]})
-        query = urllib.parse.urlencode({"filter": flt, "page_size": "5"})
-        data = self._request("GET", f"/apis/v2beta1/runs?{query}")
-        for run in data.get("runs") or []:
-            if run.get("display_name") == run_name and isinstance(run.get("run_id"), str):
-                return run["run_id"]
-        return None
+        token = ""
+        for _ in range(KFP_LIST_MAX_PAGES):
+            params = {"filter": flt, "page_size": str(KFP_LIST_PAGE_SIZE)}
+            if token:
+                params["page_token"] = token
+            data = self._request("GET", f"/apis/v2beta1/runs?{urllib.parse.urlencode(params)}")
+            for run in data.get("runs") or []:
+                if run.get("display_name") == run_name and isinstance(run.get("run_id"), str):
+                    return run["run_id"]
+            token = data.get("next_page_token") or ""
+            if not token:
+                return None  # every page seen (also correct if KFP ignored the filter)
+        raise RuntimeError("KFP run listing exceeded the page limit; outcome unknown")
 
     def has_active_run(self) -> bool:
         self.healthz()
@@ -600,6 +626,7 @@ class KfpHttpClient:
         try:
             resp = self._request("POST", "/apis/v2beta1/runs", body=payload)
         except urllib.error.HTTPError as exc:
+            exc.close()
             if 400 <= exc.code < 500:  # refused by the API: no run created
                 raise KfpNotSubmittedError(f"KFP refused create_run ({exc.code})") from exc
             raise  # 5xx: the run may exist
@@ -760,7 +787,13 @@ class RetrainTriggerEngine:
                 _PendingLog(audit_id, decision, None, detail, lookup=False))
 
     def _error(self, alert: ParsedDriftAlert, now: float, decision: str, detail: str,
-               public_reason: str) -> tuple[TriggerResult, _PendingLog]:
+               public_reason: str) -> tuple[TriggerResult, _PendingLog | None]:
+        """Audit + MLflow for a KFP error, at most once per (key, error) per
+        ``ERROR_LOG_INTERVAL_S`` (Alertmanager retries while KFP is down)."""
+        if self.state_store.has_audit(alert.idempotency_key, decision,
+                                      since=now - ERROR_LOG_INTERVAL_S):
+            return TriggerResult(decision=decision, idempotency_key=alert.idempotency_key,
+                                 reason=public_reason), None
         audit_id = self.state_store.record_decision(
             idempotency_key=alert.idempotency_key, now=now, decision=decision, kfp_run_id=None,
             mlflow_run_id=None, accepted=False, dry_run=self.dry_run,
@@ -784,6 +817,12 @@ class RetrainTriggerEngine:
                            idempotency_key, exc)
             return "unknown"
         now = self.clock()
+        if not run_id:
+            started = self.state_store.submission_started_at(idempotency_key)
+            if started is not None and now - started < RECONCILE_MIN_AGE_S:
+                logger.warning("KFP has no run for %s yet, but the guard is only %.0fs old; "
+                               "keeping it", idempotency_key, now - started)
+                return "unknown"
         if run_id:
             self.state_store.complete_submission(idempotency_key=idempotency_key, now=now,
                                                  kfp_run_id=run_id)
@@ -953,7 +992,9 @@ def make_server(
     """``auth_token`` set: ``POST`` must carry ``Authorization: Bearer <token>`` (401 otherwise,
     compared in constant time, checked before the body is read). ``GET /healthz`` stays open."""
     allowed_hosts = ALLOWED_HOSTS | {host.strip("[]").lower()}
-    expected_auth = f"Bearer {auth_token}".encode() if auth_token else None
+    if auth_token is not None and len(auth_token) < MIN_AUTH_TOKEN_LEN:
+        raise ValueError(f"auth_token must be >= {MIN_AUTH_TOKEN_LEN} characters")
+    expected_auth = f"Bearer {auth_token}".encode() if auth_token is not None else None
 
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
