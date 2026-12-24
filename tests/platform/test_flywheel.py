@@ -219,6 +219,20 @@ def test_log_of_other_pictures_with_the_same_numbers_is_refused(replay):
         fw.check_replayed_frames(logs.assign(brightness=logs["brightness"].to_numpy()[::-1]), root, sample=10)
 
 
+def test_picture_that_cannot_be_read_is_not_called_missing(replay):
+    root, logs = replay
+    folder = root / "training/image_02/0000"
+    folder.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            fw.check_replayed_frames(logs, root, sample=10)
+    finally:
+        folder.chmod(0o755)
+    (folder / "000000.png").write_bytes(b"no picture")
+    with pytest.raises(ValueError, match="not a picture"):
+        fw.check_replayed_frames(logs, root, sample=10)
+
+
 def test_log_of_a_frame_that_does_not_exist_is_refused(replay):
     root, logs = replay
     with pytest.raises(ValueError, match="not a KITTI tracking training image"):

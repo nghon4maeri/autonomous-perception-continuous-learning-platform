@@ -41,6 +41,12 @@ MAX_FAILED_CALLS = 10
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 DATA_SERVER = "apcl-training-data"  # container name; Docker refuses a second one, so two runs cannot share the mount
 DATA_SERVER_FILE = REPO_ROOT / "configs" / "docker" / "data-server.Dockerfile"
+SERVED = ("weights", "kitti/object")  # below APCL_DATA_ROOT
+SERVED_IF_PRESENT = tuple(f"kitti/tracking/training/{sub}" for sub in ("calib", "image_02", "label_02"))  # flywheel
+POD_USER = 10001  # USER of configs/docker/train.Dockerfile
+# Lazy, because a plain umount hangs when the server does not answer.
+UNMOUNT = f"for m in $(grep -Eo ' {MOUNT_POINT}(/[^ ]*)? ' /proc/mounts | sort -r); do umount -l $m; done"
+UNMOUNT_BY_HAND = f"docker stop {DATA_SERVER}; docker exec minikube sh -c \"{UNMOUNT.replace('$', chr(92) + '$')}\""
 
 
 def kubectl(*args: str, stdin: str | None = None, timeout: float = 60) -> str:
@@ -145,53 +151,79 @@ def summarise(samples: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def data_server_args(data_root: Path, passwd: Path, image: str) -> list[str]:
-    """``docker run`` arguments: only the dataset is visible in the container, and nothing in it can be changed."""
+def mounted() -> list[str]:
+    targets = [line.split()[1] for line in node("cat /proc/mounts").splitlines()]
+    return [t for t in targets if t == MOUNT_POINT or t.startswith(f"{MOUNT_POINT}/")]
+
+
+def served_folders(data_root: Path) -> list[str]:
+    if missing := [sub for sub in (*SERVED, "kitti/object/ImageSets") if not (data_root / sub).is_dir()]:
+        raise RuntimeError(f"no {', '.join(missing)} in {data_root}")
+    return [*SERVED, *(sub for sub in SERVED_IF_PRESENT if (data_root / sub).is_dir())]
+
+
+def data_server_args(data_root: Path, folders: list[str], passwd: Path, image: str) -> list[str]:
+    """``docker run`` arguments: only ``folders`` are visible in the container, and nothing in them can be changed.
+
+    Each folder is a mount and an export of its own (diod does not follow mounts below an export), so the mode of a
+    private parent folder does not have to be opened for the pods.
+    """
+    mounts = [a for sub in folders for a in ("--mount", f"type=bind,src={data_root / sub},dst=/data/{sub},readonly")]
     return [
-        "run", "--detach", "--rm", "--name", DATA_SERVER, "--network", "minikube", "--memory=256m", "--pids-limit=64",
+        "run", "--detach", "--rm", "--name", DATA_SERVER, "--network", "minikube", "--memory=256m",
+        "--pids-limit=192",  # diod needs about 20 threads per mounted folder; at the limit a mount hangs
         "--user", f"{os.getuid()}:{os.getgid()}", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--mount", f"type=bind,src={data_root},dst=/data,readonly",
+        *mounts,
         "--mount", f"type=bind,src={passwd},dst=/etc/passwd,readonly",
-        image,
+        image, *(f"--export=/data/{sub}" for sub in folders),
     ]  # fmt: skip
 
 
 @contextlib.contextmanager
 def dataset_mount(data_root: Path, out: Path) -> Iterator[None]:
-    """Serve ``data_root`` to the node at MOUNT_POINT. Reachable from the cluster only, no port is published."""
-    if f" {MOUNT_POINT} " in node("cat /proc/mounts"):
+    """Serve the weights and KITTI folders to the node at MOUNT_POINT. Reachable from the cluster only, no port is published."""
+    folders = served_folders(data_root)
+    if mounted():
         raise RuntimeError(
             f"{MOUNT_POINT} is already mounted in the node. If no other run is active, a killed one left it: "
-            f"docker stop {DATA_SERVER}; docker exec minikube umount -l {MOUNT_POINT}"
+            + UNMOUNT_BY_HAND
         )
     image = docker("build", "--quiet", "-", stdin=DATA_SERVER_FILE.read_text(), timeout=300).strip()
     passwd = out / "passwd"  # diod looks up the user that the node names when it mounts
     passwd.write_text(f"apcl:x:{os.getuid()}:{os.getgid()}::/:/usr/sbin/nologin\n")
-    docker(*data_server_args(data_root, passwd, image))
+    docker(*data_server_args(data_root, folders, passwd, image))
     try:
         address = docker("inspect", "-f", "{{.NetworkSettings.Networks.minikube.IPAddress}}", DATA_SERVER).strip()
         options = (
-            "ro,trans=tcp,port=5640,version=9p2000.L,aname=/data,uname=apcl,access=any,msize=262144,"
+            "ro,trans=tcp,port=5640,version=9p2000.L,uname=apcl,access=any,msize=262144,"
             f"dfltuid={os.getuid()},dfltgid={os.getgid()}"
         )
-        for _ in range(10):  # the server needs a moment to listen
-            if node(f"mkdir -p {MOUNT_POINT} && mount -t 9p -o {options} {address} {MOUNT_POINT} && echo mounted"):
-                break
-            time.sleep(1)
-        else:
-            raise RuntimeError(f"the node cannot mount {data_root}, see {out / 'data-server.log'}")
-        if not node(f"ls {MOUNT_POINT}/kitti/object/ImageSets/val.txt"):
-            raise RuntimeError(f"no kitti/object/ImageSets/val.txt in {data_root}")
+        for sub in folders:
+            target = f"{MOUNT_POINT}/{sub}"
+            mount = f"timeout -s KILL 3 mount -t 9p -o {options},aname=/data/{sub} {address} {target}"
+            for _ in range(5):  # the server needs a moment to listen
+                if node(f"mkdir -p {target} && {mount} && echo mounted"):
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError(f"the node cannot mount {data_root / sub}, see {out / 'data-server.log'}")
+        as_pod = f"chroot --userspec={POD_USER}:{POD_USER} / find"  # fails when it may not open one of the folders
+        if hidden := [sub for sub in folders if not node(f"{as_pod} {MOUNT_POINT}/{sub} -type d >&2 && echo ok")]:
+            raise RuntimeError(f"user {POD_USER} of the pods cannot read {', '.join(hidden)} in {data_root}")
         yield
     finally:
         ignore_signals()
         with (out / "data-server.log").open("w") as fh, contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run(["docker", "logs", DATA_SERVER], stdout=fh, stderr=subprocess.STDOUT, timeout=CALL_S)
-        node(f"umount {MOUNT_POINT} || umount -l {MOUNT_POINT}")
+        node(UNMOUNT)
         try:
             docker("stop", "--time=2", DATA_SERVER)
         except subprocess.SubprocessError as e:
             print(f"error: {e}\nStop it by hand: docker stop {DATA_SERVER}", file=sys.stderr)
+        if mounted():
+            node(UNMOUNT)  # an unmount that was waiting for the server can end now
+        if left := mounted():
+            print(f"error: still mounted in the node: {', '.join(left)}\n{UNMOUNT_BY_HAND}", file=sys.stderr)
 
 
 def apply_object(obj: dict[str, Any]) -> None:

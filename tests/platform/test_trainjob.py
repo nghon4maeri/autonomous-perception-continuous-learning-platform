@@ -258,24 +258,78 @@ def test_missing_pod_log_does_not_hide_the_verdict(monkeypatch):
     assert run_trainjob.pod_log("job") == ""
 
 
-def test_data_server_sees_only_the_dataset_and_cannot_change_it(tmp_path):
-    args = run_trainjob.data_server_args(tmp_path / "data", tmp_path / "passwd", "image")
+@pytest.fixture
+def data_root(tmp_path):
+    root = tmp_path / "data"
+    for sub in ("weights", "kitti/object/ImageSets", "kitti/tracking/training/image_02", "kitti/tracking_eval", "private"):
+        (root / sub).mkdir(parents=True)
+    return root
+
+
+def test_data_server_sees_only_the_training_folders_and_cannot_change_them(tmp_path, data_root):
+    folders = run_trainjob.served_folders(data_root)
+    args = run_trainjob.data_server_args(data_root, folders, tmp_path / "passwd", "image")
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "--mount"]
     assert mounts == [
-        f"type=bind,src={tmp_path}/data,dst=/data,readonly", f"type=bind,src={tmp_path}/passwd,dst=/etc/passwd,readonly",
+        f"type=bind,src={data_root}/weights,dst=/data/weights,readonly",
+        f"type=bind,src={data_root}/kitti/object,dst=/data/kitti/object,readonly",
+        f"type=bind,src={data_root}/kitti/tracking/training/image_02,dst=/data/kitti/tracking/training/image_02,readonly",
+        f"type=bind,src={tmp_path}/passwd,dst=/etc/passwd,readonly",
     ]
+    assert args[args.index("image") + 1:] == [f"--export=/data/{f}" for f in folders]  # diod shows nested mounts empty
     assert {"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} <= set(args)
     assert not {"-v", "--volume", "-p", "--publish", "--privileged"} & set(args)
     assert args[args.index("--network") + 1] == "minikube"
 
 
-def test_data_server_is_stopped_when_the_mount_fails(monkeypatch, tmp_path):
+def test_folder_without_the_dataset_is_refused_before_anything_starts(monkeypatch, tmp_path):
+    monkeypatch.setattr(run_trainjob, "docker", lambda *a, **_: 1 / 0)
+    monkeypatch.setattr(run_trainjob, "node", lambda _: "")
+    with pytest.raises(RuntimeError, match="no weights, kitti/object"), run_trainjob.dataset_mount(tmp_path, tmp_path):
+        pass
+
+
+def test_folder_that_the_pods_cannot_read_is_refused(monkeypatch, tmp_path, data_root):
+    calls, asked = [], []
+    monkeypatch.setattr(run_trainjob, "docker", lambda *a, **_: calls.append(a[0]) or "x")
+    monkeypatch.setattr(run_trainjob, "ignore_signals", lambda: None)
+    monkeypatch.setattr(run_trainjob, "node", lambda c: asked.append(c) or (
+        "" if "/proc/mounts" in c or ("chroot" in c and "image_02" in c) else "ok"))
+    with pytest.raises(RuntimeError, match="10001 .*image_02"), run_trainjob.dataset_mount(data_root, tmp_path):
+        pass
+    assert calls[-1] == "stop" and any("--userspec=10001:10001" in c for c in asked)
+
+
+def test_every_path_that_the_training_gets_is_served():
+    args = trainjob.detection_args("yolo11n", 1, 1, "apcl/x")
+    paths = [a.removeprefix("/apcl-data/") for a in args if a.startswith("/apcl-data/")]
+    assert paths and all(any(f"{p}/".startswith(f"{f}/") for f in run_trainjob.SERVED) for p in paths)
+
+
+def test_mount_that_stays_behind_is_reported(monkeypatch, tmp_path, data_root, capsys):
+    left = "x /apcl-data-other 9p ro 0 0\nx /apcl-data/weights 9p ro 0 0"
+    answers = iter(["", left, left])
+    monkeypatch.setattr(run_trainjob, "docker", lambda *_, **__: "x")
+    monkeypatch.setattr(run_trainjob, "ignore_signals", lambda: None)
+    monkeypatch.setattr(run_trainjob, "node", lambda c: next(answers) if c == "cat /proc/mounts" else "ok")
+    with run_trainjob.dataset_mount(data_root, tmp_path):
+        pass
+    err = capsys.readouterr().err
+    assert "still mounted in the node: /apcl-data/weights\n" in err and "docker exec minikube" in err
+
+
+def test_pod_user_is_the_one_of_the_image():
+    dockerfile = (run_trainjob.REPO_ROOT / "configs/docker/train.Dockerfile").read_text()
+    assert re.findall(r"^USER (\d+)", dockerfile, re.M)[-1] == str(run_trainjob.POD_USER)
+
+
+def test_data_server_is_stopped_when_the_mount_fails(monkeypatch, tmp_path, data_root):
     calls = []
     monkeypatch.setattr(run_trainjob, "docker", lambda *a, **_: calls.append(a[0]) or "x")
     monkeypatch.setattr(run_trainjob, "node", lambda _: "")
     monkeypatch.setattr(run_trainjob, "ignore_signals", lambda: None)
     monkeypatch.setattr(run_trainjob.time, "sleep", lambda _: None)
-    with pytest.raises(RuntimeError, match="cannot mount"), run_trainjob.dataset_mount(tmp_path, tmp_path):
+    with pytest.raises(RuntimeError, match="cannot mount"), run_trainjob.dataset_mount(data_root, tmp_path):
         pass
     assert calls == ["build", "run", "inspect", "stop"]
 
@@ -299,24 +353,21 @@ def test_unknown_oom_count_is_not_zero(monkeypatch):
     assert run_trainjob.oom_kills() is None
 
 
-def test_incomplete_dataset_is_mounted_once_and_unmounted(monkeypatch, tmp_path):
+def test_every_folder_is_mounted_once_and_unmounted_at_the_end(monkeypatch, tmp_path, data_root):
     commands = []
-
-    def node(command):
-        commands.append(command)
-        return "mounted" if "mount -t 9p" in command else ""
-
     monkeypatch.setattr(run_trainjob, "docker", lambda *_, **__: "x")
-    monkeypatch.setattr(run_trainjob, "node", node)
+    monkeypatch.setattr(run_trainjob, "node", lambda c: commands.append(c) or ("" if "cat /proc/mounts" in c else "ok"))
     monkeypatch.setattr(run_trainjob, "ignore_signals", lambda: None)
-    with pytest.raises(RuntimeError, match="no kitti"), run_trainjob.dataset_mount(tmp_path, tmp_path):
-        pass
-    assert sum("mount -t 9p" in c for c in commands) == 1 and commands[-1].startswith("umount")
+    with run_trainjob.dataset_mount(data_root, tmp_path):
+        mounts = [re.search(r"aname=/data/(\S+) x /apcl-data/(\S+) ", c).groups() for c in commands if "mount -t 9p" in c]
+        assert mounts == [(f, f) for f in ("weights", "kitti/object", "kitti/tracking/training/image_02")]
+        assert run_trainjob.UNMOUNT not in commands
+    assert run_trainjob.UNMOUNT in commands
 
 
-def test_leftover_mount_stops_a_new_run(monkeypatch, tmp_path):
-    monkeypatch.setattr(run_trainjob, "node", lambda _: "host /apcl-data 9p ro 0 0")
-    with pytest.raises(RuntimeError, match="already mounted"), run_trainjob.dataset_mount(tmp_path, tmp_path):
+def test_leftover_mount_stops_a_new_run(monkeypatch, tmp_path, data_root):
+    monkeypatch.setattr(run_trainjob, "node", lambda _: "host /apcl-data/kitti/object 9p ro 0 0")
+    with pytest.raises(RuntimeError, match="already mounted"), run_trainjob.dataset_mount(data_root, tmp_path):
         pass
 
 

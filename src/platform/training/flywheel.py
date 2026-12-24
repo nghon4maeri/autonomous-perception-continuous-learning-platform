@@ -121,9 +121,15 @@ def check_replayed_frames(logs: pd.DataFrame, tracking_root: Path, sample: int =
     ratios = []
     for r in rows.itertuples():
         path = tracking_root / "training" / "image_02" / str(r.sequence_id) / f"{r.frame_id}.png"
-        image = cv2.imread(str(path))
+        try:
+            data = path.read_bytes()  # cv2.imread would not tell a missing file from an unreadable one
+        except FileNotFoundError:
+            raise ValueError(
+                f"logged frame {r.sequence_id}/{r.frame_id} is not a KITTI tracking training image"
+            ) from None
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
-            raise ValueError(f"logged frame {r.sequence_id}/{r.frame_id} is not a KITTI tracking training image")
+            raise ValueError(f"{path} is not a picture")
         ratios.append(r.brightness / image_stats(image)["brightness"])
     spread = float(np.std(ratios) / np.mean(ratios))
     if not spread <= MAX_BRIGHTNESS_SPREAD:

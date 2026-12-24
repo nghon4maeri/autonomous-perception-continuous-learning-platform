@@ -1,4 +1,4 @@
-# $APCL_DATA_ROOT of the laptop, read-only. scripts/run_trainjob.py mounts it in the node at /apcl-data while a job
+# Weights and KITTI folders of the laptop, read-only. scripts/run_trainjob.py mounts them below /apcl-data while a job
 # runs; otherwise that directory is empty and the training script stops with an error.
 # A PersistentVolume because the namespace forbids hostPath in pods (Pod Security "baseline").
 apiVersion: v1
