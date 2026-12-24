@@ -1,0 +1,7 @@
+# Extra packages of the pipeline steps in the training image: they read the inference logs from the object store.
+# A layer of its own on top of train-cu121.txt, so a change here does not rebuild the PyTorch layer (5 GB).
+# Versions come from dev-cu121.txt; `make lock-train`.
+boto3
+jsonschema
+pandas
+pyarrow

@@ -31,11 +31,14 @@ lock:  ## Regenerate requirements/dev-cu121.txt (hash-locked, needs uv)
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
 		--index-strategy unsafe-best-match --emit-index-url -o requirements/dev-cu121.txt
 
-lock-train:  ## Regenerate requirements/train-cu121.txt (training image) from the versions in dev-cu121.txt
+lock-train:  ## Regenerate the two lock files of the training image from the versions in dev-cu121.txt
 	uv pip compile requirements/train.in -c requirements/dev-cu121.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
 		--index-strategy unsafe-best-match --emit-index-url -o requirements/train-cu121.txt
+	uv pip compile requirements/pipeline.in -c requirements/dev-cu121.txt \
+		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
+		--index-strategy unsafe-best-match -o requirements/pipeline.txt
 
 test:  ## Full test suite
 	$(PYTHON) -m pytest tests/

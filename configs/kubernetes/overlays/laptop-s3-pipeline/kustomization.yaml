@@ -1,0 +1,12 @@
+# What the retraining pipeline needs next to laptop-s3 and KFP: the dataset volume in `kubeflow` and the right to start
+# TrainJobs. Applied by scripts/run_retraining.py, which also creates the two secrets and the ConfigMap of the pipeline.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+      apcl.io/slice: laptop-s3
+    includeSelectors: false
+resources:
+  - training-data.yaml
+  - trainjob-access.yaml

@@ -1,0 +1,22 @@
+# The pipeline steps start a TrainJob and wait for it. They cannot read pods, logs or secrets of apcl-training, nor
+# delete there (scripts/run_retraining.py cleans up from the laptop). But whoever may create a TrainJob chooses its image
+# and environment, so a step can reach the secrets of that namespace through a job: today only the MLflow login, which
+# the steps have anyway. Keep other secrets out of apcl-training.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: trainjob-starter
+  namespace: apcl-training
+rules:
+  - apiGroups: [trainer.kubeflow.org]
+    resources: [trainjobs]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trainjob-starter
+  namespace: apcl-training
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: trainjob-starter}
+subjects:
+  - {kind: ServiceAccount, name: pipeline-runner, namespace: kubeflow}

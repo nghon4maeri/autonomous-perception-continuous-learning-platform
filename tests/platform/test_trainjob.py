@@ -153,13 +153,26 @@ def test_image_build_context_is_an_allow_list():
         assert not any(fnmatch.fnmatch(private, ln[1:]) for ln in lines[1:])
 
 
+def test_image_tag_covers_every_file_that_is_copied():
+    """A file missing in the build script would change the image without changing its "-dirty" mark."""
+    allowed = [ln[1:] for ln in (REPO / "configs/docker/train.Dockerfile.dockerignore").read_text().splitlines()
+               if ln.startswith("!")]
+    script = (REPO / "scripts/build_train_image.sh").read_text()
+    inputs = script.split("inputs=(", 1)[1].split(")", 1)[0].split()
+    for pattern in allowed:
+        path = pattern.split("/**", 1)[0].split("/*", 1)[0]
+        assert (REPO / path).exists() and any(path == i or path.startswith(f"{i}/") for i in inputs), pattern
+
+
 def test_image_uses_the_project_lock():
     def versions(name: str) -> dict[str, str]:
         text = (REPO / "requirements" / name).read_text()
         return dict(re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", text, re.M))
 
-    project, image = versions("dev-cu121.txt"), versions("train-cu121.txt")
-    assert image and {k: project.get(k) for k in image} == image
+    project = versions("dev-cu121.txt")
+    for layer in ("train-cu121.txt", "pipeline.txt"):  # the second one must not replace packages of the first
+        image = versions(layer)
+        assert image and {k: project.get(k) for k in image} == image, layer
 
 
 def test_training_script_starts_without_packages_the_image_lacks():

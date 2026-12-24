@@ -207,7 +207,9 @@ def test_users_are_created_updated_and_granted_idempotently(server, capsys):
     assert "apcl-trainer: created" in out and "apcl-monitor: password updated" in out
     assert server.accounts == {"admin": "root-pw", "apcl-trainer": "t-pw", "apcl-monitor": "m-pw"}
     trigger = server.experiments["apcl/track-c/retrain-trigger"]  # created, so admin owns it
-    assert server.grants == {("apcl-monitor", "10"): "EDIT", ("apcl-monitor", trigger): "EDIT"}
+    trainer = {("apcl-trainer", server.experiments[e]): "EDIT" for e in users.USERS["apcl-trainer"][1]}
+    assert len(trainer) == 2
+    assert server.grants == {("apcl-monitor", "10"): "EDIT", ("apcl-monitor", trigger): "EDIT"} | trainer
     assert users.main() == 0
     assert capsys.readouterr().out.count("unchanged") == 2
     assert "-pw" not in out
@@ -218,6 +220,14 @@ def test_monitor_grants_match_the_services_it_runs():
     from src.platform.training.webhook_trigger import EXPERIMENT as TRIGGER
 
     assert set(users.USERS["apcl-monitor"][1]) == {DRIFT, TRIGGER}
+
+
+def test_trainer_may_write_where_the_pods_log():
+    from scripts.gate_candidate import EXPERIMENT as GATE
+    from scripts.run_trainjob import EXPERIMENT as TRAINJOB
+    from scripts.select_hard_cases import EXPERIMENT as SELECT
+
+    assert set(users.USERS["apcl-trainer"][1]) == {TRAINJOB, SELECT, GATE}
 
 
 def test_other_grant_errors_are_raised(server):

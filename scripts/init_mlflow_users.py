@@ -4,7 +4,8 @@
 The server runs with basic auth and ``default_permission = READ``: every account reads
 everything and may create experiments, and changes only what it created or was granted here.
 
-- ``apcl-trainer``: training pods. No grant: it owns the experiments it creates.
+- ``apcl-trainer``: training and pipeline pods; may write to their experiments, also when somebody else (a trial run on
+  the laptop) was the first to log there.
 - ``apcl-monitor``: drift monitor and retrain webhook; may write to their two experiments.
 
 An account whose password no longer matches ``.env`` gets the ``.env`` value.
@@ -22,7 +23,10 @@ from typing import Any
 import requests
 
 USERS = {  # name -> (password variable, experiments it may edit)
-    "apcl-trainer": ("APCL_MLFLOW_TRAINER_PASSWORD", ()),
+    "apcl-trainer": (
+        "APCL_MLFLOW_TRAINER_PASSWORD",
+        ("apcl/track-a/kitti-trainjob", "apcl/track-c/kitti-retraining"),
+    ),
     "apcl-monitor": (
         "APCL_MLFLOW_MONITOR_PASSWORD",
         ("apcl/track-c/kitti-drift-demo", "apcl/track-c/retrain-trigger"),

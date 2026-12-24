@@ -1,7 +1,12 @@
 # Allow-list: only these paths reach the build, never .env, mlruns/ or datasets on disk.
 *
 !requirements/train-cu121.txt
+!requirements/pipeline.txt
 !src/**/*.py
 !datasets/adapters/**/*.py
 !configs/detection/*.yaml
+!configs/training/*.yaml
 !scripts/train_detection.py
+!scripts/select_hard_cases.py
+!scripts/gate_candidate.py
+!scripts/retraining_step.py

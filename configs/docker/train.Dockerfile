@@ -1,4 +1,4 @@
-# Training image for TrainJobs in minikube: the project's own lockfile versions on Python 3.12.
+# Training image for TrainJobs and for the steps of the retraining pipeline in minikube: the project's own lockfile versions on Python 3.12.
 # Built by scripts/build_train_image.sh inside minikube's Docker, so it exists once on disk and is never pushed.
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
@@ -10,11 +10,15 @@ RUN apt-get update \
 COPY requirements/train-cu121.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-compile --require-hashes -r /tmp/requirements.txt
 
+COPY requirements/pipeline.txt /tmp/pipeline.txt
+RUN pip install --no-cache-dir --no-compile --require-hashes -r /tmp/pipeline.txt
+
 WORKDIR /app
 COPY src/ src/
 COPY datasets/ datasets/
 COPY configs/detection/ configs/detection/
-COPY scripts/train_detection.py scripts/train_detection.py
+COPY configs/training/ configs/training/
+COPY scripts/ scripts/
 
 # No network access is needed: weights and data are mounted, fonts and version checks are skipped.
 # /work is an emptyDir in the pod (dataset index, checkpoints, caches).

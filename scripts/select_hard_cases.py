@@ -121,12 +121,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def run(args: argparse.Namespace) -> tuple[str, str]:
+    """Read the logs of the day and select. -> (MLflow run id, sha256 of the manifest)"""
+    kitti_root = resolve_dataset_root("kitti", args.kitti_root)
+    logs = read_logs(S3ObjectStore(BUCKETS["silver"], get_client("trainer")), f"{PREFIX}/dt={args.dt}")
+    return select(args, logs, kitti_root)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        kitti_root = resolve_dataset_root("kitti", args.kitti_root)
-        logs = read_logs(S3ObjectStore(BUCKETS["silver"], get_client("trainer")), f"{PREFIX}/dt={args.dt}")
-        run_id, sha256 = select(args, logs, kitti_root)
+        run_id, sha256 = run(args)
     except (DriveLeakageError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

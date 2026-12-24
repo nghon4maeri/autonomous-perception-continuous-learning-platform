@@ -17,16 +17,24 @@ QUEUE_LABEL = "kueue.x-k8s.io/queue-name"
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?")
 
 
+def trainjob_name(pipeline: str, seed: int) -> str:
+    """Name of a training of a pipeline run. The pipeline creates it, the laptop deletes it."""
+    return f"{pipeline}-s{seed}"
+
+
 def detection_args(
-    model: str, epochs: int, seed: int, experiment: str, tags: dict[str, str] | None = None
+    model: str, epochs: int, seed: int, experiment: str, tags: dict[str, str] | None = None,
+    *, flywheel: tuple[str, str] | None = None,
 ) -> list[str]:
-    """Arguments of ``scripts/train_detection.py`` inside the pod.
+    """Arguments of ``scripts/train_detection.py`` inside the pod. ``flywheel``: run id and sha256 of a manifest.
 
     ``--no-cache`` and two loader workers: the disk cache (~9.8 GB) and more workers do not fit the laptop.
     """
     args = ["--models", model, "--weights-dir", "/apcl-data/weights", "--yolo-out", "/work/yolo_3dop"]
     args += ["--epochs", str(epochs), "--seed", str(seed), "--workers", "2", "--no-cache"]
     args += ["--experiment", experiment]
+    if flywheel:
+        args += ["--flywheel-run", flywheel[0], "--flywheel-sha256", flywheel[1]]
     for key, value in (tags or {}).items():
         args += ["--tag", f"{key}={value}"]
     return args

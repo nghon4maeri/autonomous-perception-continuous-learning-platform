@@ -194,15 +194,14 @@ def dataset_mount(data_root: Path, out: Path) -> Iterator[None]:
             print(f"error: {e}\nStop it by hand: docker stop {DATA_SERVER}", file=sys.stderr)
 
 
-def apply_mlflow_secret(password: str) -> None:
-    secret = {
-        "apiVersion": "v1",
-        "kind": "Secret",
-        "metadata": {"name": SECRET, "namespace": NAMESPACE},
-        "stringData": {"username": "apcl-trainer", "password": password},
-    }
-    # Server-side: a client-side apply would copy the password into an annotation.
-    kubectl("apply", "--server-side", "--force-conflicts", "-f", "-", stdin=json.dumps(secret))
+def apply_object(obj: dict[str, Any]) -> None:
+    # Server-side: a client-side apply would copy the content, for example a password, into an annotation.
+    kubectl("apply", "--server-side", "--force-conflicts", "-f", "-", stdin=json.dumps(obj))
+
+
+def apply_secret(namespace: str, name: str, data: dict[str, str]) -> None:
+    metadata = {"name": name, "namespace": namespace}
+    apply_object({"apiVersion": "v1", "kind": "Secret", "metadata": metadata, "stringData": data})
 
 
 def watch(name: str, min_available: int, out: Path) -> tuple[str, list[dict[str, Any]]]:
@@ -283,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     kills_before = oom_kills()
     if kills_before is None:
         raise RuntimeError("the minikube node does not answer")
-    apply_mlflow_secret(password)
+    apply_secret(NAMESPACE, SECRET, {"username": "apcl-trainer", "password": password})
     with dataset_mount(data_root, out):
         try:
             kubectl("create", "-f", "-", stdin=json.dumps(job))

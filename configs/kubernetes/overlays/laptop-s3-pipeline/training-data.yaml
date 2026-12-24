@@ -1,0 +1,24 @@
+# The same read-only directory of the node as overlays/laptop-s3/training-data.yaml. A claim belongs to one namespace,
+# and a volume to one claim, so the pipeline steps need their own pair.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: apcl-training-data-kubeflow
+spec:
+  capacity: {storage: 50Gi} # required field; nothing enforces it for a hostPath
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: kubeflow, name: apcl-training-data} # no other claim may bind it
+  hostPath: {path: /apcl-data, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: apcl-training-data
+  namespace: kubeflow
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: apcl-training-data-kubeflow
+  resources: {requests: {storage: 50Gi}}
