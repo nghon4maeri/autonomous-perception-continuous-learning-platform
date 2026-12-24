@@ -38,11 +38,20 @@ class _FakeKfpClient:
         active: bool = False,
         fail_active: bool = False,
         fail_create: bool | str = False,
+        uncertain_create: bool = False,
+        fail_find: bool = False,
     ) -> None:
         self.active = active
         self.fail_active = fail_active
-        self.fail_create = fail_create
+        self.fail_create = fail_create  # definite refusal: KFP created nothing
+        self.uncertain_create = uncertain_create  # KFP creates the run, then the reply times out
+        self.fail_find = fail_find
         self.created: list[dict[str, Any]] = []
+
+    def find_run_by_name(self, run_name: str) -> str | None:
+        if self.fail_find:
+            raise OSError("port-forward down")
+        return next((c["run_id"] for c in self.created if c["run_name"] == run_name), None)
 
     def has_active_run(self) -> bool:
         if self.fail_active:
@@ -58,8 +67,8 @@ class _FakeKfpClient:
         parameters: dict[str, Any],
     ) -> str:
         if self.fail_create:
-            msg = self.fail_create if isinstance(self.fail_create, str) else "kfp api 503"
-            raise OSError(msg)
+            msg = self.fail_create if isinstance(self.fail_create, str) else "kfp api 400"
+            raise wt.KfpNotSubmittedError(msg)
         run_id = f"kfp-run-{len(self.created) + 1}"
         self.created.append(
             {
@@ -70,6 +79,8 @@ class _FakeKfpClient:
                 "run_id": run_id,
             }
         )
+        if self.uncertain_create:
+            raise TimeoutError("read timed out")
         return run_id
 
 
@@ -618,6 +629,7 @@ def test_skip_decisions_do_not_burn_idempotency_key_and_keep_audit_rows(tmp_path
     assert engine.state_store.has_key(r1.idempotency_key) is True
     assert [a["decision"] for a in engine.state_store.audit_decisions(r1.idempotency_key)] == [
         "skipped_active_run",
+        "submitting",
         "triggered",
     ]
 
@@ -641,6 +653,7 @@ def test_skip_decisions_do_not_burn_idempotency_key_and_keep_audit_rows(tmp_path
     assert [a["decision"] for a in engine.state_store.audit_decisions(rb1.idempotency_key)] == [
         "skipped_cooldown",
         "skipped_daily_cap",
+        "submitting",
         "triggered",
     ]
     assert len(kfp.created) == 2
@@ -654,7 +667,7 @@ def test_crash_window_submitting_row_and_startup_reconciliation(
     def _fail_record(**_kwargs: Any) -> None:
         raise sqlite3.OperationalError("database or disk is full")
 
-    monkeypatch.setattr(engine.state_store, "record_decision", _fail_record)
+    monkeypatch.setattr(engine.state_store, "complete_submission", _fail_record)
 
     srv = wt.make_server("127.0.0.1", 0, engine)
     port = srv.server_address[1]
@@ -700,7 +713,7 @@ def test_crash_window_submitting_row_and_startup_reconciliation(
         rec.levelno == logging.ERROR and "submitting" in rec.getMessage() and key in rec.getMessage()
         for rec in caplog.records
     )
-    kfp2 = _FakeKfpClient()
+    kfp2 = kfp  # the same KFP: it holds the run created before the crash
     restarted_engine = wt.RetrainTriggerEngine(
         state_store=restarted_store,
         kfp_client=kfp2,
@@ -715,9 +728,13 @@ def test_crash_window_submitting_row_and_startup_reconciliation(
         clock=lambda: 1_797_847_300.0,
         drift_run_lookup=lambda _ts: "unresolved",
     )
+    assert restarted_engine.reconcile() == {key: "triggered"}
     r_dup = restarted_engine.handle_payload(_alert_payload())[0]
     assert r_dup.decision == "skipped_duplicate"
-    assert kfp2.created == []
+    assert len(kfp.created) == 1
+    audit = restarted_store.audit_decisions(key)
+    assert [a["decision"] for a in audit] == ["submitting", "triggered"]
+    assert audit[-1]["kfp_run_id"] == "kfp-run-1"
 
 
 def test_kfp_http_client_disables_proxy_refuses_redirects_and_caps_response(monkeypatch):
@@ -927,7 +944,7 @@ def test_main_sets_umask_077_and_creates_state_dir_0700(tmp_path: Path, monkeypa
             pass
 
     try:
-        monkeypatch.setattr(wt, "make_server", lambda _h, _p, _e: _DummyServer())
+        monkeypatch.setattr(wt, "make_server", lambda _h, _p, _e, **_kw: _DummyServer())
         monkeypatch.setattr(wt.signal, "signal", lambda *_a, **_kw: None)
         db_path = tmp_path / "nested" / "state_dir" / "state.db"
         rc = wt.main(
@@ -957,3 +974,301 @@ def test_main_sets_umask_077_and_creates_state_dir_0700(tmp_path: Path, monkeypa
         assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
     finally:
         os.umask(old_umask)
+
+
+# --------------------------------------------------------------------------- T-10 hardening
+
+TOKEN = "t" * 40
+
+
+def _post(port: int, body: bytes, headers: dict[str, str]) -> tuple[int, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("POST", "/webhook/retrain", body=body, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode()
+    finally:
+        conn.close()
+
+
+def test_auth_header_required_when_token_set(tmp_path: Path):
+    engine, _, _ = _make_engine(tmp_path)
+    srv = wt.make_server("127.0.0.1", 0, engine, auth_token=TOKEN)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        body = json.dumps(_alert_payload()).encode()
+        ctype = {"Content-Type": "application/json"}
+        assert _post(port, body, ctype)[0] == 401
+        assert _post(port, body, {**ctype, "Authorization": "Bearer wrong"})[0] == 401
+        assert _post(port, body, {**ctype, "Authorization": TOKEN})[0] == 401  # no scheme
+        status, text = _post(port, body, {**ctype, "Authorization": f"Bearer {TOKEN}"})
+        assert status == 200 and json.loads(text)["results"][0]["decision"] == "dry_run"
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/healthz")
+        assert conn.getresponse().status == 200  # liveness stays open
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=5)
+    # rejected requests never reached the engine
+    assert [a["decision"] for a in engine.state_store.audit_decisions()] == ["dry_run"]
+
+
+def test_load_auth_token_checks_mode_and_length(tmp_path: Path):
+    f = tmp_path / "token"
+    f.write_text(TOKEN + "\n")
+    f.chmod(0o644)
+    with pytest.raises(ValueError, match="0600"):
+        wt.load_auth_token(f)
+    f.chmod(0o600)
+    assert wt.load_auth_token(f) == TOKEN
+    f.write_text("short")
+    with pytest.raises(ValueError, match=">= 32"):
+        wt.load_auth_token(f)
+
+
+def test_cli_live_requires_auth_token_file(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    base = ["--state-db", str(tmp_path / "s.db"), "--pipeline-id", "p", "--pipeline-version-id",
+            "v", "--dataset", "kitti", "--split", "train", "--mlflow-uri", "http://127.0.0.1:5000"]
+    with pytest.raises(SystemExit) as e:
+        wt.parse_args([*base, "--live"])
+    assert e.value.code == 2 and "--auth-token-file" in capsys.readouterr().err
+    tok = tmp_path / "token"
+    tok.write_text(TOKEN)
+    tok.chmod(0o600)
+    args = wt.parse_args([*base, "--live", "--auth-token-file", str(tok)])
+    assert args.auth_token == TOKEN and args.dry_run is False
+
+
+def test_uncertain_create_keeps_guard_and_retry_reconciles_existing_run(tmp_path: Path):
+    kfp = _FakeKfpClient(uncertain_create=True)
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
+    r1 = engine.handle_payload(_alert_payload())[0]
+    assert r1.decision == "error_kfp_submit_uncertain"
+    key = r1.idempotency_key
+    assert engine.state_store.key_decision(key) == "submitting"
+    # M2: the live accepted_runs row was written with the guard -> cooldown/cap already hold
+    assert engine.state_store.last_accepted_at() is not None
+    assert engine.state_store.count_accepted_on_day("2026-12-21") == 1
+    # Alertmanager retries: reconciliation finds the run KFP did create -> no second submit
+    kfp.uncertain_create = False
+    r2 = engine.handle_payload(_alert_payload())[0]
+    assert r2.decision == "skipped_duplicate"
+    assert len(kfp.created) == 1
+    assert engine.state_store.key_decision(key) == "triggered"
+    assert engine.state_store.count_accepted_on_day("2026-12-21") == 1
+    assert kfp.created[0]["run_name"] == wt.run_name_for(key)
+
+
+def test_uncertain_create_without_run_is_cleared_and_resubmitted(tmp_path: Path):
+    kfp = _FakeKfpClient(uncertain_create=True)
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
+    key = engine.handle_payload(_alert_payload())[0].idempotency_key
+    kfp.created.clear()  # KFP never stored the run
+    kfp.uncertain_create = False
+    r2 = engine.handle_payload(_alert_payload())[0]
+    assert r2.decision == "triggered" and len(kfp.created) == 1
+    decisions = [a["decision"] for a in engine.state_store.audit_decisions(key)]
+    assert decisions == ["submitting", "error_kfp_submit_uncertain", "reconciled_not_found",
+                         "submitting", "triggered"]
+    assert engine.state_store.count_accepted_on_day("2026-12-21") == 1
+
+
+def test_reconcile_keeps_guard_when_kfp_unreachable(tmp_path: Path):
+    kfp = _FakeKfpClient(uncertain_create=True)
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
+    key = engine.handle_payload(_alert_payload())[0].idempotency_key
+    kfp.uncertain_create, kfp.fail_find = False, True
+    assert engine.reconcile() == {key: "unknown"}
+    assert engine.handle_payload(_alert_payload())[0].decision == "skipped_duplicate"
+    assert len(kfp.created) == 1
+
+
+def test_definite_refusal_clears_guard_and_accepted_row(tmp_path: Path):
+    kfp = _FakeKfpClient(fail_create=True)
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
+    r = engine.handle_payload(_alert_payload())[0]
+    assert r.decision == "error_kfp_submit"
+    assert engine.state_store.key_decision(r.idempotency_key) is None
+    assert engine.state_store.last_accepted_at() is None
+
+
+def test_dry_run_keys_do_not_block_live_engine(tmp_path: Path):
+    dry, _, db = _make_engine(tmp_path, dry_run=True)
+    assert dry.handle_payload(_alert_payload())[0].decision == "dry_run"
+    assert dry.handle_payload(_alert_payload())[0].decision == "skipped_duplicate"
+    live, kfp, _ = _make_engine(tmp_path, dry_run=False)  # same state DB
+    assert live.handle_payload(_alert_payload())[0].decision == "triggered"
+    assert len(kfp.created) == 1
+
+
+def test_repeated_skip_is_recorded_once(tmp_path: Path):
+    now = [1_797_847_200.0]
+    engine, kfp, _ = _make_engine(tmp_path, dry_run=False, cooldown_s=3600.0, max_runs_per_day=5,
+                                  now_box=now)
+    assert engine.handle_payload(_alert_payload(fingerprint="first001"))[0].decision == "triggered"
+    alert = _alert_payload(fingerprint="again001", starts_at="2026-12-21T10:05:00Z")
+    now[0] += 300.0
+    r1 = engine.handle_payload(alert)[0]
+    now[0] += 300.0
+    r2 = engine.handle_payload(alert)[0]  # Alertmanager repeat
+    assert r1.decision == r2.decision == "skipped_cooldown"
+    assert r1.mlflow_run_id is not None and r2.mlflow_run_id is None
+    assert [a["decision"] for a in engine.state_store.audit_decisions(r1.idempotency_key)] == [
+        "skipped_cooldown"]
+    assert engine.state_store.audit_decisions(r1.idempotency_key)[0]["mlflow_run_id"] == (
+        r1.mlflow_run_id)
+
+
+def test_kfp_unavailable_is_audited(tmp_path: Path):
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=_FakeKfpClient(fail_active=True))
+    r = engine.handle_payload(_alert_payload())[0]
+    assert r.decision == "error_kfp_unavailable"
+    assert [a["decision"] for a in engine.state_store.audit_decisions()] == [
+        "error_kfp_unavailable"]
+
+
+def test_mlflow_logging_happens_outside_the_engine_lock(tmp_path: Path, monkeypatch):
+    engine, _, _ = _make_engine(tmp_path)
+    held: list[bool] = []
+
+    def spy(*_a, **_k):
+        held.append(engine._lock.locked())
+        return "run-x"
+
+    monkeypatch.setattr(engine, "_log_decision", spy)
+    r = engine.handle_payload(_alert_payload())[0]
+    assert r.mlflow_run_id == "run-x" and held == [False]
+
+
+def test_sqlite_connections_are_closed(tmp_path: Path, monkeypatch):
+    opened: list[Any] = []
+    real = wt.sqlite3.connect
+
+    class _Tracked:
+        def __init__(self, conn):
+            self._c, self.closed = conn, False
+            opened.append(self)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+        def __enter__(self):
+            return self._c.__enter__()
+
+        def __exit__(self, *exc):
+            return self._c.__exit__(*exc)
+
+        def close(self):
+            self.closed = True
+            self._c.close()
+
+    monkeypatch.setattr(wt.sqlite3, "connect", lambda *a, **k: _Tracked(real(*a, **k)))
+    engine, _, _ = _make_engine(tmp_path)
+    engine.handle_payload(_alert_payload())
+    assert opened and all(c.closed for c in opened)
+
+
+def test_existing_state_dir_is_tightened_and_home_refused(tmp_path: Path, monkeypatch):
+    d = tmp_path / "state"
+    d.mkdir(mode=0o755)
+    d.chmod(0o755)
+    wt.TriggerStateStore(d / "s.db")
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+    home = tmp_path / "home"
+    home.mkdir()
+    home.chmod(0o755)
+    monkeypatch.setattr(wt.Path, "home", staticmethod(lambda: home))
+    with pytest.raises(ValueError, match="dedicated"):
+        wt.TriggerStateStore(home / "s.db")
+
+
+def _stub_kfp(handler_post_code: int | None = None, runs: list[dict] | None = None,
+              health_code: int = 200):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen: dict[str, Any] = {"queries": []}
+
+    class H(BaseHTTPRequestHandler):
+        def _send(self, code: int, obj: dict[str, Any]) -> None:
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/apis/v2beta1/healthz":
+                self._send(health_code, {})
+            else:
+                seen["queries"].append(self.path)
+                self._send(200, {"runs": runs or []})
+
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            code = handler_post_code or 200
+            self._send(code, {"run_id": "r-1"} if code == 200 else {"error": "x"})
+
+        def log_message(self, *a: Any) -> None:
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+@pytest.mark.parametrize("code, definite", [(400, True), (409, True), (500, False), (503, False)])
+def test_kfp_http_client_classifies_create_run_failures(code, definite):
+    srv, _ = _stub_kfp(handler_post_code=code)
+    try:
+        client = wt.KfpHttpClient(f"http://127.0.0.1:{srv.server_address[1]}")
+        with pytest.raises(Exception) as e:
+            client.create_run(pipeline_id="p", pipeline_version_id="v", run_name="n",
+                              parameters={})
+        assert isinstance(e.value, wt.KfpNotSubmittedError) is definite
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_kfp_http_client_health_failure_and_refused_connection_are_definite():
+    srv, _ = _stub_kfp(health_code=503)
+    try:
+        client = wt.KfpHttpClient(f"http://127.0.0.1:{srv.server_address[1]}")
+        with pytest.raises(wt.KfpNotSubmittedError):
+            client.create_run(pipeline_id="p", pipeline_version_id="v", run_name="n",
+                              parameters={})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    import socket
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()  # nothing listens here
+    with pytest.raises(wt.KfpNotSubmittedError):
+        wt.KfpHttpClient(f"http://127.0.0.1:{port}").create_run(
+            pipeline_id="p", pipeline_version_id="v", run_name="n", parameters={})
+
+
+def test_kfp_http_client_find_run_by_name_filters_and_rechecks():
+    import urllib.parse as up
+
+    srv, seen = _stub_kfp(runs=[{"display_name": "other", "run_id": "x"},
+                                {"display_name": "apcl-retrain-abc", "run_id": "r-9"}])
+    try:
+        client = wt.KfpHttpClient(f"http://127.0.0.1:{srv.server_address[1]}")
+        assert client.find_run_by_name("apcl-retrain-abc") == "r-9"
+        assert client.find_run_by_name("missing") is None
+        flt = json.loads(up.parse_qs(up.urlparse(seen["queries"][0]).query)["filter"][0])
+        assert flt["predicates"][0] == {"key": "display_name", "operation": "EQUALS",
+                                        "string_value": "apcl-retrain-abc"}
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -6,9 +6,10 @@ and talks to Kubeflow Pipelines v2 over a local ``kubectl port-forward`` (loopba
 Security & policy invariants:
 - Single-instance only (``threading.Lock`` is per process). On a laptop this trigger is NOT a
   full security enforcement boundary because ``kubectl port-forward`` is reachable by any local
-  process; start port-forward on demand with ``--address 127.0.0.1``, and require a shared-secret
-  authorization header (Alertmanager ``http_config.authorization`` with ``credentials_file``)
-  before enabling ``--live``.
+  process; start port-forward on demand with ``--address 127.0.0.1``.
+- ``--auth-token-file`` (mode 0600, >= 32 chars): ``POST`` needs ``Authorization: Bearer <token>``
+  (Alertmanager ``http_config.authorization.credentials_file``); ``--live`` refuses to start
+  without it.
 - The trigger is pinned at startup to ONE ``(pipeline_id, pipeline_version_id)`` and a fixed
   parameter dictionary. Alert labels are treated as untrusted data and NEVER override pipeline
   identity or training parameters.
@@ -23,8 +24,12 @@ Security & policy invariants:
   2. skip without queueing if a KFP run is active (logged to MLflow),
   3. cooldown (default 24 h) and daily cap (default 1 run / UTC day) counting live runs only
      (``dry_run = 0``),
-  4. crash-safe two-phase submission (``submitting`` row before ``create_run``, startup
-     reconciliation).
+  4. crash-safe two-phase submission: one transaction writes the ``submitting`` guard and the
+     live ``accepted_runs`` row before ``create_run``; the guard is cleared only when KFP
+     definitely created nothing (``KfpNotSubmittedError``), otherwise it is reconciled against
+     KFP by the deterministic run name (:func:`run_name_for`) on retry and at startup,
+  5. dry-run keys never block a live engine; a skip is audited/logged once per (key, decision);
+     MLflow writes happen outside the engine lock.
 - ``dry_run=True`` by default: records every decision in MLflow (``apcl/track-c/retrain-trigger``)
   without submitting any KFP run until ``--live`` is explicitly enabled after C8 sensitivity study.
 - Provenance: looks up the latest confirmed ``state=drift`` run in MLflow only after local
@@ -34,6 +39,10 @@ Security & policy invariants:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import dataclasses
+import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -47,7 +56,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +78,7 @@ REQUEST_TIMEOUT_S = 10.0
 DEFAULT_COOLDOWN_S = 86_400.0
 DEFAULT_MAX_RUNS_PER_DAY = 1
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MIN_AUTH_TOKEN_LEN = 32
 
 _FINGERPRINT_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _COLUMN_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -82,6 +92,17 @@ class PayloadTooManyAlertsError(ValueError):
     """Raised when an incoming Alertmanager payload exceeds ``MAX_ALERTS_PER_PAYLOAD``."""
 
 
+class KfpNotSubmittedError(RuntimeError):
+    """KFP definitely did NOT create a run (health check failed, connection refused, or the API
+    refused the request with 4xx). Any other ``create_run`` failure (timeout, 5xx, unreadable
+    response) leaves the outcome unknown and keeps the submission guard."""
+
+
+def run_name_for(idempotency_key: str) -> str:
+    """Deterministic KFP display name for one idempotency key (used to reconcile)."""
+    return "apcl-retrain-" + hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:20]
+
+
 class KfpClient(Protocol):
     def has_active_run(self) -> bool: ...
 
@@ -93,6 +114,8 @@ class KfpClient(Protocol):
         run_name: str,
         parameters: dict[str, Any],
     ) -> str: ...
+
+    def find_run_by_name(self, run_name: str) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -196,7 +219,7 @@ class TriggerStateStore:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _secure_state_dir(self.db_path.parent)
         with self._connect() as conn:
             conn.executescript(
                 """
@@ -229,47 +252,92 @@ class TriggerStateStore:
         self.db_path.chmod(0o600)
         self.reconcile_submitting()
 
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path), timeout=10.0)
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """One transaction per block; the connection is always closed (``with conn`` alone only
+        commits)."""
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _audit(
+        conn: sqlite3.Connection,
+        *,
+        now: float,
+        key: str,
+        decision: str,
+        kfp_run_id: str | None,
+        mlflow_run_id: str | None,
+        dry_run: bool,
+    ) -> int:
+        cur = conn.execute(
+            """
+            INSERT INTO decision_audit
+                (recorded_at, idempotency_key, decision, kfp_run_id, mlflow_run_id, dry_run)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (now, key, decision, kfp_run_id, mlflow_run_id, int(dry_run)),
+        )
+        return int(cur.lastrowid)
 
     def reconcile_submitting(self) -> list[str]:
-        """Log and return any leftover 'submitting' keys from a prior crash.
+        """Log and return leftover 'submitting' keys (crash or unknown ``create_run`` outcome).
 
-        Leftover rows remain in ``seen_keys`` so ``has_key()`` blocks duplicate
-        submissions until an operator verifies KFP state.
+        They keep blocking their key until ``RetrainTriggerEngine.reconcile`` resolves them
+        against KFP by the deterministic run name (:func:`run_name_for`).
         """
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT idempotency_key, seen_at FROM seen_keys "
-                "WHERE decision = 'submitting' ORDER BY seen_at ASC"
-            ).fetchall()
-        keys: list[str] = []
-        for key, seen_at in rows:
-            key_str = str(key)
-            keys.append(key_str)
+        keys = self.submitting_keys()
+        for key in keys:
             logger.error(
-                "Startup reconciliation found leftover 'submitting' row for key=%s "
-                "(started_at=%.3f); blocking new submissions for this key",
-                key_str,
-                float(seen_at),
+                "Startup reconciliation found leftover 'submitting' row for key=%s; "
+                "blocking new submissions for this key until reconciled with KFP",
+                key,
             )
         return keys
 
-    def has_key(self, idempotency_key: str) -> bool:
+    def submitting_keys(self) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT idempotency_key FROM seen_keys "
+                "WHERE decision = 'submitting' ORDER BY seen_at ASC"
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def key_decision(self, idempotency_key: str, *, include_dry_run: bool = True) -> str | None:
+        """Blocking decision for ``idempotency_key`` (``triggered``/``submitting`` and, when
+        ``include_dry_run``, ``dry_run``), else None. A live engine passes
+        ``include_dry_run=False`` so keys burned in dry-run mode do not block real runs."""
+        blocking = ("triggered", "submitting", "dry_run") if include_dry_run else (
+            "triggered", "submitting")
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT 1 FROM seen_keys WHERE idempotency_key = ? "
-                "AND decision IN ('triggered', 'dry_run', 'submitting')",
-                (idempotency_key,),
+                "SELECT decision FROM seen_keys WHERE idempotency_key = ? "
+                f"AND decision IN ({','.join('?' * len(blocking))})",
+                (idempotency_key, *blocking),
             ).fetchone()
-            return row is not None
+        return str(row[0]) if row else None
+
+    def has_key(self, idempotency_key: str, *, include_dry_run: bool = True) -> bool:
+        return self.key_decision(idempotency_key, include_dry_run=include_dry_run) is not None
+
+    def has_audit(self, idempotency_key: str, decision: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM decision_audit WHERE idempotency_key = ? AND decision = ? LIMIT 1",
+                (idempotency_key, decision),
+            ).fetchone()
+        return row is not None
 
     def last_accepted_at(self) -> float | None:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT MAX(triggered_at) FROM accepted_runs WHERE dry_run = 0"
             ).fetchone()
-            return float(row[0]) if row and row[0] is not None else None
+        return float(row[0]) if row and row[0] is not None else None
 
     def count_accepted_on_day(self, utc_day: str) -> int:
         with self._connect() as conn:
@@ -277,10 +345,13 @@ class TriggerStateStore:
                 "SELECT COUNT(*) FROM accepted_runs WHERE utc_day = ? AND dry_run = 0",
                 (utc_day,),
             ).fetchone()
-            return int(row[0]) if row else 0
+        return int(row[0]) if row else 0
 
     def begin_submission(self, *, idempotency_key: str, now: float) -> None:
-        """Persist an in-flight 'submitting' row before calling KFP ``create_run``."""
+        """One transaction before KFP ``create_run``: the 'submitting' guard row, the live
+        ``accepted_runs`` row (so cooldown/daily cap hold even if the final write fails) and an
+        audit row."""
+        utc_day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -290,12 +361,43 @@ class TriggerStateStore:
                 """,
                 (idempotency_key, now),
             )
+            conn.execute(
+                """
+                INSERT INTO accepted_runs
+                    (triggered_at, utc_day, idempotency_key, kfp_run_id, dry_run)
+                VALUES (?, ?, ?, NULL, 0)
+                """,
+                (now, utc_day, idempotency_key),
+            )
+            self._audit(conn, now=now, key=idempotency_key, decision="submitting",
+                        kfp_run_id=None, mlflow_run_id=None, dry_run=False)
+
+    def complete_submission(self, *, idempotency_key: str, now: float, kfp_run_id: str) -> int:
+        """Mark a submitted key ``triggered`` with its KFP run id; returns the audit row id."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE seen_keys SET decision = 'triggered', kfp_run_id = ?, seen_at = ? "
+                "WHERE idempotency_key = ?",
+                (kfp_run_id, now, idempotency_key),
+            )
+            conn.execute(
+                "UPDATE accepted_runs SET kfp_run_id = ? "
+                "WHERE idempotency_key = ? AND dry_run = 0 AND kfp_run_id IS NULL",
+                (kfp_run_id, idempotency_key),
+            )
+            return self._audit(conn, now=now, key=idempotency_key, decision="triggered",
+                               kfp_run_id=kfp_run_id, mlflow_run_id=None, dry_run=False)
 
     def clear_submission(self, *, idempotency_key: str) -> None:
-        """Clear a 'submitting' row when KFP ``create_run`` fails before acceptance."""
+        """Undo :meth:`begin_submission` once KFP definitely did not create the run."""
         with self._connect() as conn:
             conn.execute(
                 "DELETE FROM seen_keys WHERE idempotency_key = ? AND decision = 'submitting'",
+                (idempotency_key,),
+            )
+            conn.execute(
+                "DELETE FROM accepted_runs "
+                "WHERE idempotency_key = ? AND dry_run = 0 AND kfp_run_id IS NULL",
                 (idempotency_key,),
             )
 
@@ -309,17 +411,13 @@ class TriggerStateStore:
         mlflow_run_id: str | None,
         accepted: bool,
         dry_run: bool,
-    ) -> None:
+    ) -> int:
+        """Audit a decision (terminal ones also burn the key); returns the audit row id."""
         utc_day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO decision_audit
-                    (recorded_at, idempotency_key, decision, kfp_run_id, mlflow_run_id, dry_run)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (now, idempotency_key, decision, kfp_run_id, mlflow_run_id, int(dry_run)),
-            )
+            audit_id = self._audit(conn, now=now, key=idempotency_key, decision=decision,
+                                   kfp_run_id=kfp_run_id, mlflow_run_id=mlflow_run_id,
+                                   dry_run=dry_run)
             if decision in _TERMINAL_DECISIONS:
                 conn.execute(
                     """
@@ -338,6 +436,25 @@ class TriggerStateStore:
                     """,
                     (now, utc_day, idempotency_key, kfp_run_id, int(dry_run)),
                 )
+        return audit_id
+
+    def set_mlflow_run_id(self, audit_id: int, mlflow_run_id: str) -> None:
+        """Attach the MLflow run id (logged after the lock is released) to an audit row and to
+        the matching ``seen_keys`` row."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT idempotency_key, decision FROM decision_audit WHERE id = ?", (audit_id,)
+            ).fetchone()
+            if row is None:
+                return
+            conn.execute(
+                "UPDATE decision_audit SET mlflow_run_id = ? WHERE id = ?",
+                (mlflow_run_id, audit_id),
+            )
+            conn.execute(
+                "UPDATE seen_keys SET mlflow_run_id = ? WHERE idempotency_key = ? AND decision = ?",
+                (mlflow_run_id, row[0], row[1]),
+            )
 
     def audit_decisions(self, idempotency_key: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -364,6 +481,24 @@ class TriggerStateStore:
             }
             for r in rows
         ]
+
+
+def _secure_state_dir(path: Path) -> None:
+    """Create the state dir 0700, or tighten an existing one we own. Refuses a dir owned by
+    another user and the home/root dir (chmod there would break other software): use a
+    dedicated directory."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = path.stat()
+    if st.st_uid != os.getuid():
+        raise ValueError(f"state dir {path} is not owned by the current user")
+    if st.st_mode & 0o077:
+        resolved = path.resolve()
+        if resolved in (Path.home().resolve(), Path("/")):
+            raise ValueError(
+                f"state dir {path} is group/world accessible; use a dedicated directory"
+            )
+        logger.warning("state dir %s had mode %o; tightening to 0700", path, st.st_mode & 0o777)
+        path.chmod(0o700)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -420,6 +555,22 @@ class KfpHttpClient:
     def healthz(self) -> None:
         self._request("GET", "/apis/v2beta1/healthz")
 
+    def find_run_by_name(self, run_name: str) -> str | None:
+        """Run id of the run whose ``display_name`` equals ``run_name``, else None.
+
+        Uses the v2beta1 ``filter`` (JSON predicate, EQUALS on display_name) and re-checks the
+        name client-side. Not yet exercised against a live KFP (not installed): verify before
+        ``--live``.
+        """
+        flt = json.dumps({"predicates": [
+            {"key": "display_name", "operation": "EQUALS", "string_value": run_name}]})
+        query = urllib.parse.urlencode({"filter": flt, "page_size": "5"})
+        data = self._request("GET", f"/apis/v2beta1/runs?{query}")
+        for run in data.get("runs") or []:
+            if run.get("display_name") == run_name and isinstance(run.get("run_id"), str):
+                return run["run_id"]
+        return None
+
     def has_active_run(self) -> bool:
         self.healthz()
         data = self._request("GET", "/apis/v2beta1/runs?page_size=20&sort_by=created_at%20desc")
@@ -434,7 +585,10 @@ class KfpHttpClient:
         run_name: str,
         parameters: dict[str, Any],
     ) -> str:
-        self.healthz()
+        try:
+            self.healthz()
+        except Exception as exc:  # nothing was sent: safe to clear the guard
+            raise KfpNotSubmittedError(f"KFP health check failed: {exc}") from exc
         payload = {
             "display_name": run_name,
             "pipeline_version_reference": {
@@ -443,7 +597,16 @@ class KfpHttpClient:
             },
             "runtime_config": {"parameters": parameters},
         }
-        resp = self._request("POST", "/apis/v2beta1/runs", body=payload)
+        try:
+            resp = self._request("POST", "/apis/v2beta1/runs", body=payload)
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500:  # refused by the API: no run created
+                raise KfpNotSubmittedError(f"KFP refused create_run ({exc.code})") from exc
+            raise  # 5xx: the run may exist
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, ConnectionRefusedError):
+                raise KfpNotSubmittedError("KFP connection refused") from exc
+            raise  # timeout / reset mid-request: outcome unknown
         run_id = resp.get("run_id")
         if not isinstance(run_id, str) or not run_id:
             raise RuntimeError(f"KFP create_run returned no run_id: {resp!r}")
@@ -482,6 +645,17 @@ def resolve_drift_report_run_id(
             "MLflow drift_report_run_id lookup failed; using 'unresolved'", exc_info=True
         )
     return "unresolved"
+
+
+@dataclass(frozen=True)
+class _PendingLog:
+    """MLflow write deferred until the engine lock is released."""
+
+    audit_id: int | None
+    decision: str
+    kfp_run_id: str | None
+    detail: str
+    lookup: bool  # resolve drift_report_run_id first (only for dry_run / submissions)
 
 
 class RetrainTriggerEngine:
@@ -570,222 +744,174 @@ class RetrainTriggerEngine:
             logger.exception("failed to log trigger decision %s to MLflow", decision)
             return None
 
+    def _skip(self, alert: ParsedDriftAlert, now: float, decision: str, detail: str,
+              public_reason: str) -> tuple[TriggerResult, _PendingLog | None]:
+        """Audit + MLflow for a skip, once per (key, decision): Alertmanager re-sends the same
+        alert every ``repeat_interval`` and must not grow the audit table or MLflow."""
+        key = alert.idempotency_key
+        if self.state_store.has_audit(key, decision):
+            return TriggerResult(decision=decision, idempotency_key=key,
+                                 reason=f"{public_reason} (already recorded)"), None
+        audit_id = self.state_store.record_decision(
+            idempotency_key=key, now=now, decision=decision, kfp_run_id=None,
+            mlflow_run_id=None, accepted=False, dry_run=self.dry_run,
+        )
+        return (TriggerResult(decision=decision, idempotency_key=key, reason=public_reason),
+                _PendingLog(audit_id, decision, None, detail, lookup=False))
+
+    def _error(self, alert: ParsedDriftAlert, now: float, decision: str, detail: str,
+               public_reason: str) -> tuple[TriggerResult, _PendingLog]:
+        audit_id = self.state_store.record_decision(
+            idempotency_key=alert.idempotency_key, now=now, decision=decision, kfp_run_id=None,
+            mlflow_run_id=None, accepted=False, dry_run=self.dry_run,
+        )
+        return (TriggerResult(decision=decision, idempotency_key=alert.idempotency_key,
+                              reason=public_reason),
+                _PendingLog(audit_id, decision, None, detail, lookup=decision.startswith(
+                    "error_kfp_submit")))
+
+    def reconcile_key(self, idempotency_key: str) -> str:
+        """Resolve a 'submitting' key against KFP by its deterministic run name.
+
+        Returns ``triggered`` (run found: completed), ``cleared`` (KFP has no such run: guard
+        removed so a retry may submit) or ``unknown`` (KFP unreachable: guard kept).
+        """
+        name = run_name_for(idempotency_key)
+        try:
+            run_id = self.kfp_client.find_run_by_name(name)
+        except Exception as exc:
+            logger.warning("cannot reconcile %s with KFP (%s); keeping the guard",
+                           idempotency_key, exc)
+            return "unknown"
+        now = self.clock()
+        if run_id:
+            self.state_store.complete_submission(idempotency_key=idempotency_key, now=now,
+                                                 kfp_run_id=run_id)
+            logger.info("reconciled %s: KFP run %s exists", idempotency_key, run_id)
+            return "triggered"
+        self.state_store.clear_submission(idempotency_key=idempotency_key)
+        self.state_store.record_decision(
+            idempotency_key=idempotency_key, now=now, decision="reconciled_not_found",
+            kfp_run_id=None, mlflow_run_id=None, accepted=False, dry_run=False,
+        )
+        logger.warning("reconciled %s: no KFP run named %s; guard cleared", idempotency_key, name)
+        return "cleared"
+
+    def reconcile(self) -> dict[str, str]:
+        """Startup reconciliation of every leftover 'submitting' key (live mode only)."""
+        if self.dry_run:
+            return {}
+        with self._lock:
+            return {k: self.reconcile_key(k) for k in self.state_store.submitting_keys()}
+
     def handle_alert(self, raw_alert: Any) -> TriggerResult:
         alert = parse_drift_alert(raw_alert, now=self.clock())
         if alert is None:
             return TriggerResult(
                 decision="ignored", reason="not a valid firing APCLInputDrift alert"
             )
-
         with self._lock:
-            now = self.clock()
-            key = alert.idempotency_key
-
-            if self.state_store.has_key(key):
-                return TriggerResult(
-                    decision="skipped_duplicate",
-                    idempotency_key=key,
-                    mlflow_run_id=None,
-                    drift_report_run_id=None,
-                    reason="duplicate alert",
-                )
-
-            last_ts = self.state_store.last_accepted_at()
-            if last_ts is not None and (now - last_ts) < self.cooldown_s:
-                detail = f"cooldown active ({now - last_ts:.0f}s < {self.cooldown_s:.0f}s)"
-                mlflow_id = self._log_decision(
-                    alert,
-                    decision="skipped_cooldown",
-                    drift_report_run_id="unresolved",
-                    kfp_run_id=None,
-                    reason=detail,
-                )
-                self.state_store.record_decision(
-                    idempotency_key=key,
-                    now=now,
-                    decision="skipped_cooldown",
-                    kfp_run_id=None,
-                    mlflow_run_id=mlflow_id,
-                    accepted=False,
-                    dry_run=self.dry_run,
-                )
-                return TriggerResult(
-                    decision="skipped_cooldown",
-                    idempotency_key=key,
-                    mlflow_run_id=mlflow_id,
-                    drift_report_run_id=None,
-                    reason="cooldown active",
-                )
-
-            utc_day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
-            day_count = self.state_store.count_accepted_on_day(utc_day)
-            if day_count >= self.max_runs_per_day:
-                detail = f"daily cap reached ({day_count}/{self.max_runs_per_day} on {utc_day})"
-                mlflow_id = self._log_decision(
-                    alert,
-                    decision="skipped_daily_cap",
-                    drift_report_run_id="unresolved",
-                    kfp_run_id=None,
-                    reason=detail,
-                )
-                self.state_store.record_decision(
-                    idempotency_key=key,
-                    now=now,
-                    decision="skipped_daily_cap",
-                    kfp_run_id=None,
-                    mlflow_run_id=mlflow_id,
-                    accepted=False,
-                    dry_run=self.dry_run,
-                )
-                return TriggerResult(
-                    decision="skipped_daily_cap",
-                    idempotency_key=key,
-                    mlflow_run_id=mlflow_id,
-                    drift_report_run_id=None,
-                    reason="daily cap reached",
-                )
-
+            result, pending = self._decide(alert)
+        if pending is None:
+            return result
+        # MLflow (network) outside the lock: the decision and state are already persisted
+        drift_run_id = self.drift_run_lookup(alert.starts_at_ts) if pending.lookup else "unresolved"
+        mlflow_id = self._log_decision(
+            alert, decision=pending.decision, drift_report_run_id=drift_run_id,
+            kfp_run_id=pending.kfp_run_id, reason=pending.detail,
+        )
+        if mlflow_id and pending.audit_id is not None:
             try:
-                active = self.kfp_client.has_active_run()
-            except Exception as exc:
-                if not self.dry_run:
-                    logger.warning("KFP has_active_run failed for %s: %s", key, exc)
-                    mlflow_id = self._log_decision(
-                        alert,
-                        decision="error_kfp_unavailable",
-                        drift_report_run_id="unresolved",
-                        kfp_run_id=None,
-                        reason=str(exc),
-                    )
-                    return TriggerResult(
-                        decision="error_kfp_unavailable",
-                        idempotency_key=key,
-                        mlflow_run_id=mlflow_id,
-                        drift_report_run_id=None,
-                        reason="KFP API unavailable",
-                    )
-                active = False
-
-            if active:
-                mlflow_id = self._log_decision(
-                    alert,
-                    decision="skipped_active_run",
-                    drift_report_run_id="unresolved",
-                    kfp_run_id=None,
-                    reason="active KFP run in progress",
-                )
-                self.state_store.record_decision(
-                    idempotency_key=key,
-                    now=now,
-                    decision="skipped_active_run",
-                    kfp_run_id=None,
-                    mlflow_run_id=mlflow_id,
-                    accepted=False,
-                    dry_run=self.dry_run,
-                )
-                return TriggerResult(
-                    decision="skipped_active_run",
-                    idempotency_key=key,
-                    mlflow_run_id=mlflow_id,
-                    drift_report_run_id=None,
-                    reason="active KFP run in progress",
-                )
-
-            drift_run_id = self.drift_run_lookup(alert.starts_at_ts)
-
-            if self.dry_run:
-                mlflow_id = self._log_decision(
-                    alert,
-                    decision="dry_run",
-                    drift_report_run_id=drift_run_id,
-                    kfp_run_id=None,
-                    reason="dry_run enabled; KFP submission suppressed",
-                )
-                self.state_store.record_decision(
-                    idempotency_key=key,
-                    now=now,
-                    decision="dry_run",
-                    kfp_run_id=None,
-                    mlflow_run_id=mlflow_id,
-                    accepted=True,
-                    dry_run=True,
-                )
-                return TriggerResult(
-                    decision="dry_run",
-                    idempotency_key=key,
-                    mlflow_run_id=mlflow_id,
-                    drift_report_run_id=drift_run_id,
-                    reason="submission suppressed",
-                )
-
-            self.state_store.begin_submission(idempotency_key=key, now=now)
-            run_name = f"apcl-retrain-{utc_day}-{alert.fingerprint[:8]}"
-            try:
-                kfp_run_id = self.kfp_client.create_run(
-                    pipeline_id=self.pipeline_id,
-                    pipeline_version_id=self.pipeline_version_id,
-                    run_name=run_name,
-                    parameters=dict(self.fixed_parameters),
-                )
-            except Exception as exc:
-                logger.exception("KFP create_run failed for %s", key)
-                try:
-                    self.state_store.clear_submission(idempotency_key=key)
-                except Exception:
-                    logger.error(
-                        "Failed to clear 'submitting' row for %s after create_run error; "
-                        "leaving lock in place",
-                        key,
-                        exc_info=True,
-                    )
-                mlflow_id = self._log_decision(
-                    alert,
-                    decision="error_kfp_submit",
-                    drift_report_run_id=drift_run_id,
-                    kfp_run_id=None,
-                    reason=str(exc),
-                )
-                return TriggerResult(
-                    decision="error_kfp_submit",
-                    idempotency_key=key,
-                    mlflow_run_id=mlflow_id,
-                    drift_report_run_id=drift_run_id,
-                    reason="KFP submission failed",
-                )
-
-            mlflow_id = self._log_decision(
-                alert,
-                decision="triggered",
-                drift_report_run_id=drift_run_id,
-                kfp_run_id=kfp_run_id,
-                reason="submitted pinned KFP pipeline version",
-            )
-            try:
-                self.state_store.record_decision(
-                    idempotency_key=key,
-                    now=now,
-                    decision="triggered",
-                    kfp_run_id=kfp_run_id,
-                    mlflow_run_id=mlflow_id,
-                    accepted=True,
-                    dry_run=False,
-                )
+                self.state_store.set_mlflow_run_id(pending.audit_id, mlflow_id)
             except Exception:
-                logger.error(
-                    "KFP run %s was accepted for %s but record_decision failed; "
-                    "leaving 'submitting' lock in place and returning success to prevent retry",
-                    kfp_run_id,
-                    key,
-                    exc_info=True,
-                )
-            return TriggerResult(
-                decision="triggered",
-                idempotency_key=key,
-                kfp_run_id=kfp_run_id,
-                mlflow_run_id=mlflow_id,
-                drift_report_run_id=drift_run_id,
-                reason="submitted",
+                logger.error("could not attach MLflow run %s to audit row %s", mlflow_id,
+                             pending.audit_id, exc_info=True)
+        return dataclasses.replace(
+            result, mlflow_run_id=mlflow_id,
+            drift_report_run_id=drift_run_id if pending.lookup else None,
+        )
+
+    def _decide(self, alert: ParsedDriftAlert) -> tuple[TriggerResult, _PendingLog | None]:
+        now = self.clock()
+        key = alert.idempotency_key
+
+        seen = self.state_store.key_decision(key, include_dry_run=self.dry_run)
+        if seen == "submitting" and not self.dry_run:
+            seen = None if self.reconcile_key(key) == "cleared" else "submitting"
+        if seen is not None:
+            return TriggerResult(decision="skipped_duplicate", idempotency_key=key,
+                                 reason="duplicate alert"), None
+
+        last_ts = self.state_store.last_accepted_at()
+        if last_ts is not None and (now - last_ts) < self.cooldown_s:
+            detail = f"cooldown active ({now - last_ts:.0f}s < {self.cooldown_s:.0f}s)"
+            return self._skip(alert, now, "skipped_cooldown", detail, "cooldown active")
+
+        utc_day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
+        day_count = self.state_store.count_accepted_on_day(utc_day)
+        if day_count >= self.max_runs_per_day:
+            detail = f"daily cap reached ({day_count}/{self.max_runs_per_day} on {utc_day})"
+            return self._skip(alert, now, "skipped_daily_cap", detail, "daily cap reached")
+
+        try:
+            active = self.kfp_client.has_active_run()
+        except Exception as exc:
+            if not self.dry_run:
+                logger.warning("KFP has_active_run failed for %s: %s", key, exc)
+                return self._error(alert, now, "error_kfp_unavailable", str(exc),
+                                   "KFP API unavailable")
+            active = False
+        if active:
+            return self._skip(alert, now, "skipped_active_run", "active KFP run in progress",
+                              "active KFP run in progress")
+
+        if self.dry_run:
+            audit_id = self.state_store.record_decision(
+                idempotency_key=key, now=now, decision="dry_run", kfp_run_id=None,
+                mlflow_run_id=None, accepted=True, dry_run=True,
             )
+            return (TriggerResult(decision="dry_run", idempotency_key=key,
+                                  reason="submission suppressed"),
+                    _PendingLog(audit_id, "dry_run", None,
+                                "dry_run enabled; KFP submission suppressed", lookup=True))
+
+        self.state_store.begin_submission(idempotency_key=key, now=now)
+        try:
+            kfp_run_id = self.kfp_client.create_run(
+                pipeline_id=self.pipeline_id,
+                pipeline_version_id=self.pipeline_version_id,
+                run_name=run_name_for(key),
+                parameters=dict(self.fixed_parameters),
+            )
+        except KfpNotSubmittedError as exc:
+            logger.warning("KFP did not create a run for %s: %s", key, exc)
+            try:
+                self.state_store.clear_submission(idempotency_key=key)
+            except Exception:
+                logger.error("failed to clear 'submitting' row for %s; guard stays", key,
+                             exc_info=True)
+            return self._error(alert, now, "error_kfp_submit", str(exc), "KFP submission failed")
+        except Exception as exc:
+            # timeout / 5xx / unreadable reply: the run may exist. Keep the guard; the next
+            # retry (or restart) reconciles by run name instead of submitting twice.
+            logger.exception("KFP create_run outcome unknown for %s; guard kept", key)
+            return self._error(alert, now, "error_kfp_submit_uncertain", str(exc),
+                               "KFP submission outcome unknown")
+
+        audit_id: int | None = None
+        try:
+            audit_id = self.state_store.complete_submission(idempotency_key=key, now=now,
+                                                            kfp_run_id=kfp_run_id)
+        except Exception:
+            logger.error(
+                "KFP run %s was accepted for %s but complete_submission failed; the "
+                "'submitting' guard stays and is reconciled by run name; returning success",
+                kfp_run_id, key, exc_info=True,
+            )
+        return (TriggerResult(decision="triggered", idempotency_key=key, kfp_run_id=kfp_run_id,
+                              reason="submitted"),
+                _PendingLog(audit_id, "triggered", kfp_run_id,
+                            "submitted pinned KFP pipeline version", lookup=True))
 
     def handle_payload(self, payload: Any) -> list[TriggerResult]:
         if not isinstance(payload, dict):
@@ -800,12 +926,34 @@ class RetrainTriggerEngine:
         return [self.handle_alert(a) for a in alerts]
 
 
+def load_auth_token(path: Path) -> str:
+    """Read the shared secret Alertmanager sends as ``Authorization: Bearer <token>``
+    (``http_config.authorization.credentials_file``). The file must be owned by the current user,
+    not group/world accessible, and hold at least ``MIN_AUTH_TOKEN_LEN`` characters."""
+    st = path.stat()
+    if st.st_uid != os.getuid():
+        raise ValueError(f"auth token file {path} is not owned by the current user")
+    if st.st_mode & 0o077:
+        raise ValueError(f"auth token file {path} must be mode 0600 (got {st.st_mode & 0o777:o})")
+    token = path.read_text(encoding="utf-8").strip()
+    if len(token) < MIN_AUTH_TOKEN_LEN or any(c.isspace() for c in token):
+        raise ValueError(
+            f"auth token must be >= {MIN_AUTH_TOKEN_LEN} characters without whitespace"
+        )
+    return token
+
+
 def make_server(
     host: str,
     port: int,
     engine: RetrainTriggerEngine,
+    *,
+    auth_token: str | None = None,
 ) -> ThreadingHTTPServer:
+    """``auth_token`` set: ``POST`` must carry ``Authorization: Bearer <token>`` (401 otherwise,
+    compared in constant time, checked before the body is read). ``GET /healthz`` stays open."""
     allowed_hosts = ALLOWED_HOSTS | {host.strip("[]").lower()}
+    expected_auth = f"Bearer {auth_token}".encode() if auth_token else None
 
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
@@ -831,9 +979,19 @@ def make_server(
             else:
                 self._reply_json(404, {"error": "not found"})
 
+        def _authorized(self) -> bool:
+            if expected_auth is None:
+                return True
+            got = self.headers.get("Authorization", "").encode("utf-8", "replace")
+            return hmac.compare_digest(got, expected_auth)
+
         def do_POST(self) -> None:  # noqa: N802
             if not self._host_allowed():
                 self._reply_json(421, {"error": "Host must be a loopback name"})
+                return
+            if not self._authorized():
+                self.close_connection = True
+                self._reply_json(401, {"error": "unauthorized"})
                 return
             if self.path != WEBHOOK_PATH:
                 self._reply_json(404, {"error": "not found"})
@@ -913,6 +1071,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--cooldown-s", type=float, default=DEFAULT_COOLDOWN_S)
     p.add_argument("--max-runs-per-day", type=int, default=DEFAULT_MAX_RUNS_PER_DAY)
     p.add_argument(
+        "--auth-token-file",
+        type=Path,
+        help="shared secret (mode 0600) Alertmanager sends as 'Authorization: Bearer'; "
+        "required with --live",
+    )
+    p.add_argument(
         "--live",
         action="store_true",
         help="actually submit KFP runs (default is dry_run=True until C8 sensitivity is complete)",
@@ -922,6 +1086,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     if not _is_loopback_host(args.host):
         p.error("--host must be a loopback address")
+    args.auth_token = None
+    if args.auth_token_file is not None:
+        try:
+            args.auth_token = load_auth_token(args.auth_token_file)
+        except (OSError, ValueError) as exc:
+            p.error(f"--auth-token-file: {exc}")
+    if args.live and args.auth_token is None:
+        p.error("--live requires --auth-token-file (shared-secret Authorization header)")
     if args.cooldown_s < 0:
         p.error("--cooldown-s must be >= 0")
     if args.max_runs_per_day < 1:
@@ -983,15 +1155,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             ts, experiment=args.drift_experiment
         ),
     )
-    srv = make_server(args.host, args.port, engine)
+    for key, outcome in engine.reconcile().items():
+        logger.warning("startup reconciliation: %s -> %s", key, outcome)
+    srv = make_server(args.host, args.port, engine, auth_token=args.auth_token)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     logger.info(
-        "retrain trigger listening on http://%s:%d%s (dry_run=%s, pipeline=%s/%s)",
+        "retrain trigger listening on http://%s:%d%s (dry_run=%s, auth=%s, pipeline=%s/%s)",
         args.host,
         args.port,
         WEBHOOK_PATH,
         args.dry_run,
+        args.auth_token is not None,
         args.pipeline_id,
         args.pipeline_version_id,
     )
