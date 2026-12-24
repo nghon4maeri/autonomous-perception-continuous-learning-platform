@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Create the APCL buckets and enable versioning on Bronze (ADR-020). Idempotent.
 
-Buckets: ``minio_client.BUCKETS`` (apcl-raw, apcl-silver, apcl-gold, apcl-models, apcl-mlflow).
+Buckets: ``minio_client.BUCKETS`` (apcl-raw, apcl-silver, apcl-gold, apcl-models, apcl-mlflow,
+mlpipeline).
 Versioning is enabled on ``apcl-raw`` only: Bronze is immutable (writes are conditional
 creates, ``If-None-Match: *``) and versioning keeps the old bytes if anything ever overwrites.
 
@@ -25,7 +26,7 @@ VERSIONED = (BUCKETS["raw"],)
 
 def init_object_store(client=None) -> dict[str, str]:
     """Ensure buckets, enable versioning on Bronze; returns {bucket: versioning status}."""
-    client = client or get_client()
+    client = client or get_client("admin")
     ensure_buckets(client)
     status: dict[str, str] = {}
     for name in BUCKETS.values():

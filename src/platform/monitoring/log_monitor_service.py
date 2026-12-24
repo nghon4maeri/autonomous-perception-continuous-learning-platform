@@ -150,13 +150,13 @@ class LocalObjectStore:
 
 
 class S3ObjectStore:
-    """MinIO/S3 bucket (default ``apcl-silver``); client from ``minio_client.get_client``."""
+    """S3 bucket ``apcl-silver``, signed as the ``silver`` identity (``minio_client``)."""
 
     def __init__(self, bucket: str = "apcl-silver", client: Any = None) -> None:
         if client is None:
             from src.platform.storage.minio_client import get_client
 
-            client = get_client()
+            client = get_client("silver")
         self.bucket = bucket
         self.client = client
 

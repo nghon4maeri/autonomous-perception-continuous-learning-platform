@@ -104,6 +104,8 @@ secrets/
 .secrets/
 *_credentials*
 *_secret*
+.env.*
+!.env.example
 
 # IDE
 .idea/

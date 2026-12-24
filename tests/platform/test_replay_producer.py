@@ -462,7 +462,7 @@ class TestObjectStores:
             {"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject"
         )
         client.exceptions.ClientError = ClientError
-        monkeypatch.setattr("src.platform.storage.bronze_writer.get_client", lambda: client)
+        monkeypatch.setattr("src.platform.storage.bronze_writer.get_client", lambda role: client)
 
         f = tmp_path / "000000.png"
         f.write_bytes(b"\x89PNG-fake")
@@ -483,7 +483,7 @@ class TestObjectStores:
 
         client = MagicMock()
         client.head_object.return_value = {"ContentLength": 3}
-        monkeypatch.setattr("src.platform.storage.bronze_writer.get_client", lambda: client)
+        monkeypatch.setattr("src.platform.storage.bronze_writer.get_client", lambda role: client)
         f = tmp_path / "x.bin"
         f.write_bytes(b"abc")
         store = rp.BronzeObjectStore(BronzeWriter(dataset_id="d", source="replay"))

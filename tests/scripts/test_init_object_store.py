@@ -42,7 +42,8 @@ def test_creates_all_buckets_and_versions_bronze_only():
     mod = _load()
     s3 = FakeS3(existing={"apcl-silver"})
     status = mod.init_object_store(s3)
-    assert s3.buckets == {"apcl-raw", "apcl-silver", "apcl-gold", "apcl-models", "apcl-mlflow"}
+    assert s3.buckets == {"apcl-raw", "apcl-silver", "apcl-gold", "apcl-models", "apcl-mlflow",
+                          "mlpipeline"}
     assert status["apcl-raw"] == "Enabled"
     assert {b for b, s in status.items() if s != "Off"} == {"apcl-raw"}
 

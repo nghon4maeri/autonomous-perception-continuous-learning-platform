@@ -30,7 +30,7 @@ class _FakeFrame:
 @pytest.fixture()
 def mock_s3(monkeypatch):
     client = MagicMock()
-    monkeypatch.setattr("src.platform.storage.silver_processor.get_client", lambda: client)
+    monkeypatch.setattr("src.platform.storage.silver_processor.get_client", lambda role: client)
     return client
 
 

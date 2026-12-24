@@ -17,7 +17,7 @@ def mock_s3(monkeypatch):
         {"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject"
     )
     client.exceptions.ClientError = ClientError
-    monkeypatch.setattr("src.platform.storage.bronze_writer.get_client", lambda: client)
+    monkeypatch.setattr("src.platform.storage.bronze_writer.get_client", lambda role: client)
     return client
 
 

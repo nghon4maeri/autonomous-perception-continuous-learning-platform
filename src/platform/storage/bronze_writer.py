@@ -43,7 +43,7 @@ class BronzeWriter:
         date_str = datetime.now(UTC).strftime("%Y-%m-%d")
         key = f"{self.dataset_id}/{self.source}/{date_str}/{content_hash[:8]}/{filename}"
 
-        client = get_client()
+        client = get_client("ingest")
 
         try:
             client.head_object(Bucket=self._bucket, Key=key)

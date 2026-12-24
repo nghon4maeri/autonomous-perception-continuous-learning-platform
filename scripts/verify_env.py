@@ -85,8 +85,8 @@ def _minio():
     from botocore.client import Config
     client = boto3.client(
         "s3", endpoint_url=os.getenv("MINIO_ENDPOINT", "http://localhost:9000"),
-        aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
-        aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
+        aws_access_key_id="apcl-ingest",
+        aws_secret_access_key=os.environ["APCL_S3_INGEST_SECRET_KEY"],
         config=Config(signature_version="s3v4"), region_name="us-east-1",
     )
     client.head_bucket(Bucket="apcl-raw")
@@ -105,7 +105,15 @@ def _kafka():
 def _mlflow():
     import urllib.request
     with urllib.request.urlopen("http://localhost:5000/health", timeout=3) as r:
-        return r.read().decode().strip()
+        health = r.read().decode().strip()
+    import requests
+    url = "http://localhost:5000/api/2.0/mlflow/users/current"
+    if requests.get(url, timeout=3).status_code != 401:
+        raise RuntimeError("answers without a login: basic auth is not active")
+    login = (os.getenv("MLFLOW_TRACKING_USERNAME", ""), os.getenv("MLFLOW_TRACKING_PASSWORD", ""))
+    if requests.get(url, auth=login, timeout=3).status_code != 200:
+        raise RuntimeError("login refused: load .env (MLFLOW_TRACKING_USERNAME / _PASSWORD)")
+    return f"{health}, logged in as {login[0]}"
 
 
 @check("Available RAM")

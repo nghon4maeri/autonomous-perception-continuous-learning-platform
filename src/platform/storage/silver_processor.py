@@ -73,7 +73,7 @@ class SilverProcessor:
         data = json.dumps(payload, default=str).encode()
         key = f"{self.dataset_id}/{self.split}/{sequence_id}/{frame_id}.json"
 
-        client = get_client()
+        client = get_client("silver")
         client.put_object(
             Bucket=self._bucket,
             Key=key,

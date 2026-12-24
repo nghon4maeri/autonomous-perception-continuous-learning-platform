@@ -11,8 +11,15 @@
 #
 # The repo's mlruns/ is mounted at the SAME absolute path: experiments created before the server
 # have artifact_location = <repo>/mlruns/<id> (host path) and keep it. Runs as the host user so
-# files in mlruns/ stay owned by them. Bound to 127.0.0.1 only; for pods in minikube add
-# mlflow-compose.minikube.yml (binds the minikube bridge gateway, host.minikube.internal).
+# files in mlruns/ stay owned by them.
+#
+# Login (C7): MLflow basic auth. Clients send MLFLOW_TRACKING_USERNAME / MLFLOW_TRACKING_PASSWORD
+# (.env); scripts/init_dev_env.py creates the secrets and the auth directory,
+# scripts/init_mlflow_users.py the limited accounts. The user database lives outside the repo in
+# ~/.config/apcl/mlflow-auth. Only /health and the server info are open.
+#
+# Bound to 127.0.0.1 only; for pods in minikube add mlflow-compose.minikube.yml (binds the
+# minikube bridge gateway, host.minikube.internal).
 services:
   mlflow:
     # Official "-full" variant: base image + extras incl. boto3 1.45.2 (= client lockfile), needed
@@ -22,6 +29,7 @@ services:
     user: "${APCL_UID:?set APCL_UID (make dev-up exports id -u)}:${APCL_GID:?set APCL_GID}"
     command: >
       mlflow server
+      --app-name basic-auth
       --backend-store-uri sqlite:///${APCL_MLRUNS_DIR:?set APCL_MLRUNS_DIR to the absolute path of the repo mlruns/}/mlflow.db
       --artifacts-destination s3://apcl-mlflow/artifacts
       --serve-artifacts
@@ -37,13 +45,27 @@ services:
       # Off: the GenAI job runner (huey: ~9 worker processes, measured 2.37 GiB for the container)
       # is not used by APCL tracking. Official switch, mlflow/environment_variables.py.
       MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      # Off: any account could make the server call an external LLM endpoint. Not used by APCL.
+      MLFLOW_ENABLE_AI_GATEWAY: "false"
       MLFLOW_S3_ENDPOINT_URL: http://apcl-seaweedfs:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in .env}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
+      AWS_ACCESS_KEY_ID: apcl-mlflow   # S3 identity limited to bucket apcl-mlflow
+      AWS_SECRET_ACCESS_KEY: ${APCL_S3_MLFLOW_SECRET_KEY:?run scripts/init_dev_env.py}
+      MLFLOW_AUTH_CONFIG_PATH: /etc/mlflow-auth.ini
+      # Read only when the user database is created; later changes go through the API.
+      MLFLOW_AUTH_ADMIN_PASSWORD: ${APCL_MLFLOW_ADMIN_PASSWORD:?run scripts/init_dev_env.py}
+      MLFLOW_FLASK_SERVER_SECRET_KEY: ${APCL_MLFLOW_FLASK_SECRET_KEY:?run scripts/init_dev_env.py}
+    configs:
+      - source: mlflow_auth
+        target: /etc/mlflow-auth.ini
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
       - ${APCL_MLRUNS_DIR}:${APCL_MLRUNS_DIR}
+      - type: bind
+        source: ${APCL_MLFLOW_AUTH_DIR:-${HOME}/.config/apcl/mlflow-auth}
+        target: /auth
+        bind:
+          create_host_path: false   # Docker would create it owned by root
     networks:
       - apcl_net
     restart: unless-stopped
@@ -52,6 +74,20 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+
+configs:
+  mlflow_auth:
+    # default_permission READ: an account may read everything and create experiments and models,
+    # but changes only what it created or was granted (scripts/init_mlflow_users.py).
+    content: |
+      [mlflow]
+      default_permission = READ
+      database_uri = sqlite:////auth/basic_auth.db
+      admin_username = admin
+      authorization_function = mlflow.server.auth:authenticate_request_basic_auth
+      # Hashing the password on every request costs ~100 ms. Safe with --workers 1: password
+      # changes through the API clear the cache of the worker that handles them.
+      auth_cache_ttl_seconds = 60
 
 networks:
   apcl_net:

@@ -1,7 +1,7 @@
-"""MinIO client factory and bucket constants for the APCL platform."""
+"""S3 client factory, bucket names and service identities for the APCL platform."""
 
 import os
-from functools import lru_cache
+from functools import cache
 from typing import Final
 
 import boto3
@@ -14,24 +14,42 @@ BUCKETS: Final[dict[str, str]] = {
     "gold": "apcl-gold",
     "models": "apcl-models",
     "mlflow": "apcl-mlflow",
+    "kfp": "mlpipeline",
 }
+
+# One S3 identity per service: access key id ``apcl-<role>``, secret in
+# ``APCL_S3_<ROLE>_SECRET_KEY``. Their buckets are set in configs/docker/seaweedfs-compose.yml.
+S3_ROLES: Final = ("ingest", "silver", "mlflow", "trainer", "kfp")
 
 _ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
 
 
-@lru_cache(maxsize=1)
-def get_client() -> "boto3.client":
-    """Return a cached S3 client for MinIO.
-
-    Credentials come only from the environment (MINIO_ACCESS_KEY / MINIO_SECRET_KEY,
-    see .env.example) — no default secret is baked into the code.
-    """
-    access_key = os.getenv("MINIO_ACCESS_KEY")
-    secret_key = os.getenv("MINIO_SECRET_KEY")
-    if not access_key or not secret_key:
+def _credentials(role: str) -> tuple[str, str]:
+    if role == "admin":
+        key, secret = os.getenv("MINIO_ACCESS_KEY"), os.getenv("MINIO_SECRET_KEY")
+        names = "MINIO_ACCESS_KEY and MINIO_SECRET_KEY"
+    elif role in S3_ROLES:
+        names = f"APCL_S3_{role.upper()}_SECRET_KEY"
+        key, secret = f"apcl-{role}", os.getenv(names)
+    else:
+        raise ValueError(f"unknown S3 role {role!r} (admin, {', '.join(S3_ROLES)})")
+    if not key or not secret:
         raise RuntimeError(
-            "MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be set (copy .env.example to .env)."
+            f"{names} must be set for S3 role {role!r}: run scripts/init_dev_env.py, then "
+            "load .env (set -a; . ./.env; set +a)."
         )
+    return key, secret
+
+
+@cache
+def get_client(role: str) -> "boto3.client":
+    """Return a cached S3 client that signs as ``role``.
+
+    ``role`` is one of ``S3_ROLES``, or ``"admin"`` (every bucket; only for creating buckets).
+    Credentials come only from the environment (.env.example). A missing secret raises: there is
+    no fallback to the admin key.
+    """
+    access_key, secret_key = _credentials(role)
     return boto3.client(
         "s3",
         endpoint_url=_ENDPOINT,
@@ -43,8 +61,8 @@ def get_client() -> "boto3.client":
 
 
 def ensure_buckets(client=None) -> None:
-    """Create all APCL buckets if they don't exist. Idempotent."""
-    client = client or get_client()
+    """Create all APCL buckets if they don't exist. Idempotent. Needs the admin identity."""
+    client = client or get_client("admin")
     for name in BUCKETS.values():
         try:
             client.head_bucket(Bucket=name)
