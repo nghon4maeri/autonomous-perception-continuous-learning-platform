@@ -372,6 +372,8 @@ class TestSequences:
         r, prod, _, _ = _replayer(rp, adapter)
         with pytest.raises(ValueError, match="seqVal are not in split"):
             r.replay(["seqA", "seqVal"])
+        with pytest.raises(rp.SequenceSplitError):
+            r.replay_sequence("seqVal")  # the direct call is guarded too
         assert prod.events == [] and adapter.iterated == []  # nothing was published
 
     def test_cli_rejects_tracking_val_sequence_in_train_split(self, rp, tmp_path, caplog):
@@ -379,6 +381,17 @@ class TestSequences:
         rc = rp.main(["--dataset", "kitti_tracking", "--root", str(tmp_path), "--split", "train",
                       "--sequence", "0017", "--dry-run"])
         assert rc == 2 and "0017 are not in split 'train'" in caplog.text
+
+    def test_cli_does_not_report_a_mid_replay_error_as_a_rejected_sequence(
+        self, rp, tmp_path, monkeypatch
+    ):
+        def boom(self, *a, **kw):
+            raise ValueError("augment failed")
+
+        monkeypatch.setattr(rp.ReplayProducer, "replay", boom)
+        with pytest.raises(ValueError, match="augment failed"):
+            rp.main(["--dataset", "kitti_tracking", "--root", str(tmp_path), "--split", "train",
+                     "--dry-run"])
 
     def test_replay_explicit_sequence_ids(self, rp, tmp_path):
         adapter = FakeAdapter({"seqA": _seq(tmp_path, "seqA", 1), "seqB": _seq(tmp_path, "seqB", 1)})

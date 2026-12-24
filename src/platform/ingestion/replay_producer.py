@@ -323,6 +323,10 @@ def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "x"
 
 
+class SequenceSplitError(ValueError):
+    """An explicit sequence is outside the adapter's split; raised before anything is published."""
+
+
 class ReplayProducer:
     """Replays adapter sequences into Kafka with timestamp-faithful pacing.
 
@@ -405,11 +409,23 @@ class ReplayProducer:
 
     # ------------------------------------------------------------------ one sequence
 
+    def _check_split(self, sequence_ids: Sequence[str]) -> None:
+        """Replayed sequences must belong to the adapter's split (dataset-integrity rule: e.g.
+        tracking val 0017-0020 must never be replayed as "train" traffic)."""
+        allowed = set(self.adapter.list_sequences())
+        outside = [seq for seq in sequence_ids if seq not in allowed]
+        if outside:
+            raise SequenceSplitError(
+                f"sequence(s) {', '.join(outside)} are not in split "
+                f"{getattr(self.adapter, 'split', '?')!r} of {self.adapter.dataset_id}"
+            )
+
     def replay_sequence(
         self, sequence_id: str, loop_index: int = 0, ts_offset: float = 0.0
     ) -> ReplayStats:
         """Replay one sequence. Pass ``loop_index > 0`` suffixes frame ids and adds
         ``ts_offset`` to every timestamp (see module docstring)."""
+        self._check_split([sequence_id])
         loop_frame_id("x", loop_index)  # validates loop_index
         frames = messages = dropped = gateway_errors = 0
         first_ts = last_ts = None
@@ -604,15 +620,7 @@ class ReplayProducer:
             raise ValueError(f"loops must be >= 0 (0 = forever), got {loops}")
         ids = list(sequence_ids) if sequence_ids is not None else self.adapter.list_sequences_capped()
         if sequence_ids is not None:
-            # an explicit --sequence must belong to the adapter's split (dataset-integrity rule:
-            # e.g. tracking val 0017-0020 must never be replayed as "train" traffic)
-            allowed = set(self.adapter.list_sequences())
-            outside = [seq for seq in ids if seq not in allowed]
-            if outside:
-                raise ValueError(
-                    f"sequence(s) {', '.join(outside)} are not in split "
-                    f"{getattr(self.adapter, 'split', '?')!r} of {self.adapter.dataset_id}"
-                )
+            self._check_split(ids)  # all of them, before the first one is published
         stats: list[ReplayStats] = []
         periods: dict[str, float] = {}
         passes = itertools.count() if loops == 0 else range(loops)
@@ -834,7 +842,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         stats = replayer.replay(args.sequence, loops=args.loop)
-    except ValueError as exc:
+    except SequenceSplitError as exc:  # other errors may come mid-publish: keep their traceback
         logger.error("%s", exc)
         return 2
     for s in stats:
