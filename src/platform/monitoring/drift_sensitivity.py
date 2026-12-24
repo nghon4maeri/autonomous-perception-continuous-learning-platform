@@ -147,12 +147,22 @@ def parse_plan(data) -> Plan:
                 raise ValueError(f"{where}: run {x} already used by replicate {current_owner[x]}")
             current_owner[x] = (group, num)
         reps.append(Replicate(group, num, factor, tuple(ids), ref))
+    injected_runs = {x for r in reps if r.group != CONTROL_GROUP for x in r.current_run_ids}
+    bad_refs = sorted({r.reference_run_id for r in reps} & injected_runs)
+    if bad_refs:
+        raise ValueError(f"injected run(s) used as a reference: {', '.join(bad_refs)}")
     factors: dict[str, set[float]] = {}
     for rep in reps:
         factors.setdefault(rep.group, set()).add(rep.brightness_factor)
     mixed = sorted(g for g, f in factors.items() if len(f) > 1)
     if mixed:
         raise ValueError(f"group(s) with more than one brightness_factor: {', '.join(mixed)}")
+    by_factor: dict[float, list[str]] = {}
+    for g, f in factors.items():
+        by_factor.setdefault(next(iter(f)), []).append(g)
+    dup = sorted(g for gs in by_factor.values() if len(gs) > 1 for g in gs)
+    if dup:
+        raise ValueError(f"groups sharing a brightness_factor: {', '.join(dup)}")
     if CONTROL_GROUP not in factors:
         raise ValueError("the plan has no control group")
     return Plan(tuple(reps))
@@ -197,6 +207,8 @@ def tracking_drives_from_devkit(overlap_json: str | Path, devkit_dir: str | Path
     raw = load_object_raw_frames(mapping / "train_mapping.txt", mapping / "train_rand.txt")
     drive_map = derive_tracking_drives(matches, raw)
     val_drives = {drive_map[s] for s in report["val_sequences"]}
+    if not val_drives:
+        raise ValueError("overlap report has no val_sequences; refusing an empty protected set")
     protected = frozenset(s for s, d in drive_map.items() if d in val_drives)
     return DriveInfo(
         drive_map=drive_map,
@@ -235,6 +247,7 @@ class Windows:
     overlap_sequences: list[str]
     overlap_drives: list[str] | None  # None when no drive map was given
     protected_used: list[str]  # protected sequences found in either window
+    sampled_current_sequences: list[str]  # sequences inside the sampled current block
     reference_request_ids_sha256: str
     current_request_ids_sha256: str
 
@@ -307,6 +320,8 @@ def build_windows(
         overlap_drives = sorted(set(ref_drives) & set(cur_drives))
         protected_used = sorted((ref_seqs | cur_seqs) & drive_info.protected_sequences)
 
+    if n < 1:
+        raise ValueError(f"n must be >= 1, got {n}")
     if n > len(cur) or (sampling == "random" and n > len(ref)):
         raise ValueError(f"n={n} exceeds the windows (reference {len(ref)}, current {len(cur)})")
     if sampling == "contiguous":
@@ -335,6 +350,7 @@ def build_windows(
         overlap_sequences=sorted(ref_seqs & cur_seqs),
         overlap_drives=overlap_drives,
         protected_used=protected_used,
+        sampled_current_sequences=sorted({r.split("/")[1] for r in cur_s["request_id"]}),
         reference_request_ids_sha256=_ids_sha(ref_s),
         current_request_ids_sha256=_ids_sha(cur_s),
     )
@@ -523,14 +539,23 @@ def _matched(groups: Mapping[str, list[ReplicateResult]]) -> list[str]:
     """Injected groups whose (reference, current) sequence sets differ from the control's for
     some replicate number."""
     def layout(rs):
+        if any(r.windows is None for r in rs):
+            return None  # unknown layout never counts as matched
         return {
-            r.replicate: (tuple(r.windows.reference_sequences), tuple(r.windows.current_sequences))
+            r.replicate: (
+                r.reference_run_id,
+                tuple(r.windows.reference_sequences),
+                tuple(r.windows.current_sequences),
+                tuple(r.windows.sampled_current_sequences),
+            )
             for r in rs
-            if r.windows is not None
         }
 
     control = layout(groups[CONTROL_GROUP])
-    return sorted(g for g, rs in groups.items() if g != CONTROL_GROUP and layout(rs) != control)
+    return sorted(
+        g for g, rs in groups.items()
+        if g != CONTROL_GROUP and (control is None or layout(rs) != control)
+    )
 
 
 def summarize(
@@ -551,7 +576,14 @@ def summarize(
     groups: dict[str, list[ReplicateResult]] = {}
     for r in results:
         groups.setdefault(r.group, []).append(r)
-    out: dict = {"margin": margin, "min_replicates": min_replicates, "groups": {}, "proposal": {}}
+    out: dict = {
+        "margin": margin, "min_replicates": min_replicates, "groups": {}, "proposal": {},
+        "warnings": [],
+        "note": (
+            "provisional: control max over few drive-disjoint folds and one reference rotation; "
+            "valid only for this n and these sequences; re-run when more drives exist"
+        ),
+    }
     for g, rs in sorted(groups.items()):
         scored = [r for r in rs if r.state != "unknown"]
         cols = sorted({c for r in scored for c in r.scores})
@@ -568,6 +600,16 @@ def summarize(
             "brightness_mean_ratio_median": statistics.median(ratios) if ratios else None,
         }
     control_all = groups.get(CONTROL_GROUP, [])
+    _ratio_checks(groups, out)
+    for col, rate in out["groups"].get(CONTROL_GROUP, {}).get(
+        "default_threshold_drifted_rate", {}
+    ).items():
+        if col != PERTURBED_COLUMN and rate > 0:
+            out["warnings"].append(
+                f"control already drifts on {col} at Evidently's default threshold (rate {rate:.2f});"
+                " the live alert fires on any column, so a brightness threshold alone will not stop"
+                " false alarms"
+            )
     if not control_all or any(r.state == "unknown" for r in control_all):
         out["proposal"] = {"status": "control missing or not fully scored; no threshold proposed"}
         return out
@@ -580,6 +622,7 @@ def summarize(
         prop = {
             "method": method,
             "control_max": control_max,
+            "control_min": min(r.scores[col] for r in control_all),
             "n_control": len(control_all),
             "candidate_threshold": control_max * margin,
             "proposed_threshold": None,
@@ -601,7 +644,7 @@ def summarize(
             g for g, rs in injected.items()
             if all(r.state != "unknown" and r.scores[col] > thr for r in rs)
         }
-        weakest = min(detected, key=lambda g: strength[g]) if detected else None
+        weakest = min(detected, key=lambda g: (strength[g], g)) if detected else None
         non_monotonic = weakest is not None and any(
             g not in detected and strength[g] > strength[weakest] for g in injected
         )
@@ -621,3 +664,31 @@ def summarize(
             prop["status"] = "ok"
             prop["proposed_threshold"] = thr
     return out
+
+
+RATIO_TOLERANCE = 0.1
+
+
+def _ratio_checks(groups: Mapping[str, list[ReplicateResult]], out: dict) -> None:
+    """Observed injection per replicate k: ratio(injected k) / ratio(control k), where ratio is
+    mean(current)/mean(reference) brightness on the same sequences. A group whose median observed
+    factor is off the declared one by more than ``RATIO_TOLERANCE`` is flagged (warning only:
+    clipping at 255 also bends the ratio)."""
+    control = {r.replicate: r.brightness_mean_ratio for r in groups.get(CONTROL_GROUP, [])}
+    for g, rs in groups.items():
+        if g == CONTROL_GROUP:
+            continue
+        observed = [
+            r.brightness_mean_ratio / control[r.replicate]
+            for r in rs
+            if r.brightness_mean_ratio is not None and control.get(r.replicate)
+        ]
+        if not observed:
+            continue
+        median = statistics.median(observed)
+        out["groups"][g]["observed_factor_median"] = median
+        if abs(median - rs[0].brightness_factor) > RATIO_TOLERANCE:
+            out["warnings"].append(
+                f"group {g}: observed brightness factor {median:.3f} vs declared "
+                f"{rs[0].brightness_factor} (mislabelled run or clipping?)"
+            )

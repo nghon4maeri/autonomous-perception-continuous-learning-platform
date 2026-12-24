@@ -86,6 +86,20 @@ def test_parse_plan_rejects(replicates, match):
         ds.parse_plan(_plan(replicates))
 
 
+def test_injected_run_cannot_be_a_reference():
+    with pytest.raises(ValueError, match="injected run\\(s\\) used as a reference: B1"):
+        ds.parse_plan(_plan([_rep("control", 1, 1.0, ["C1"]), _rep("brightness-0.5", 1, 0.5, ["B1"]),
+                             _rep("control", 2, 1.0, ["C2"], ref="B1")]))
+    # an uninjected control run may serve as the reference of another fold
+    ds.parse_plan(_plan([_rep("control", 1, 1.0, ["C1"]), _rep("control", 2, 1.0, ["C2"], ref="C1")]))
+
+
+def test_groups_cannot_share_a_factor():
+    with pytest.raises(ValueError, match="sharing a brightness_factor"):
+        ds.parse_plan(_plan([_rep("control", 1, 1.0, ["C1"]), _rep("a", 1, 0.5, ["A1"]),
+                             _rep("b", 1, 0.5, ["B1"])]))
+
+
 @pytest.mark.parametrize("data", [[1, 2], "hello", None])
 def test_parse_plan_rejects_non_mapping(data):
     with pytest.raises(ValueError, match="mapping"):
@@ -295,6 +309,7 @@ def _windows(ref_seqs, cur_seqs, cur_drives):
         reference_sequences=list(ref_seqs), current_sequences=list(cur_seqs),
         reference_drives=[], current_drives=list(cur_drives), overlap_frames=0,
         overlap_sequences=[], overlap_drives=[], protected_used=[],
+        sampled_current_sequences=list(cur_seqs),
         reference_request_ids_sha256="", current_request_ids_sha256="",
     )
 
@@ -426,9 +441,12 @@ def _patch(monkeypatch, mod, df, tmp_path):
     return uri
 
 
+SMOKE = "apcl/track-c/smoke-drift-sensitivity"  # --min-replicates 1 is refused for the real one
+
+
 def _argv(tmp_path, *extra, plan=None):
     return ["--plan", str(plan or _write_plan(tmp_path)), "--dt", "2026-12-24",
-            "--store", "local:x", "--min-replicates", "1", *extra]
+            "--store", "local:x", "--min-replicates", "1", "--experiment", SMOKE, *extra]
 
 
 def test_cli_logs_one_run_per_replicate_plus_summary(tmp_path, monkeypatch):
@@ -437,7 +455,7 @@ def test_cli_logs_one_run_per_replicate_plus_summary(tmp_path, monkeypatch):
     uri = _patch(monkeypatch, mod, _study_df(), tmp_path)
     assert mod.main(_argv(tmp_path)) == 0
     client = mlflow.MlflowClient(uri)
-    exp = client.get_experiment_by_name(ds.SENSITIVITY_EXPERIMENT).experiment_id
+    exp = client.get_experiment_by_name(SMOKE).experiment_id
     runs = client.search_runs([exp])
     assert len(runs) == 3
     summary = [r for r in runs if r.data.tags.get("summary") == "true"]
@@ -449,7 +467,7 @@ def test_cli_logs_one_run_per_replicate_plus_summary(tmp_path, monkeypatch):
     assert summary[0].data.params["proposal_status.brightness"] == "ok"
     assert "proposed_threshold.brightness" in summary[0].data.metrics
     arts = {a.path for a in client.list_artifacts(summary[0].info.run_id)}
-    assert {"summary.json", "plan.yaml"} <= arts
+    assert {"summary.json", "plan"} <= arts
     # same plan again: refused unless --force
     assert mod.main(_argv(tmp_path)) == 2
     assert len(client.search_runs([exp])) == 3
@@ -461,7 +479,7 @@ def test_cli_does_not_log_threshold_when_status_is_not_ok(tmp_path, monkeypatch)
     uri = _patch(monkeypatch, mod, _study_df(factor_brightness=120.0), tmp_path)  # no real shift
     assert mod.main(_argv(tmp_path)) == 0
     client = mlflow.MlflowClient(uri)
-    exp = client.get_experiment_by_name(ds.SENSITIVITY_EXPERIMENT).experiment_id
+    exp = client.get_experiment_by_name(SMOKE).experiment_id
     summary = [r for r in client.search_runs([exp]) if r.data.tags.get("summary") == "true"][0]
     assert summary.data.params["proposal_status.brightness"] != "ok"
     assert "proposed_threshold.brightness" not in summary.data.metrics
@@ -475,7 +493,7 @@ def test_cli_overlap_in_a_later_replicate_aborts_before_logging(tmp_path, monkey
     uri = _patch(monkeypatch, mod, df, tmp_path)
     assert mod.main(_argv(tmp_path)) == 2  # control #1 is clean; brightness-0.5 #1 overlaps
     assert "drv_a" in capsys.readouterr().err
-    assert mlflow.MlflowClient(uri).get_experiment_by_name(ds.SENSITIVITY_EXPERIMENT) is None
+    assert mlflow.MlflowClient(uri).get_experiment_by_name(SMOKE) is None
 
 
 def test_cli_empty_store_and_bad_plan_exit_2(tmp_path, monkeypatch, capsys):
@@ -503,14 +521,15 @@ def test_cli_logging_failure_tags_incomplete_and_exits_3(tmp_path, monkeypatch, 
     monkeypatch.setattr(mlflow, "log_artifact", real)
     assert "incomplete=true" in capsys.readouterr().err
     client = mlflow.MlflowClient(uri)
-    exp = client.get_experiment_by_name(ds.SENSITIVITY_EXPERIMENT).experiment_id
+    exp = client.get_experiment_by_name(SMOKE).experiment_id
     runs = client.search_runs([exp])
     assert len(runs) == 3 and all(r.data.tags.get("incomplete") == "true" for r in runs)
 
 
 @pytest.mark.parametrize("extra", [
-    ["--allow-overlap"], ["--margin", "nan"], ["--split", "test"], ["--dataset", "kitti"],
-    ["--n", "10"],
+    ["--margin", "nan"], ["--split", "test"], ["--dataset", "kitti"], ["--n", "10"],
+    ["--experiment", ds.SENSITIVITY_EXPERIMENT],  # min-replicates 1 on the real experiment
+    ["--experiment", ds.SENSITIVITY_EXPERIMENT, "--min-replicates", "3", "--allow-overlap"],
 ])
 def test_cli_argument_guards(tmp_path, extra):
     with pytest.raises(SystemExit) as e:
@@ -522,9 +541,8 @@ def test_cli_allow_overlap_in_smoke_experiment_logs_unchecked(tmp_path, monkeypa
     mlflow = pytest.importorskip("mlflow")
     mod = _cli_module("smoke")
     uri = _patch(monkeypatch, mod, _study_df(), tmp_path)
-    exp_name = "apcl/track-c/smoke-drift-sensitivity"
-    assert mod.main(_argv(tmp_path, "--allow-overlap", "--experiment", exp_name,
-                          "--source", "fixture")) == 0
+    exp_name = SMOKE
+    assert mod.main(_argv(tmp_path, "--allow-overlap", "--source", "fixture")) == 0
     client = mlflow.MlflowClient(uri)
     runs = client.search_runs([client.get_experiment_by_name(exp_name).experiment_id])
     assert runs and all(r.data.tags["disjoint_checked"] == "false" for r in runs)
@@ -536,3 +554,45 @@ def test_cli_dry_run_logs_nothing(tmp_path, monkeypatch, capsys):
     assert mod.main(_argv(tmp_path, "--dry-run")) == 0
     assert "nothing logged" in capsys.readouterr().out
     assert not (tmp_path / "m.db").exists()
+
+
+def test_tracking_drives_fail_closed_on_empty_val_sequences(tmp_path, monkeypatch):
+    import datasets.adapters.kitti.drives as drives
+
+    report = tmp_path / "overlap.json"
+    report.write_text(json.dumps({"matches": [], "val_sequences": []}))
+    (tmp_path / "d" / "mapping").mkdir(parents=True)
+    for f in ("train_mapping.txt", "train_rand.txt"):
+        (tmp_path / "d" / "mapping" / f).write_text("x")
+    monkeypatch.setattr(drives, "load_object_raw_frames", lambda *a, **k: {})
+    monkeypatch.setattr(drives, "derive_tracking_drives", lambda m, r: {"0000": "d1"})
+    with pytest.raises(ValueError, match="no val_sequences"):
+        ds.tracking_drives_from_devkit(report, tmp_path / "d")
+
+
+def test_summarize_p_value_method_is_not_proposed():
+    results = _study([("control", 1.0, [0.02, 0.02, 0.02]), ("brightness-0.5", 0.5, [0.9, 0.9, 0.9])])
+    for r in results:
+        r.methods["brightness"] = "ks"
+    prop = ds.summarize(results)["proposal"]["brightness"]
+    assert prop["status"].startswith("p-value") and prop["proposed_threshold"] is None
+
+
+def test_summarize_unmatched_when_reference_run_differs():
+    results = _study([("control", 1.0, [0.02, 0.02, 0.02]), ("brightness-0.5", 0.5, [0.9, 0.9, 0.9])])
+    results[-1].reference_run_id = "OTHER"
+    assert ds.summarize(results)["proposal"]["brightness"]["status"].startswith("unmatched")
+
+
+def test_summarize_warns_on_mislabelled_factor_and_blur_drift():
+    results = _study([("control", 1.0, [0.02, 0.02, 0.02]), ("brightness-0.5", 0.5, [0.9, 0.9, 0.9])])
+    for r in results:
+        r.brightness_mean_ratio = 1.0 if r.group == "control" else 0.8  # declared 0.5
+        if r.group == "control":
+            r.drifted["blur_score"] = True
+    s = ds.summarize(results)
+    assert s["groups"]["brightness-0.5"]["observed_factor_median"] == pytest.approx(0.8)
+    assert any("observed brightness factor 0.800" in w for w in s["warnings"])
+    assert any("blur_score" in w for w in s["warnings"])
+    assert s["note"].startswith("provisional")
+    assert s["proposal"]["brightness"]["control_min"] == pytest.approx(0.02)

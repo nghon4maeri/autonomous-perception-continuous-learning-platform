@@ -114,6 +114,8 @@ def _parse_args(argv):
     for d in args.dt:
         if not _DT_RE.fullmatch(d):
             p.error(f"--dt must be YYYY-MM-DD, got {d!r}")
+    if args.min_replicates < 3 and "/smoke-" not in args.experiment:
+        p.error("--min-replicates below 3 is only allowed for an apcl/<track>/smoke-* experiment")
     if args.allow_overlap and "/smoke-" not in args.experiment:
         p.error("--allow-overlap is only allowed for an apcl/<track>/smoke-* experiment")
     return args
@@ -183,6 +185,8 @@ def main(argv=None) -> int:
     except ValueError as exc:
         return _fail(str(exc))
     print(json.dumps(summary["proposal"], indent=2, sort_keys=True))
+    for w in summary["warnings"]:
+        print(f"WARNING: {w}")
     if args.dry_run:
         print("dry run: nothing logged")
         return 0
@@ -226,6 +230,9 @@ def main(argv=None) -> int:
         "min_rows": args.min_rows, "evidently_version": version("evidently"),
         **(drive_info.provenance if drive_info else {}),
     }
+    long = sorted(k for k, v in common.items() if len(str(v)) > 500)
+    if long:
+        return _fail(f"param(s) over 500 chars: {', '.join(long)}")
     logged: list[str] = []
     try:
         for res, p in zip(results, params, strict=True):
@@ -250,8 +257,10 @@ def main(argv=None) -> int:
                 "n_requested": args.n, "sampling": args.sampling,
                 "min_replicates": args.min_replicates,
             })
+            mlflow.log_param("summary_warnings", len(summary["warnings"]))
             for col, prop in summary["proposal"].items():
-                if not isinstance(prop, dict):
+                if not isinstance(prop, dict):  # control missing/unscored: {"status": "..."}
+                    mlflow.log_param("proposal_status", str(prop)[:500])
                     continue
                 mlflow.log_param(f"proposal_status.{col}", str(prop["status"])[:500])
                 mlflow.log_metric(f"control_max.{col}", prop["control_max"])
@@ -261,7 +270,7 @@ def main(argv=None) -> int:
                 path = Path(tmp) / "summary.json"
                 path.write_text(json.dumps(summary, indent=2, sort_keys=True))
                 mlflow.log_artifact(str(path))
-                mlflow.log_artifact(str(args.plan))
+                mlflow.log_artifact(str(args.plan), artifact_path="plan")
             print(f"summary: mlflow_run_id={run.info.run_id}")
     except Exception as exc:
         for rid in logged:  # best effort: the ids are printed below either way
