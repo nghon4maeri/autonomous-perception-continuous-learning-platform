@@ -36,3 +36,12 @@ def test_blocked_baseline_has_no_numbers():
     if data["status"] == "blocked":
         assert data["blockers"]
         assert data["detection"]["entries"] == [] and data["tracking"]["entries"] == []
+
+
+def test_detection_names_the_labels_and_the_evaluated_run():
+    """mAP values can only be compared when they were measured on the same val labels."""
+    detection = _data()["detection"]
+    assert len(detection["val_labels_sha256"]) == 64
+    assert detection["entries"]
+    assert all(e["evaluated_run"] != e["mlflow_run_id"] for e in detection["entries"])
+    assert _data()["detection_superseded"]["superseded_reason"]

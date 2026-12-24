@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -40,7 +41,7 @@ EXPERIMENT = "apcl/track-a/kitti-detection"
 DEFAULT_MODELS = ("yolov8n", "yolo11n")
 RESERVED_TAGS = {"track", "dataset", "split", "source", "promotion"}
 MANIFEST_NAME = "apcl_manifest.json"
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2  # 1: labels normalised with a fixed 1242x375, wrong for images of another size
 EXIT_USAGE = 2
 EXIT_NO_CUDA = 3
 
@@ -157,6 +158,14 @@ def dataset_stats(yolo_out: Path) -> dict[str, dict[str, int]]:
     return stats
 
 
+def labels_sha256(yolo_out: Path, split: str) -> str:
+    """Identifies the label content. The split hash only covers the frame ids, not how labels were made."""
+    h = hashlib.sha256()
+    for p in sorted((yolo_out / "labels" / split).glob("*.txt")):
+        h.update(f"{p.name}\n{p.read_text()}\n".encode())
+    return h.hexdigest()
+
+
 def disk_used_bytes(path: Path) -> int:
     """Bytes used by the tree itself (symlinks counted as links, targets not followed)."""
     total = 0
@@ -167,7 +176,7 @@ def disk_used_bytes(path: Path) -> int:
     return total
 
 
-def _manifest_matches(yolo_out: Path, train_hash: str, val_hash: str, profile: str,
+def _manifest_matches(yolo_out: Path, kitti_root: Path, train_hash: str, val_hash: str, profile: str,
                       counts: dict[str, int]) -> bool:
     mpath = yolo_out / MANIFEST_NAME
     if not mpath.is_file() or not (yolo_out / "dataset.yaml").is_file():
@@ -176,8 +185,8 @@ def _manifest_matches(yolo_out: Path, train_hash: str, val_hash: str, profile: s
         m = json.loads(mpath.read_text())
     except (OSError, ValueError):
         return False
-    if (m.get("version"), m.get("train_hash"), m.get("val_hash"), m.get("profile")) != (
-            MANIFEST_VERSION, train_hash, val_hash, profile):
+    if (m.get("version"), m.get("kitti_root"), m.get("train_hash"), m.get("val_hash"), m.get("profile")) != (
+            MANIFEST_VERSION, str(kitti_root), train_hash, val_hash, profile):
         return False
     stats = dataset_stats(yolo_out)
     return all(stats[s]["images"] == counts[s] and stats[s]["labels"] == counts[s]
@@ -189,19 +198,26 @@ def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: s
     """Reuse yolo_out if its manifest and contents match; otherwise rebuild. -> (yaml, reused)."""
     if _inside(yolo_out, REPO_ROOT):
         raise UsageError(f"--yolo-out must not be inside the repo: {yolo_out}")
-    if _manifest_matches(yolo_out, train_hash, val_hash, profile, counts):
+    if _inside(yolo_out, kitti_root) or _inside(kitti_root, yolo_out):
+        raise UsageError(f"--yolo-out must be separate from the KITTI data: {yolo_out}")
+    if _manifest_matches(yolo_out, kitti_root, train_hash, val_hash, profile, counts):
         return yolo_out / "dataset.yaml", True
-    for sub in ("images", "labels"):  # stale/partial build: drop only what we generate
-        shutil.rmtree(yolo_out / sub, ignore_errors=True)
-    (yolo_out / MANIFEST_NAME).unlink(missing_ok=True)
+    manifest = yolo_out / MANIFEST_NAME
+    existing = [sub for sub in ("images", "labels") if (yolo_out / sub).exists()]
+    if existing and not manifest.exists():  # not a directory this script made: maybe a real dataset
+        raise UsageError(f"--yolo-out {yolo_out} has {' and '.join(existing)} but no {MANIFEST_NAME}; "
+                         "refusing to replace them, use another directory")
+    for sub in existing:  # stale/partial build: drop only what we generate
+        shutil.rmtree(yolo_out / sub)
     yolo_out.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("{}")  # marks the directory as ours, so an interrupted build can be replaced
     yaml_path = KITTIYOLOAdapter(kitti_root, yolo_out, profile=profile).build()
     stats = dataset_stats(yolo_out)
     for s in ("train", "val"):
         if stats[s]["images"] != counts[s] or stats[s]["labels"] != counts[s]:
             raise RuntimeError(f"YOLO dataset incomplete for {s}: expected {counts[s]} frames, "
                                f"got {stats[s]} (missing source images?)")
-    (yolo_out / MANIFEST_NAME).write_text(json.dumps({
+    manifest.write_text(json.dumps({
         "version": MANIFEST_VERSION, "train_hash": train_hash, "val_hash": val_hash,
         "profile": profile, "kitti_root": str(kitti_root), "counts": counts,
     }, indent=2))
@@ -240,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"dataset: {dataset_yaml} ({'reused' if reused else 'rebuilt'}); "
               f"images/labels {stats}; disk used {disk_used_bytes(yolo_out) / 1e6:.1f} MB "
               "(symlinked images, targets not counted)")
+        data_params = {f"{s}_labels_sha256": labels_sha256(yolo_out, s) for s in ("train", "val")}
         if args.dry_run:
             for m in args.models:
                 print(f"plan: {m} config={configs[m]} weights={weights[m] or '<auto>'} "
@@ -272,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
                 project_dir=project_dir,
                 weights=weights[m],
                 tags=tags,
+                data_params=data_params,
             )
         except Exception as exc:  # noqa: BLE001 - report, continue to next model
             log.exception("training %s failed", m)

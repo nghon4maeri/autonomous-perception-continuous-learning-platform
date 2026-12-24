@@ -188,3 +188,73 @@ def test_experiment_tags_and_loader_options_reach_the_trainer(tmp_path, kitti, w
 def test_bad_or_reserved_tag_is_a_usage_error(tmp_path, kitti, weights, extra):
     assert td.main(_argv(tmp_path, kitti, weights, *extra)) == 2
     assert not FakeTrainer.calls
+
+
+def test_labels_of_the_fixed_size_version_are_rebuilt(tmp_path, kitti, weights, capsys):
+    """Manifest version 1 marks labels that were normalised with a wrong image size."""
+    out = tmp_path / "yolo"
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run")) == 0
+    label = next((out / "labels" / "train").glob("*.txt"))
+    good, before = label.read_text(), td.labels_sha256(out, "train")
+    label.write_text("0 0.1 0.1 0.1 0.1")
+    assert td.labels_sha256(out, "train") != before
+    manifest = out / td.MANIFEST_NAME
+    manifest.write_text(json.dumps(json.loads(manifest.read_text()) | {"version": 1}))
+    capsys.readouterr()
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run")) == 0
+    assert "rebuilt" in capsys.readouterr().out
+    assert label.read_text() == good and td.labels_sha256(out, "train") == before
+
+
+def test_label_hashes_reach_the_trainer(tmp_path, kitti, weights):
+    assert td.main(_argv(tmp_path, kitti, weights)) == 0
+    out = tmp_path / "yolo"
+    assert FakeTrainer.calls[0]["data_params"] == {
+        "train_labels_sha256": td.labels_sha256(out, "train"), "val_labels_sha256": td.labels_sha256(out, "val"),
+    }
+
+
+def test_directory_that_is_not_ours_is_left_alone(tmp_path, kitti, weights, capsys):
+    photo = tmp_path / "yolo" / "images" / "photo.png"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"x")
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run")) == 2
+    assert photo.read_bytes() == b"x"
+    assert "refusing to replace" in capsys.readouterr().err
+
+
+def test_interrupted_build_is_replaced(tmp_path, kitti, weights, monkeypatch):
+    real = td.KITTIYOLOAdapter.build
+    monkeypatch.setattr(td.KITTIYOLOAdapter, "build", lambda self: (real(self), 1 / 0))
+    with pytest.raises(ZeroDivisionError):
+        td.main(_argv(tmp_path, kitti, weights, "--dry-run"))
+    monkeypatch.setattr(td.KITTIYOLOAdapter, "build", real)
+    assert td.main(_argv(tmp_path, kitti, weights, "--dry-run")) == 0
+
+
+def test_fixture_labels_match_the_drawn_boxes(tmp_path, kitti, weights):
+    """Labels in another scale than the image would be cut to slivers at the image edge."""
+    td.main(_argv(tmp_path, kitti, weights, "--dry-run"))
+    lines = [ln for p in (tmp_path / "yolo" / "labels").rglob("*.txt") for ln in p.read_text().splitlines()]
+    assert lines
+    for w, h in (map(float, ln.split()[3:]) for ln in lines):
+        assert min(w, h) >= 20 / smoke.IMG - 1e-3 and max(w, h) <= 50 / smoke.IMG + 1e-3
+
+
+@pytest.mark.parametrize("where", ["kitti", "kitti/yolo", "."])
+def test_output_is_kept_out_of_the_raw_data(tmp_path, kitti, weights, capsys, where):
+    argv = _argv(tmp_path, kitti, weights, "--dry-run")
+    argv[argv.index("--yolo-out") + 1] = str(tmp_path / where)
+    before = sorted(p for p in tmp_path.rglob("*"))
+    assert td.main(argv) == 2
+    assert "separate from the KITTI data" in capsys.readouterr().err
+    assert sorted(p for p in tmp_path.rglob("*")) == before
+
+
+def test_dataset_of_another_kitti_copy_is_rebuilt(tmp_path, kitti, weights, capsys):
+    td.main(_argv(tmp_path, kitti, weights, "--dry-run"))
+    other = tmp_path / "copy"
+    kitti.rename(other)
+    capsys.readouterr()
+    assert td.main(_argv(tmp_path, other, weights, "--dry-run")) == 0
+    assert "rebuilt" in capsys.readouterr().out

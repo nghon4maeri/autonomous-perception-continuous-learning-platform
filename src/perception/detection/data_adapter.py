@@ -52,12 +52,8 @@ KITTI_TO_YOLO: dict[str, int | None] = {
     "DontCare": None,
 }
 
-# Nominal KITTI detection image resolution (most frames; a few differ by ±2px)
-KITTI_IMG_W = 1242
-KITTI_IMG_H = 375
 
-
-def _annotation_to_yolo_line(ann: Annotation, img_w: int = KITTI_IMG_W, img_h: int = KITTI_IMG_H) -> str | None:
+def _annotation_to_yolo_line(ann: Annotation, img_w: int, img_h: int) -> str | None:
     """Convert a single Annotation to a YOLO label line, or None if the class is skipped."""
     yolo_cls = KITTI_TO_YOLO.get(ann.class_name)
     if yolo_cls is None or ann.bbox_2d is None:
@@ -121,33 +117,26 @@ class KITTIYOLOAdapter:
         img_dir.mkdir(parents=True, exist_ok=True)
         lbl_dir.mkdir(parents=True, exist_ok=True)
 
-        skipped = 0
+        missing = 0
         written = 0
         for seq_id in sequences:
             for frame in adapter.iter_frames(seq_id):
-                img_w, img_h = self._get_frame_dims(frame)
-                label_lines = self._frame_to_label_lines(frame, img_w, img_h)
+                cam = frame.cameras.get("cam2")
+                if cam is None:  # the label needs the image size
+                    missing += 1
+                    continue
+                label_lines = self._frame_to_label_lines(frame, cam.width, cam.height)
 
                 # Symlink image (avoid copying ~20 GB)
-                src_img = self._image_path(frame.cameras["cam2"].image_uri)
                 dst_img = img_dir / f"{frame.frame_id}.png"
-                if src_img.exists() and not dst_img.exists():
-                    dst_img.symlink_to(src_img)
-                elif not src_img.exists():
-                    skipped += 1
+                if not dst_img.exists():
+                    dst_img.symlink_to(self._image_path(cam.image_uri))
 
-                # Always write label file (even if image absent, for offline annotation use)
                 lbl_path = lbl_dir / f"{frame.frame_id}.txt"
                 lbl_path.write_text("\n".join(label_lines))
                 written += 1
 
-        logger.info("Split %s: %d frames written, %d images missing", split, written, skipped)
-
-    def _get_frame_dims(self, frame: SensorFrame) -> tuple[int, int]:
-        cam = frame.cameras.get("cam2")
-        if cam is not None:
-            return cam.width, cam.height
-        return KITTI_IMG_W, KITTI_IMG_H
+        logger.info("Split %s: %d frames written, %d images missing", split, written, missing)
 
     def _frame_to_label_lines(self, frame: SensorFrame, img_w: int, img_h: int) -> list[str]:
         lines = []

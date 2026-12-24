@@ -34,8 +34,7 @@ SMOKE_EXPERIMENT = "apcl/track-a/smoke-detection"
 MODELS = ("yolov8n", "yolo11n")
 BANNER = "SMOKE ONLY — synthetic fixture, numbers are meaningless, never copy to baseline.json"
 
-IMG = 128                    # fixture image side (px)
-KITTI_W, KITTI_H = 1242, 375  # the adapter normalises labels by the nominal KITTI size
+IMG = 128  # fixture image side (px)
 CLASSES = ("Car", "Pedestrian", "Cyclist")
 COLORS = {"Car": (200, 40, 40), "Pedestrian": (40, 200, 40), "Cyclist": (40, 40, 200)}
 P2 = "7.215377e+02 0.000000e+00 6.095593e+02 4.485728e+01 0.000000e+00 7.215377e+02 1.728540e+02 2.163791e-01 0.000000e+00 0.000000e+00 1.000000e+00 2.745884e-03"
@@ -44,9 +43,7 @@ P2 = "7.215377e+02 0.000000e+00 6.095593e+02 4.485728e+01 0.000000e+00 7.215377e
 def make_fixture(root: Path, n_train: int = 8, n_val: int = 4, seed: int = 0) -> None:
     """Write a KITTI-object-style tree: training/{image_2,label_2,calib} + ImageSets lists.
 
-    Boxes are drawn on 128x128 images; label_2 pixel coordinates are scaled to the nominal
-    1242x375 KITTI frame so that the adapter's normalisation yields the drawn boxes.
-    train and val index lists are disjoint.
+    label_2 holds the pixel coordinates of the drawn boxes. train and val index lists are disjoint.
     """
     rng = random.Random(seed)
     for sub in ("image_2", "label_2", "calib"):
@@ -63,10 +60,8 @@ def make_fixture(root: Path, n_train: int = 8, n_val: int = 4, seed: int = 0) ->
             w, h = rng.randint(20, 50), rng.randint(20, 50)
             x0, y0 = rng.randint(0, IMG - w - 1), rng.randint(0, IMG - h - 1)
             draw.rectangle([x0, y0, x0 + w, y0 + h], fill=COLORS[cls])
-            sx, sy = KITTI_W / IMG, KITTI_H / IMG
-            bx = (x0 * sx, y0 * sy, (x0 + w) * sx, (y0 + h) * sy)
             lines.append(
-                f"{cls} 0.00 0 -1.57 {bx[0]:.2f} {bx[1]:.2f} {bx[2]:.2f} {bx[3]:.2f} "
+                f"{cls} 0.00 0 -1.57 {x0:.2f} {y0:.2f} {x0 + w:.2f} {y0 + h:.2f} "
                 "1.50 1.60 3.90 0.00 1.50 10.00 0.00"
             )
         img.save(root / "training" / "image_2" / f"{idx}.png")

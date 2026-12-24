@@ -172,6 +172,14 @@ def _load_config(config_path: str | Path, model_name: str) -> dict[str, Any]:
     return raw
 
 
+def describe_hardware(cuda: bool) -> str:
+    """The ``hardware`` param. The helper's default names the GPU, which would misdescribe a CPU run."""
+    base = _hardware_string()
+    if cuda:
+        return f"{base}, device=cuda:0 ({torch.cuda.get_device_name(0)})"
+    return base.replace(os.getenv("APCL_GPU_NAME", "RTX 4060 8GB VRAM"), "CPU-only") + ", device=cpu (CUDA unavailable)"
+
+
 @contextmanager
 def _ultralytics_mlflow_off() -> Iterator[None]:
     """Disable Ultralytics' own MLflow callback while training; APCL logs the run itself.
@@ -233,7 +241,9 @@ class YOLOTrainer:
         val_split_hash: str | None = None,
         weights: str | Path | None = None,
         tags: dict[str, str] | None = None,
+        data_params: dict[str, str] | None = None,
     ) -> TrainResult:
+        """``data_params``: extra MLflow params that identify the training data (label hashes)."""
         # Fail fast, before any MLflow run exists.
         validate_source(source, experiment_name)
         if source == "real" and not val_split_hash:
@@ -265,11 +275,9 @@ class YOLOTrainer:
                 "Check the NVIDIA driver / CUDA build; training will be very slow."
             )
             device: int | str = "cpu"
-            device_desc = "device=cpu (CUDA unavailable)"
         else:
             device = 0
-            device_desc = f"device=cuda:0 ({torch.cuda.get_device_name(0)})"
-        logger.info("Training device: %s", device_desc)
+        logger.info("Training device: %s", device)
 
         # precedence: profile defaults < config hyperparams < extra_params
         cfg = dict(_PROFILE_CONFIGS.get(self.profile, _PROFILE_CONFIGS["local-dev"]))
@@ -286,13 +294,7 @@ class YOLOTrainer:
             weights_arg = str(weights)  # exact local file: Ultralytics must not auto-download
         else:
             weights_arg = f"{self.model_name}.pt" if pretrained else f"{self.model_name}.yaml"
-        if hardware is None:
-            # The helper's default names the GPU; on a CPU run that would misdescribe the run.
-            base = _hardware_string()
-            if not cuda_available:
-                base = base.replace(os.getenv("APCL_GPU_NAME", "RTX 4060 8GB VRAM"), "CPU-only")
-            hardware = f"{base}, {device_desc}"
-        hardware_str = hardware
+        hardware_str = describe_hardware(cuda_available) if hardware is None else hardware
 
         with start_apcl_run(
             experiment_name, run_name,
@@ -315,6 +317,7 @@ class YOLOTrainer:
                 **({"val_split_hash": val_split_hash} if val_split_hash else {}),
                 "device": str(device),
                 "cuda": cuda_available,
+                **(data_params or {}),
                 **{f"train_{k}": v for k, v in cfg.items()},
             })
             mlflow.log_artifact(str(config_path))

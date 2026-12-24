@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 from datasets.adapters.schema import Annotation, BoundingBox2D, CameraData, SensorFrame
@@ -12,6 +13,7 @@ from src.perception.detection.data_adapter import (
     KITTIYOLOAdapter,
     _annotation_to_yolo_line,
 )
+from tests.datasets.test_adapters import write_fake_png
 
 # ---------------------------------------------------------------------------
 # Unit tests for _annotation_to_yolo_line
@@ -52,16 +54,16 @@ class TestAnnotationToYOLOLine:
         assert line.split()[0] == "2"
 
     def test_dontcare_returns_none(self):
-        assert _annotation_to_yolo_line(self._ann("DontCare")) is None
+        assert _annotation_to_yolo_line(self._ann("DontCare"), img_w=1242, img_h=375) is None
 
     def test_misc_returns_none(self):
-        assert _annotation_to_yolo_line(self._ann("Misc")) is None
+        assert _annotation_to_yolo_line(self._ann("Misc"), img_w=1242, img_h=375) is None
 
     def test_tram_returns_none(self):
-        assert _annotation_to_yolo_line(self._ann("Tram")) is None
+        assert _annotation_to_yolo_line(self._ann("Tram"), img_w=1242, img_h=375) is None
 
     def test_truck_returns_none(self):
-        assert _annotation_to_yolo_line(self._ann("Truck")) is None
+        assert _annotation_to_yolo_line(self._ann("Truck"), img_w=1242, img_h=375) is None
 
     def test_coords_are_normalized(self):
         # bbox fills exactly half the image width and 1/3 height
@@ -91,11 +93,11 @@ class TestAnnotationToYOLOLine:
             class_id=0, class_name="Car",
             bbox_2d=BoundingBox2D(x_min=100.0, y_min=100.0, x_max=100.0, y_max=100.0),
         )
-        assert _annotation_to_yolo_line(ann) is None
+        assert _annotation_to_yolo_line(ann, img_w=1242, img_h=375) is None
 
     def test_missing_bbox_returns_none(self):
         ann = Annotation(class_id=0, class_name="Car", bbox_2d=None)
-        assert _annotation_to_yolo_line(ann) is None
+        assert _annotation_to_yolo_line(ann, img_w=1242, img_h=375) is None
 
     def test_line_has_5_fields(self):
         line = _annotation_to_yolo_line(self._ann("Car"), img_w=1242, img_h=375)
@@ -189,6 +191,31 @@ class TestKITTIYOLOAdapterBuild:
         # Only Car should be written, DontCare filtered
         assert len(lines) == 1
         assert lines[0].startswith("0 ")
+
+
+    @pytest.mark.parametrize("size", [(1242, 375), (1224, 370), (1238, 374), (1241, 376)])
+    def test_labels_match_the_kitti_boxes_for_every_image_size(self, tmp_path, size):
+        root = _make_fake_kitti_root(tmp_path)
+        _make_fake_frame("000000", root)
+        write_fake_png(root / "training" / "image_2" / "000000.png", *size)
+        (root / "ImageSets").mkdir()
+        (root / "ImageSets" / "train.txt").write_text("000000\n")
+        (root / "ImageSets" / "val.txt").write_text("000001\n")
+        KITTIYOLOAdapter(root, tmp_path / "out", profile="local-dev").build()
+        car, _ = (tmp_path / "out/labels/train/000000.txt").read_text().splitlines()
+        cx, cy, w, h = map(float, car.split()[1:])
+        box = [(cx - w / 2) * size[0], (cy - h / 2) * size[1], (cx + w / 2) * size[0], (cy + h / 2) * size[1]]
+        assert box == pytest.approx([614.24, 181.78, 727.31, 284.77], abs=0.01)
+
+    def test_frame_without_image_gets_no_label(self, tmp_path):
+        with patch("src.perception.detection.data_adapter.KITTIDetectionAdapter") as MockAdapter:
+            inst = MockAdapter.return_value
+            inst.list_sequences_capped.return_value = ["000000"]
+            inst.iter_frames.side_effect = lambda _: iter(
+                [SensorFrame(dataset_id="kitti", sequence_id="detection", frame_id="000000", timestamp=0.0)]
+            )
+            KITTIYOLOAdapter(tmp_path, tmp_path / "out", profile="local-dev").build()
+        assert not list((tmp_path / "out" / "labels").rglob("*.txt"))
 
 
 # ---------------------------------------------------------------------------

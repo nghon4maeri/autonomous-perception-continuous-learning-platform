@@ -6,6 +6,56 @@
   "hardware": "RTX 4060 Laptop 8GB VRAM (driver 620.73.04), 14 GiB RAM, Ubuntu 24.04 native, torch 2.5.1+cu121",
   "git_commit": "e385636",
   "detection": {
+    "experiment": "apcl/track-a/kitti-detection-eval",
+    "spec": "experiments/yolov8n-vs-yolo11n-kitti/spec.yaml",
+    "split": "val (KITTI object, Chen et al. 2015 ImageSets/val.txt)",
+    "protocol": "ultralytics-val mAP@0.5 and mAP@0.5:0.95 — not official KITTI R40",
+    "val_labels_sha256": "99a6bf689cee52ec704b5cb0f732cf8211f07b3b442dce8c7064d84cbedeb001",
+    "entries": [
+      {
+        "model_or_tracker": "yolov8n",
+        "metric": "mAP50",
+        "value": 0.5206,
+        "mlflow_run_id": "47753c07d30c4c379c295fa380dc6c04",
+        "split_hash": "5adb268546dcedbe",
+        "train_split_hash": "ea97296b1abe521e",
+        "seed": 42,
+        "evaluated_run": "8cdb568f35e549078500562586f25bcf"
+      },
+      {
+        "model_or_tracker": "yolov8n",
+        "metric": "mAP50_95",
+        "value": 0.3052,
+        "mlflow_run_id": "47753c07d30c4c379c295fa380dc6c04",
+        "split_hash": "5adb268546dcedbe",
+        "train_split_hash": "ea97296b1abe521e",
+        "seed": 42,
+        "evaluated_run": "8cdb568f35e549078500562586f25bcf"
+      },
+      {
+        "model_or_tracker": "yolo11n",
+        "metric": "mAP50",
+        "value": 0.5216,
+        "mlflow_run_id": "205cd7b76a244f5c97554f992c4273f1",
+        "split_hash": "5adb268546dcedbe",
+        "train_split_hash": "ea97296b1abe521e",
+        "seed": 42,
+        "evaluated_run": "9eac38897eb6403390919510cb7e970b"
+      },
+      {
+        "model_or_tracker": "yolo11n",
+        "metric": "mAP50_95",
+        "value": 0.3019,
+        "mlflow_run_id": "205cd7b76a244f5c97554f992c4273f1",
+        "split_hash": "5adb268546dcedbe",
+        "train_split_hash": "ea97296b1abe521e",
+        "seed": 42,
+        "evaluated_run": "9eac38897eb6403390919510cb7e970b"
+      }
+    ],
+    "notes": "The Phase 1 weights (evaluated_run) scored on the corrected val labels with scripts/eval_detection.py; conf, iou, max_det, imgsz and batch are those of the training. On the old labels this evaluation gives the logged training scores within 0.06 pp. The weights themselves were trained on the old, partly wrong train labels, so a model trained on the corrected labels is not compared like for like. Only compare runs with the same val_labels_sha256. Single seed: the yolo11n vs yolov8n gap (+0.10 pp mAP50, -0.33 pp mAP50-95) is not shown to be significant. Training: 50 epochs, imgsz 640, batch 16, profile local-gpu, COCO-pretrained (ultralytics/assets v8.3.0, sha256 in run)."
+  },
+  "detection_superseded": {
     "experiment": "apcl/track-a/kitti-detection",
     "spec": "experiments/yolov8n-vs-yolo11n-kitti/spec.yaml",
     "split": "val (KITTI object, Chen et al. 2015 ImageSets/val.txt)",
@@ -48,7 +98,8 @@
         "seed": 42
       }
     ],
-    "notes": "50 epochs, imgsz 640, batch 16, profile local-gpu, COCO-pretrained (ultralytics/assets v8.3.0, sha256 in run). Single seed: the yolo11n vs yolov8n gap (+0.45 pp mAP50, -0.23 pp mAP50-95) is not shown to be significant."
+    "notes": "50 epochs, imgsz 640, batch 16, profile local-gpu, COCO-pretrained (ultralytics/assets v8.3.0, sha256 in run). Single seed: the yolo11n vs yolov8n gap (+0.45 pp mAP50, -0.23 pp mAP50-95) is not shown to be significant.",
+    "superseded_reason": "wrong_val_labels: labels were normalised with a fixed 1242x375 size, which is wrong for 1424 of 7481 images (322 val boxes had IoU < 0.5 with the KITTI box). Do not compare with detection: the val labels differ. Kept for history only."
   },
   "tracking": {
     "experiment": "apcl/track-a/kitti-tracking",

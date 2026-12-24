@@ -37,6 +37,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..base import DatasetAdapter
+from ..image_size import png_size
 from ..schema import (
     Annotation,
     BoundingBox2D,
@@ -185,13 +186,16 @@ class KITTIDetectionAdapter(DatasetAdapter):
         # ego = Velodyne frame; 4x4 sensor -> ego (see datasets/adapters/kitti/calib.py)
         cam2_to_ego, lidar_to_ego = kitti_extrinsics(calib)
 
-        cam2 = CameraData(
-            image_uri=to_file_uri(image_path),
-            width=1242,   # nominal KITTI resolution — actual may vary
-            height=375,
-            intrinsic_matrix=intrinsic,
-            extrinsic_matrix=cam2_to_ego,
-        ) if image_path.exists() else None
+        cam2 = None
+        if image_path.exists():
+            width, height = png_size(image_path)  # 1242x375, 1224x370, 1238x374 or 1241x376
+            cam2 = CameraData(
+                image_uri=to_file_uri(image_path),
+                width=width,
+                height=height,
+                intrinsic_matrix=intrinsic,
+                extrinsic_matrix=cam2_to_ego,
+            )
 
         lidar = LiDARData(
             point_cloud_uri=to_file_uri(lidar_path),
@@ -322,9 +326,10 @@ class KITTITrackingAdapter(DatasetAdapter):
             frame_idx = img_path.stem  # e.g. "000042"
             bin_path = lidar_dir / f"{frame_idx}.bin"
 
+            width, height = png_size(img_path)
             cam2 = CameraData(
                 image_uri=to_file_uri(img_path),
-                width=1242, height=375,
+                width=width, height=height,
                 intrinsic_matrix=intrinsic,
                 extrinsic_matrix=cam2_to_ego,
             )
