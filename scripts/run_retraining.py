@@ -198,7 +198,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--dt", required=True, help="day of the logs, YYYY-MM-DD")
     ap.add_argument("--reference-run", required=True, help="request id prefix of the normal window")
     ap.add_argument("--current-run", required=True, help="request id prefix of the window to search")
-    ap.add_argument("--label-source", required=True, help="see scripts/select_hard_cases.py")
+    ap.add_argument("--label-source", required=True, choices=["dataset_gt"],
+                    help="the only labels that exist without a review; reviewed frames: scripts/run_trainjob.py")
     ap.add_argument("--allow-dataset-gt", action="store_true", help="demonstration: use the labels of the dataset")
     ap.add_argument("--baseline-runs", nargs="+", required=True, help="MLflow training runs, one per seed")
     ap.add_argument("--seeds", nargs="+", type=int, default=[42, 43])

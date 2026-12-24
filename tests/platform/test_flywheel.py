@@ -28,7 +28,7 @@ def _frame(seq, frame, score=0.9):
 
 
 def _build(frames, guard=GUARD, **kw):
-    return fw.build_manifest(frames, guard, **({"label_source": "human"} | kw))
+    return fw.build_manifest(frames, guard, **({"label_source": "auto"} | kw))
 
 
 def test_manifest_lists_new_frames_and_counts_those_already_in_train():
@@ -61,8 +61,8 @@ def test_nothing_new_or_nothing_selected_is_an_error():
 
 
 @pytest.mark.parametrize("source, allow, ok", [
-    ("human", False, True), ("dataset_gt", True, True), ("dataset_gt", False, False),
-    ("auto", True, False), ("auto", False, False), ("gt", True, False),
+    ("auto", False, True), ("dataset_gt", True, True), ("dataset_gt", False, False),
+    ("human", True, False), ("human", False, False), ("gt", True, False),  # human is only given by a review
 ])
 def test_label_source(source, allow, ok):
     frames = [_frame("0000", "000007")]
@@ -135,6 +135,54 @@ def test_verification_needs_the_same_dataset_files():
         fw.verify_manifest(m, other)
     with pytest.raises(ValueError, match="twice"):
         fw.verify_manifest(_change(m, frames=m["frames"] * 2), GUARD)
+
+
+CAR = {"label": "Car", "x_min": 1.0, "y_min": 2.0, "x_max": 3.0, "y_max": 4.0}
+
+
+def _reviewed(boxes, queue=None, guard=GUARD):
+    queue = queue or _build([_frame("0000", "000007"), _frame("0000", "000009")])
+    refs = [f"tracking/training/0000/{i:06d}" for i in (7, 9)]
+    return fw.build_reviewed_manifest(queue, "ab", boxes, dict.fromkeys(refs, (100, 50)), guard)
+
+
+def test_only_reviewed_frames_are_kept_with_the_boxes_of_the_reviewer():
+    m = _reviewed({"tracking/training/0000/000009": [CAR]})
+    (frame,) = m["frames"]
+    assert (frame["ref"], frame["boxes"], frame["size"]) == ("tracking/training/0000/000009", [CAR], [100, 50])
+    assert (m["label_source"], m["not_reviewed"], m["queue_sha256"]) == ("human", 1, "ab")
+    assert len(fw.verify_manifest(m, GUARD)) == 1
+
+
+@pytest.mark.parametrize("frame", [
+    {"boxes": [CAR | {"x_max": 1.0}]}, {"boxes": [CAR | {"x_min": -1.0}]}, {"boxes": [CAR | {"y_max": 51.0}]},
+    {"boxes": [CAR | {"y_min": float("nan")}]}, {"boxes": [CAR | {"x_min": "1"}]}, {"boxes": [{"label": "Car"}]},
+    {"boxes": None}, {"size": [100, 50, 3]}, {"size": None},
+])
+def test_training_checks_the_reviewed_boxes_again(frame):
+    m = _reviewed({"tracking/training/0000/000007": [CAR]})
+    with pytest.raises(ValueError, match="reviewed box"):
+        fw.verify_manifest(m | {"frames": [m["frames"][0] | frame]}, GUARD)
+
+
+def test_review_repeats_the_leakage_checks():
+    queue = _build([_frame("0000", "000007")])
+    moved = dataclasses.replace(GUARD, tracking_drives={"0000": VAL_DRIVE})
+    with pytest.raises(DriveLeakageError):
+        _reviewed({"tracking/training/0000/000007": []}, queue, moved)
+    with pytest.raises(ValueError, match="no frame has been reviewed"):
+        _reviewed({}, queue)
+    with pytest.raises(ValueError, match="do not wait"):
+        _reviewed({}, _build([_frame("0000", "000007")], label_source="dataset_gt", allow_dataset_gt=True))
+
+
+def test_label_source_and_boxes_must_agree():
+    queue = _build([_frame("0000", "000007"), _frame("0000", "000009")])
+    done = _reviewed({f["ref"]: [] for f in queue["frames"]})
+    for wrong in (queue | {"label_source": "human"}, done | {"label_source": "dataset_gt"},
+                  done | {"frames": [done["frames"][0], queue["frames"][1]]}):
+        with pytest.raises(ValueError, match="bring their own boxes"):
+            fw.verify_manifest(wrong, GUARD)
 
 
 @pytest.fixture

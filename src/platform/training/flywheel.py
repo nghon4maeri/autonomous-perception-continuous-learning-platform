@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,7 @@ MANIFEST_ARTIFACT = "flywheel_manifest.json"  # names in the MLflow run of the s
 MATCHES_ARTIFACT = "kitti_tracking_object_overlap.json"
 MAX_BRIGHTNESS_SPREAD = 0.02  # measured on 100 frames: 0.0004 for the right frames, 0.185 for other sequences
 LABEL_SOURCES = ("auto", "human", "dataset_gt")
+TRAINABLE = ("human", "dataset_gt")
 
 
 def sha256_file(path: Path) -> str:
@@ -77,10 +79,11 @@ class GuardData:
 
 
 def check_label_source(label_source: str, allow_dataset_gt: bool) -> None:
+    """What a selection may claim. ``auto``: the frames wait for a reviewer, no training accepts them."""
     if label_source not in LABEL_SOURCES:
         raise ValueError(f"label_source must be one of {LABEL_SOURCES}, got {label_source!r}")
-    if label_source == "auto":
-        raise ValueError("labels of a model are not used for training before a person has reviewed them")
+    if label_source == "human":
+        raise ValueError("label_source=human is only given by a review (scripts/label_queue.py import)")
     if label_source == "dataset_gt" and not allow_dataset_gt:
         raise ValueError("label_source=dataset_gt is for demonstrations only; it needs allow_dataset_gt=true")
 
@@ -152,11 +155,52 @@ def build_manifest(
     }
 
 
+def build_reviewed_manifest(
+    queue: Mapping[str, Any], queue_sha256: str, reviewed: Mapping[str, Sequence[Mapping[str, Any]]],
+    sizes: Mapping[str, tuple[int, int]], guard: GuardData,
+) -> dict[str, Any]:
+    """The frames of a queue that a person has labelled, with their boxes (label and pixel corners)."""
+    if queue["label_source"] != "auto":
+        raise ValueError(f"these frames do not wait for a review (label_source={queue['label_source']})")
+    frames = [
+        {**f, "size": list(sizes[f["ref"]]), "boxes": [dict(b) for b in reviewed[f["ref"]]]}
+        for f in queue["frames"] if f["ref"] in reviewed
+    ]  # fmt: skip
+    if not frames:
+        raise ValueError("no frame has been reviewed")
+    manifest = {
+        **queue, "label_source": "human", "frames": frames, "queue_sha256": queue_sha256,
+        "not_reviewed": len(queue["frames"]) - len(frames),
+    }  # fmt: skip
+    manifest["drives"], _ = check_frames(verify_manifest(manifest, guard), guard)
+    return manifest
+
+
+def _check_boxes(frame: Mapping[str, Any]) -> None:
+    """Reviewed boxes are pixels inside the picture. The training would silently cut or drop any other box."""
+    try:
+        width, height = frame["size"]
+        numbers = [width, height, *(b[k] for b in frame["boxes"] for k in ("x_min", "y_min", "x_max", "y_max"))]
+        ok = all(not isinstance(n, bool) and math.isfinite(n) for n in numbers) and all(
+            0 <= b["x_min"] < b["x_max"] <= width and 0 <= b["y_min"] < b["y_max"] <= height for b in frame["boxes"]
+        )
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"{frame['ref']}: unusable reviewed boxes ({type(e).__name__} {e})") from None
+    if not ok:
+        raise ValueError(f"{frame['ref']}: a reviewed box is empty or outside the picture of {width}x{height}")
+
+
 def verify_manifest(manifest: Mapping[str, Any], guard: GuardData) -> list[FrameRef]:
     """The frames of a manifest, after checking them against the dataset copy that will be trained on."""
     if manifest["sources"] != dict(guard.sources):
         changed = sorted(k for k in guard.sources if manifest["sources"].get(k) != guard.sources[k])
         raise ValueError(f"the manifest was made with other dataset files: {', '.join(changed) or 'extra entries'}")
+    human = manifest["label_source"] == "human"
+    for f in manifest["frames"]:
+        if {"boxes" in f, "size" in f} != {human}:
+            raise ValueError("reviewed frames, and only they, bring their own boxes")
+        if human:
+            _check_boxes(f)
     refs = [FrameRef.parse(f["ref"]) for f in manifest["frames"]]
     if len(set(refs)) != len(refs):
         raise ValueError("the manifest lists a frame twice")
@@ -168,8 +212,25 @@ def verify_manifest(manifest: Mapping[str, Any], guard: GuardData) -> list[Frame
     return refs
 
 
+def fetch_manifest(run_id: str, sha256: str, folder: Path) -> tuple[dict[str, Any], Path]:
+    """-> (manifest that a selection or review has logged, path of the matches file next to it)
+
+    ``sha256`` makes sure that it is the manifest that was checked. Uses the current MLflow tracking URI.
+    """
+    import mlflow
+
+    run = mlflow.get_run(run_id)
+    if run.info.status != "FINISHED" or run.data.tags.get("archived") == "true":
+        raise ValueError(f"run {run_id} is archived or did not finish")
+    manifest, matches = (
+        Path(mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=name, dst_path=str(folder)))
+        for name in (MANIFEST_ARTIFACT, MATCHES_ARTIFACT)
+    )
+    return load_manifest(manifest, sha256), matches
+
+
 def manifest_bytes(manifest: Mapping[str, Any]) -> bytes:
-    return (json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode()
+    return (json.dumps(manifest, indent=1, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
 def load_manifest(path: Path, sha256: str | None = None) -> dict[str, Any]:

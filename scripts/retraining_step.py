@@ -108,6 +108,8 @@ def check_baselines(runs: list[str], seeds: list[str], model: str, epochs: str) 
 def select(args: argparse.Namespace) -> None:
     from scripts import select_hard_cases
 
+    if args.label_source != "dataset_gt":
+        raise ValueError("the training follows at once, so the labels must exist already: only dataset_gt")
     check_baselines(args.baseline_runs.split(","), args.seeds.split(","), args.model, str(args.epochs))
     argv = ["--dt", args.dt, "--reference-run", args.reference_run, "--current-run", args.current_run,
             "--matches", str(args.matches), "--label-source", args.label_source]

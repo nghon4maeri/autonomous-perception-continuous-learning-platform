@@ -318,3 +318,11 @@ def test_leftover_mount_stops_a_new_run(monkeypatch, tmp_path):
     monkeypatch.setattr(run_trainjob, "node", lambda _: "host /apcl-data 9p ro 0 0")
     with pytest.raises(RuntimeError, match="already mounted"), run_trainjob.dataset_mount(tmp_path, tmp_path):
         pass
+
+
+def test_flywheel_run_and_hash_belong_together():
+    base = ["--image", "apcl/train:x", "--epochs", "1", "--seed", "1"]
+    args = run_trainjob.parse_args([*base, "--flywheel-run", "r", "--flywheel-sha256", "h"])
+    assert (args.flywheel_run, args.flywheel_sha256) == ("r", "h")
+    with pytest.raises(SystemExit):
+        run_trainjob.parse_args([*base, "--flywheel-run", "r"])

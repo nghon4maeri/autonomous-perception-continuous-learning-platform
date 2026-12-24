@@ -120,6 +120,15 @@ def test_select_hands_on_run_and_hash(tmp_path, monkeypatch, allowed):
     assert checked == [(["a", "b"], ["42", "43"], "yolo11n", "50")]
 
 
+@pytest.mark.parametrize("source", ["auto", "human"])
+def test_select_refuses_labels_that_do_not_exist_yet(tmp_path, source):
+    with pytest.raises(ValueError, match="only dataset_gt"):
+        rs.main(["select", "--pipeline", "p", "--dt", "2026-12-24", "--reference-run", "a", "--current-run", "b",
+                 "--label-source", source, "--allow-dataset-gt", "false", "--matches", "/matches/m.json",
+                 "--baseline-runs", "a,b", "--seeds", "42,43", "--model", "yolo11n", "--epochs", "50",
+                 "--run-id-out", str(tmp_path / "run"), "--sha256-out", str(tmp_path / "sha")])
+
+
 @pytest.mark.parametrize("seeds, model, epochs, word", [
     (["42", "43"], "yolo11n", "50", None), (["42", "44"], "yolo11n", "50", "seeds"),
     (["42", "43"], "yolov8n", "50", "yolov8n"), (["42", "43"], "yolo11n", "3", "3 epochs"),

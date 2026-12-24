@@ -268,6 +268,9 @@ def test_dataset_of_another_kitti_copy_is_rebuilt(tmp_path, kitti, weights, caps
 # --- extra frames from the flywheel
 
 
+CAR = {"label": "Car", "x_min": 0.0, "y_min": 0.0, "x_max": 50.0, "y_max": 25.0}
+
+
 def _tracking_root(tmp_path, monkeypatch):
     """Sequence 0000 with three frames; frame 1 has a car, a sitting person and a tram."""
     monkeypatch.setenv("APCL_DATA_ROOT", str(tmp_path / "data"))
@@ -283,10 +286,10 @@ def _tracking_root(tmp_path, monkeypatch):
     ))
 
 
-def _flywheel_run(tmp_path, monkeypatch, ref="tracking/training/0000/000001", label_source="dataset_gt"):
+def _flywheel_run(tmp_path, monkeypatch, ref="tracking/training/0000/000001", label_source="dataset_gt", **frame):
     monkeypatch.setattr(td.GuardData, "load", lambda root, matches: GUARD if matches.is_file() else 1 / 0)
     manifest = {"version": 1, "label_source": label_source, "sources": GUARD.sources,
-                "frames": [{"ref": ref, "score": 1.0, "request_id": "r"}]}
+                "frames": [{"ref": ref, "score": 1.0, "request_id": "r"} | frame]}
     td.mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'm.db'}")
     exp = td.mlflow.create_experiment("apcl/track-c/smoke-flywheel", artifact_location=(tmp_path / "art").as_uri())
     with td.mlflow.start_run(experiment_id=exp) as run:
@@ -315,6 +318,23 @@ def test_flywheel_frames_are_added_to_train_only(tmp_path, kitti, weights, monke
     assert call["tags"]["label_source"] == "dataset_gt"
 
 
+@pytest.mark.parametrize("boxes, expected", [([CAR], "0 0.250000 0.250000 0.500000 0.500000"), ([], "")])
+def test_reviewed_labels_replace_the_ground_truth(tmp_path, kitti, weights, monkeypatch, boxes, expected):
+    _tracking_root(tmp_path, monkeypatch)
+    (tmp_path / "data/kitti/tracking/training/label_02/0000.txt").unlink()  # not needed: a person has labelled them
+    extra = _flywheel_run(tmp_path, monkeypatch, label_source="human", size=[100, 50], boxes=boxes)
+    assert td.main(_argv(tmp_path, kitti, weights, *extra)) == 0
+    assert (tmp_path / "yolo/labels/train/tracking_0000_000001.txt").read_text() == expected
+    assert FakeTrainer.calls[0]["tags"]["label_source"] == "human"
+
+
+def test_labels_for_a_picture_of_another_size_are_refused(tmp_path, kitti, weights, monkeypatch):
+    _tracking_root(tmp_path, monkeypatch)
+    extra = _flywheel_run(tmp_path, monkeypatch, label_source="human", size=[1242, 375], boxes=[CAR])
+    with pytest.raises(ValueError, match="1242"):
+        td.main(_argv(tmp_path, kitti, weights, "--dry-run", *extra))
+
+
 def test_flywheel_dataset_is_not_reused_for_a_plain_training(tmp_path, kitti, weights, monkeypatch, capsys):
     _tracking_root(tmp_path, monkeypatch)
     extra = _flywheel_run(tmp_path, monkeypatch)
@@ -327,7 +347,8 @@ def test_flywheel_dataset_is_not_reused_for_a_plain_training(tmp_path, kitti, we
 
 
 @pytest.mark.parametrize("change", [
-    {"label_source": "human"}, {"ref": "object/training/000001"}, {"ref": "tracking/testing/0000/000001"},
+    {"label_source": "human"}, {"label_source": "auto"}, {"boxes": [], "size": [100, 50]},
+    {"label_source": "human", "size": [100, 50], "boxes": [CAR | {"label": "Tram"}]}, {"boxes": []}, {"ref": "object/training/000001"}, {"ref": "tracking/testing/0000/000001"},
     {"ref": "tracking/training/0001/000001"},  # a val drive
 ])
 def test_unsupported_flywheel_manifest_is_refused(tmp_path, kitti, weights, monkeypatch, change):

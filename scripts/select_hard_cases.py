@@ -111,7 +111,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--reference-run", required=True, help="request id prefix of the normal window")
     ap.add_argument("--current-run", required=True, help="request id prefix of the window to search")
     ap.add_argument("--matches", required=True, type=Path, help="result of scripts/kitti_drive_overlap.py")
-    ap.add_argument("--label-source", required=True, choices=flywheel.LABEL_SOURCES)
+    ap.add_argument("--label-source", required=True, choices=("auto", "dataset_gt"),
+                    help="auto: the frames wait for a reviewer (scripts/label_queue.py)")
     ap.add_argument("--allow-dataset-gt", action="store_true", help="demonstration: use the labels of the dataset")
     ap.add_argument("--config", type=Path, default=CONFIG)
     ap.add_argument("--experiment", default=EXPERIMENT)

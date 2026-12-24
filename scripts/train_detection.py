@@ -37,18 +37,20 @@ import torch  # noqa: E402
 from datasets.adapters.kitti.adapter import KITTIDetectionAdapter  # noqa: E402
 from datasets.adapters.kitti.drives import DriveLeakageError  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
+from datasets.adapters.schema import Annotation, BoundingBox2D  # noqa: E402
 from src.perception.detection.data_adapter import (  # noqa: E402
     TRACKING_PREFIX,
+    YOLO_CLASSES,
     KITTIYOLOAdapter,
+    ReviewedLabels,
     add_tracking_frames,
 )
 from src.perception.detection.trainer import YOLOTrainer  # noqa: E402
 from src.platform.tracking.mlflow_helpers import require_experiment_prefix  # noqa: E402
 from src.platform.training.flywheel import (  # noqa: E402
-    MANIFEST_ARTIFACT,
-    MATCHES_ARTIFACT,
+    TRAINABLE,
     GuardData,
-    load_manifest,
+    fetch_manifest,
     verify_manifest,
 )
 
@@ -225,29 +227,36 @@ class Flywheel:
     sha256: str
     label_source: str
     frames: tuple[tuple[str, str], ...]  # KITTI tracking (sequence, frame)
+    reviewed: dict[tuple[str, str], ReviewedLabels] | None = None  # label_source=human: the labels to train on
 
 
 def load_flywheel(run_id: str, sha256: str, mlflow_uri: str, kitti_root: Path) -> Flywheel:
-    """The manifest a selection run has logged. ``sha256`` makes sure that it is the one that was checked, and the
-    leakage checks are repeated against the dataset copy that is trained on."""
+    """The manifest that a selection or a review has logged. The leakage checks are repeated against the dataset copy that
+    is trained on."""
     mlflow.set_tracking_uri(mlflow_uri)
-    selection = mlflow.get_run(run_id)
-    if selection.info.status != "FINISHED" or selection.data.tags.get("archived") == "true":
-        raise UsageError(f"selection run {run_id} is archived or did not finish")
     with tempfile.TemporaryDirectory() as tmp:
-        def artifact(name: str) -> Path:
-            return Path(mlflow.artifacts.download_artifacts(
-                run_id=run_id, artifact_path=name, dst_path=tmp, tracking_uri=mlflow_uri
-            ))
-
         try:
-            manifest = load_manifest(artifact(MANIFEST_ARTIFACT), sha256)
-            if manifest["label_source"] != "dataset_gt":
-                raise ValueError("only label_source=dataset_gt can be trained on: there is no store of reviewed labels")
-            refs = verify_manifest(manifest, GuardData.load(kitti_root, artifact(MATCHES_ARTIFACT)))
+            manifest, matches = fetch_manifest(run_id, sha256, Path(tmp))
+            source = manifest["label_source"]
+            if source not in TRAINABLE:
+                raise ValueError(f"label_source={source}: nobody has reviewed these frames (scripts/label_queue.py)")
+            refs = verify_manifest(manifest, GuardData.load(kitti_root, matches))
+            frames = tuple((r.sequence or "", r.frame) for r in refs)
+            reviewed = None
+            if source == "human":
+                reviewed = {key: reviewed_labels(f) for key, f in zip(frames, manifest["frames"], strict=True)}
         except (ValueError, DriveLeakageError, FileNotFoundError) as e:
             raise UsageError(f"flywheel manifest refused: {e}") from None
-    return Flywheel(run_id, sha256, manifest["label_source"], tuple((r.sequence or "", r.frame) for r in refs))
+    return Flywheel(run_id, sha256, source, frames, reviewed)
+
+
+def reviewed_labels(frame: dict[str, Any]) -> ReviewedLabels:
+    boxes = [
+        Annotation(YOLO_CLASSES.index(b["label"]), b["label"],
+                   BoundingBox2D(b["x_min"], b["y_min"], b["x_max"], b["y_max"]))
+        for b in frame["boxes"]
+    ]
+    return ReviewedLabels(tuple(frame["size"]), boxes)
 
 
 def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: str,
@@ -276,7 +285,9 @@ def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: s
     manifest.write_text("{}")  # marks the directory as ours, so an interrupted build can be replaced
     yaml_path = KITTIYOLOAdapter(kitti_root, yolo_out, profile=profile).build()
     if flywheel:
-        add_tracking_frames(resolve_dataset_root("kitti_tracking"), flywheel.frames, yolo_out)
+        add_tracking_frames(
+            resolve_dataset_root("kitti_tracking"), flywheel.frames, yolo_out, flywheel.reviewed
+        )
     stats = dataset_stats(yolo_out)
     for s in ("train", "val"):
         if stats[s]["images"] != counts[s] or stats[s]["labels"] != counts[s]:

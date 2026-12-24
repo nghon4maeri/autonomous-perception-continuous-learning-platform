@@ -23,7 +23,8 @@ where all coords are normalized to [0, 1] by image dimensions.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -85,6 +86,14 @@ def _annotation_to_yolo_line(ann: Annotation, img_w: int, img_h: int) -> str | N
 TRACKING_PREFIX = "tracking_"  # file names of the frames that are not in the official train split
 
 
+@dataclass(frozen=True)
+class ReviewedLabels:
+    """What a person has drawn on a picture of ``size`` (width, height). No boxes means: no objects."""
+
+    size: tuple[int, int]
+    boxes: Sequence[Annotation]
+
+
 def _write_frame(frame: SensorFrame, name: str, img_dir: Path, lbl_dir: Path) -> None:
     cam = frame.cameras["cam2"]
     lines = (_annotation_to_yolo_line(ann, cam.width, cam.height) for ann in frame.annotations)
@@ -94,10 +103,13 @@ def _write_frame(frame: SensorFrame, name: str, img_dir: Path, lbl_dir: Path) ->
     (lbl_dir / f"{name}.txt").write_text("\n".join(ln for ln in lines if ln is not None))
 
 
-def add_tracking_frames(tracking_root: Path, frames: Iterable[tuple[str, str]], output_dir: Path) -> int:
-    """Add frames (sequence, frame) of the KITTI tracking training set, with their ground truth, to the train split.
+def add_tracking_frames(
+    tracking_root: Path, frames: Iterable[tuple[str, str]], output_dir: Path,
+    reviewed: Mapping[tuple[str, str], ReviewedLabels] | None = None,
+) -> int:
+    """Add frames (sequence, frame) of the KITTI tracking training set to the train split.
 
-    The caller has checked that they do not come from a val drive (src/platform/training/flywheel.py).
+    Their labels are the ground truth of the dataset, or the ``reviewed`` ones when these are given. The caller has checked that they do not come from a val drive (src/platform/training/flywheel.py).
     """
     wanted: dict[str, set[str]] = {}
     for sequence, frame_id in frames:
@@ -105,11 +117,17 @@ def add_tracking_frames(tracking_root: Path, frames: Iterable[tuple[str, str]], 
     adapter = KITTITrackingAdapter(root=tracking_root, split="train", profile="local-gpu")
     for sequence, ids in sorted(wanted.items()):
         label_file = tracking_root / "training" / "label_02" / f"{sequence}.txt"
-        if not label_file.is_file():  # the adapter would return frames without objects
+        if reviewed is None and not label_file.is_file():  # the adapter would return frames without objects
             raise FileNotFoundError(label_file)
         found = set()
         for frame in adapter.iter_frames(sequence):
             if frame.frame_id in ids:
+                if reviewed is not None:
+                    labels, cam = reviewed[sequence, frame.frame_id], frame.cameras["cam2"]
+                    if labels.size != (cam.width, cam.height):
+                        raise ValueError(f"{sequence}/{frame.frame_id} was labelled as {labels.size}, "
+                                         f"the picture has {cam.width}x{cam.height}")
+                    frame = replace(frame, annotations=list(labels.boxes))
                 name = f"{TRACKING_PREFIX}{sequence}_{frame.frame_id}"
                 _write_frame(frame, name, output_dir / "images" / "train", output_dir / "labels" / "train")
                 found.add(frame.frame_id)

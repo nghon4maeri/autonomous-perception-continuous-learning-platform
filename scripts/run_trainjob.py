@@ -254,9 +254,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--experiment", default=EXPERIMENT)
     ap.add_argument("--purpose", default="pipeline-check", help="MLflow tag of the run")
+    ap.add_argument("--flywheel-run", help="MLflow run with a manifest of extra training frames")
+    ap.add_argument("--flywheel-sha256", help="hash of that manifest")
     ap.add_argument("--deadline-s", type=int, default=3600, help="the cluster stops the job after this time")
     ap.add_argument("--min-available-mib", type=int, default=1024)
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if bool(args.flywheel_run) != bool(args.flywheel_sha256):
+        ap.error("--flywheel-run and --flywheel-sha256 belong together")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -273,10 +278,9 @@ def main(argv: list[str] | None = None) -> int:
 
     name = f"{args.model}-{time.strftime('%m%d-%H%M%S')}"
     tags = {"runtime": "trainjob", "trainjob": name, "image": args.image, "purpose": args.purpose}
-    job = build_trainjob(
-        name, args.image, detection_args(args.model, args.epochs, args.seed, args.experiment, tags),
-        deadline_s=args.deadline_s,
-    )
+    flywheel = (args.flywheel_run, args.flywheel_sha256) if args.flywheel_run else None
+    job_args = detection_args(args.model, args.epochs, args.seed, args.experiment, tags, flywheel=flywheel)
+    job = build_trainjob(name, args.image, job_args, deadline_s=args.deadline_s)
     out = REPO_ROOT / "runs" / "trainjobs" / name
     out.mkdir(parents=True)
     kills_before = oom_kills()
