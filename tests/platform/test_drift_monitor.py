@@ -560,3 +560,189 @@ def test_cli_passes_source_to_log_transition(monkeypatch):
         cache, dm.DriftMetrics(registry=CollectorRegistry()), dm.StateTracker(1), args, now=3000
     )
     assert seen["source"] == "fixture"
+
+
+def test_unpaired_windows_compare_disjoint_sequences_without_frame_pairing():
+    ref = _rows("BASE", 250, seqs=("0000", "0002"), t0=1000.0)
+    # Disjoint sequences (never share a frame_key with ref) + one stale + one error + one null
+    cur = _rows("CUR", 150, seqs=("0009", "0010"), t0=2000.0)
+    other = _rows("OTHER", 80, seqs=("0011",), t0=2500.0)
+    stale = _rows("CUR", 10, seqs=("0012",), t0=100.0)
+    err = _rows("CUR", 5, seqs=("0013",), t0=2050.0, status="error")
+    cur_with_null = cur.copy()
+    cur_with_null.loc[cur_with_null.index[0], "brightness"] = np.nan
+    df = pd.concat([ref, cur_with_null, other, stale, err], ignore_index=True)
+
+    # Paired mode (default) must stay unchanged: disjoint sequences -> 0 paired rows
+    w_paired = dm.select_windows(
+        df, "BASE", window_rows=100, max_age_s=600, now=2200, current_run_prefix="CUR"
+    )
+    assert w_paired.current.empty and w_paired.pairing_coverage == 0.0
+
+    # Unpaired mode: keeps full deduped reference + latest window_rows usable current rows
+    w = dm.select_windows(
+        df,
+        "BASE",
+        window_rows=100,
+        max_age_s=600,
+        now=2200,
+        current_run_prefix="CUR",
+        unpaired=True,
+    )
+    assert len(w.reference) == 250
+    assert len(w.current) == 100
+    assert w.current_runs == ["CUR"]
+    assert w.pairing_coverage is None
+    assert w.missing_values == 1
+    assert not w.current["request_id"].str.startswith("BASE/").any()
+
+
+def test_unpaired_evaluate_allows_unequal_windows_and_detects_drift():
+    ref = _rows("BASE", 550, brightness=100.0, seqs=("0000", "0002"), seed=1, t0=1000.0)
+    same_cur = _rows("CTRL", 450, brightness=100.0, seqs=("0009", "0010"), seed=2, t0=2000.0)
+    dark_cur = _rows("INJ", 450, brightness=30.0, seqs=("0009", "0010"), seed=3, t0=2000.0)
+
+    ev_same = dm.evaluate(
+        pd.concat([ref, same_cur], ignore_index=True),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+        unpaired=True,
+    )
+    assert ev_same.mode == "unpaired"
+    assert ev_same.state == "no_drift"
+    assert ev_same.reference_rows == 550
+    assert ev_same.n_current == 400
+    assert ev_same.pairing_coverage is None
+
+    ev_dark = dm.evaluate(
+        pd.concat([ref, dark_cur], ignore_index=True),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+        unpaired=True,
+    )
+    assert ev_dark.mode == "unpaired"
+    assert ev_dark.state == "drift"
+    assert {c.column: c.drifted for c in ev_dark.report.columns}["brightness"] is True
+
+
+def test_unpaired_evaluate_unknown_when_reference_below_min_rows():
+    ref = _rows("BASE", 200, seqs=("0000",), t0=1000.0)
+    cur = _rows("CUR", 500, seqs=("0009",), t0=2000.0)
+    ev = dm.evaluate(
+        pd.concat([ref, cur], ignore_index=True),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+        unpaired=True,
+    )
+    assert ev.state == "unknown"
+    assert ev.report is None
+    assert ev.reference_rows == 200
+    assert ev.n_current == 400
+    assert ev.mode == "unpaired"
+
+
+def test_unpaired_metrics_export_nan_pairing_coverage():
+    import math
+
+    reg = CollectorRegistry()
+    m = dm.DriftMetrics(registry=reg)
+    ref = _rows("BASE", 500, brightness=100.0, seqs=("0000",), seed=1, t0=1000.0)
+    cur = _rows("INJ", 500, brightness=30.0, seqs=("0009",), seed=2, t0=2000.0)
+    ev = dm.evaluate(
+        pd.concat([ref, cur], ignore_index=True),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+        unpaired=True,
+    )
+    m.update(ev, now=3000)
+    assert math.isnan(reg.get_sample_value("apcl_drift_pairing_coverage"))
+    assert reg.get_sample_value("apcl_drift_detected", {"column": "brightness"}) == 1.0
+    assert reg.get_sample_value("apcl_drift_state", {"state": "drift"}) == 1.0
+    assert reg.get_sample_value("apcl_drift_window_rows") == 400
+
+
+def test_unpaired_log_transition_records_mode_and_omits_pairing_coverage():
+    import mlflow
+
+    ref = _rows("BASE", 500, brightness=100.0, seqs=("0000",), seed=1, t0=1000.0)
+    cur = _rows("INJ", 500, brightness=30.0, seqs=("0009",), seed=2, t0=2000.0)
+    ev = dm.evaluate(
+        pd.concat([ref, cur], ignore_index=True),
+        "BASE",
+        window_rows=400,
+        max_age_s=1e9,
+        now=3000,
+        min_rows=400,
+        unpaired=True,
+    )
+    run_id = dm.log_transition(
+        ev,
+        reference_run_id="BASE",
+        dataset="kitti",
+        split="train",
+        experiment="apcl/track-c/smoke-drift-monitor",
+        source="fixture",
+    )
+    run = mlflow.get_run(run_id)
+    assert run.data.params["reference"] == "run=BASE,unpaired"
+    assert run.data.params["comparison_mode"] == "unpaired"
+    assert "pairing_coverage" not in run.data.metrics
+    assert float(run.data.metrics["brightness_drifted"]) == 1.0
+
+
+def test_parse_args_and_tick_unpaired_flag(monkeypatch):
+    base = [
+        "--reference-run-id",
+        "BASE",
+        "--dataset",
+        "kitti",
+        "--split",
+        "train",
+        "--mlflow-uri",
+        "http://localhost:5000",
+        "--source",
+        "fixture",
+        "--experiment",
+        "apcl/track-c/smoke-drift-monitor",
+    ]
+    assert dm._parse_args(base).unpaired is False
+    args = dm._parse_args([*base, "--unpaired"])
+    assert args.unpaired is True
+
+    ref = _rows("BASE", 1050, brightness=100.0, seqs=("0000", "0002"), seed=1, t0=1000.0)
+    cur = _rows("INJ", 1050, brightness=30.0, seqs=("0009", "0010"), seed=2, t0=2000.0)
+    cache = _FrameCache(pd.concat([ref, cur], ignore_index=True))
+    args.window_rows, args.max_age_s = 1000, 1e9
+
+    seen = {}
+    monkeypatch.setattr(dm, "log_transition", lambda ev, **k: seen.update(ev=ev, **k) or "r" * 32)
+    reg = CollectorRegistry()
+    ev = dm.tick(cache, dm.DriftMetrics(registry=reg), dm.StateTracker(1), args, now=3000)
+    assert ev is not None and ev.state == "drift" and ev.mode == "unpaired"
+    assert seen["ev"].mode == "unpaired"
+    assert reg.get_sample_value("apcl_drift_detected", {"column": "brightness"}) == 1.0
+
+
+def test_tick_unpaired_empty_current_logs_cleanly_and_reports_unknown():
+    import math
+
+    reg = CollectorRegistry()
+    m = dm.DriftMetrics(registry=reg)
+    cache = _FrameCache(_rows("BASE", 1000, seqs=("0000",), t0=1000.0))
+    ev = dm.tick(cache, m, dm.StateTracker(), _args(unpaired=True, window_rows=1000), now=3000)
+    assert ev is not None and ev.state == "unknown" and ev.n_current == 0 and ev.mode == "unpaired"
+    assert math.isnan(reg.get_sample_value("apcl_drift_pairing_coverage"))
+    assert reg.get_sample_value("apcl_drift_eval_errors_total") == 0
+    assert reg.get_sample_value("apcl_drift_state", {"state": "unknown"}) == 1.0

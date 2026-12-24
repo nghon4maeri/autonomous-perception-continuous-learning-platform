@@ -95,7 +95,7 @@ class Windows:
     reference: pd.DataFrame
     current: pd.DataFrame
     current_runs: list[str] = field(default_factory=list)
-    pairing_coverage: float = 0.0  # paired / recent non-reference rows (1.0 = all frames known)
+    pairing_coverage: float | None = 0.0  # paired / recent non-ref rows; None when unpaired
     missing_values: int = 0  # recent rows without a monitored value
 
 
@@ -107,15 +107,22 @@ def select_windows(
     max_age_s: float,
     now: float,
     current_run_prefix: str | None = None,
+    unpaired: bool = False,
 ) -> Windows:
-    """Latest ``window_rows`` ok, recent, non-reference rows whose frame exists in the reference,
-    and the reference rows of the same frames (one per frame, first by timestamp). Rows with a
-    malformed or missing ``request_id`` are skipped. A row without a monitored value cannot be
-    compared (``compute_drift`` would drop it and the window would fall below ``min_rows``): such
-    a reference frame is unpaired, such a recent row is excluded but still counts in the
-    ``pairing_coverage`` denominator and in ``missing_values``, so bad data stays visible.
-    ``current_run_prefix`` keeps only current rows whose replay_run_id starts with it (a demo
-    must not see the still-recent rows of an earlier demo over the same frames)."""
+    """Latest ``window_rows`` ok, recent, non-reference rows and their reference window.
+
+    In paired mode (default, ``unpaired=False``), only recent rows whose frame exists in the
+    reference are kept, and the reference holds those exact frames (one per frame, first by
+    timestamp). In unpaired mode (``unpaired=True``, the design notes), the latest ``window_rows``
+    usable recent rows are compared against the full deduplicated reference distribution without
+    frame-key pairing (``pairing_coverage=None``).
+
+    Rows with a malformed or missing ``request_id`` are skipped. A row without a monitored value
+    cannot be compared (``compute_drift`` would drop it and the window would fall below
+    ``min_rows``): such a reference row is dropped, and such a recent row is excluded while still
+    counted in ``missing_values`` (and in the ``pairing_coverage`` denominator in paired mode),
+    so bad data stays visible. ``current_run_prefix`` keeps only current rows whose
+    ``replay_run_id`` starts with it (a demo must not see still-recent rows of an earlier demo)."""
     import pandas as pd
 
     ok = df[df["status"] == "ok"] if "status" in df.columns else df
@@ -130,10 +137,15 @@ def select_windows(
     if current_run_prefix is not None:
         recent = recent[recent["request_id"].str.startswith(current_run_prefix)]
     usable = recent.dropna(subset=monitored)
-    paired = usable[usable["_key"].isin(set(ref["_key"]))]
-    coverage = len(paired) / len(recent) if len(recent) else 0.0
-    cur = paired.sort_values("timestamp", kind="stable").tail(window_rows)
-    reference = pd.merge(cur[["_key"]], ref, on="_key", how="left")
+    if unpaired:
+        cur = usable.sort_values("timestamp", kind="stable").tail(window_rows)
+        reference = ref
+        coverage: float | None = None
+    else:
+        paired = usable[usable["_key"].isin(set(ref["_key"]))]
+        coverage = len(paired) / len(recent) if len(recent) else 0.0
+        cur = paired.sort_values("timestamp", kind="stable").tail(window_rows)
+        reference = pd.merge(cur[["_key"]], ref, on="_key", how="left")
     return Windows(
         reference=reference.drop(columns="_key"),
         current=cur.drop(columns="_key"),
@@ -152,11 +164,12 @@ class Evaluation:
     window_start: float | None = None
     window_end: float | None = None
     run_shares: dict[str, float] = field(default_factory=dict)
-    pairing_coverage: float = 0.0
+    pairing_coverage: float | None = 0.0
     missing_values: int = 0
     newest_row_age_s: float | None = None
     reference_rows: int = 0
     reference_sha256: str = ""
+    mode: str = "paired"  # paired | unpaired
 
 
 def evaluate(
@@ -168,6 +181,7 @@ def evaluate(
     now: float | None = None,
     min_rows: int = MIN_ROWS,
     current_run_prefix: str | None = None,
+    unpaired: bool = False,
 ) -> Evaluation:
     now = time.time() if now is None else now
     w = select_windows(
@@ -177,6 +191,7 @@ def evaluate(
         max_age_s=max_age_s,
         now=now,
         current_run_prefix=current_run_prefix,
+        unpaired=unpaired,
     )
     n = len(w.current)
     ts = w.current["timestamp"].astype(float)
@@ -196,6 +211,7 @@ def evaluate(
         "newest_row_age_s": now - float(ts.max()) if n else None,
         "reference_rows": len(w.reference),
         "reference_sha256": hashlib.sha256(ref_ids.encode()).hexdigest(),
+        "mode": "unpaired" if unpaired else "paired",
     }
     if n < min_rows or len(w.reference) < min_rows:
         return Evaluation("unknown", None, n, **common)
@@ -264,7 +280,7 @@ class DriftMetrics:
 
     def update(self, ev: Evaluation, now: float) -> None:
         self.rows.set(ev.n_current)
-        self.coverage.set(ev.pairing_coverage)
+        self.coverage.set(float("nan") if ev.pairing_coverage is None else ev.pairing_coverage)
         self.missing.set(ev.missing_values)
         self.row_age.set(float("nan") if ev.newest_row_age_s is None else ev.newest_row_age_s)
         self.last_eval.set(now)
@@ -376,22 +392,25 @@ def log_transition(
     if ev.report is None:
         raise ValueError("cannot log an unknown evaluation")
     metrics = {f"window_share.{run}": share for run, share in ev.run_shares.items()}
-    metrics["pairing_coverage"] = ev.pairing_coverage
+    if ev.pairing_coverage is not None:
+        metrics["pairing_coverage"] = ev.pairing_coverage
     if ev.window_start is not None and ev.window_end is not None:
         metrics["window_start_ts"], metrics["window_end_ts"] = ev.window_start, ev.window_end
     tags = {"drift_monitor": "true"}
     if demo_run_id:
         tags["demo_run_id"] = demo_run_id
+    ref_mode = "unpaired" if ev.mode == "unpaired" else "frame-paired"
     return log_drift_to_mlflow(
         ev.report,
         dataset=dataset,
         split=split,
-        reference_desc=f"run={reference_run_id},frame-paired",
+        reference_desc=f"run={reference_run_id},{ref_mode}",
         current_desc=f"runs={'+'.join(ev.current_runs)}",
         experiment=experiment,
         source=source,
         extra_params={
             "state": ev.state,
+            "comparison_mode": ev.mode,
             "reference_run_id": reference_run_id,
             "current_replay_runs": ",".join(ev.current_runs),
             "reference_rows": ev.reference_rows,
@@ -414,6 +433,7 @@ def tick(
     gauges and is retried at the next evaluation."""
     try:
         dts = sorted(set(utc_dts(now)) | set(args.reference_dt or []))
+        unpaired = bool(getattr(args, "unpaired", False))
         ev = evaluate(
             cache.rows(dts),
             args.reference_run_id,
@@ -421,21 +441,35 @@ def tick(
             max_age_s=args.max_age_s,
             now=now,
             current_run_prefix=getattr(args, "current_run_prefix", None),
+            unpaired=unpaired,
         )
         metrics.update(ev, now)
-        if ev.n_current == 0:
-            logger.warning(
-                "no paired rows: is reference run %s in dt %s? (use --reference-dt)",
-                args.reference_run_id,
-                ",".join(dts),
-            )
+        if ev.n_current == 0 or ev.reference_rows == 0:
+            if unpaired:
+                logger.warning(
+                    "unpaired eval incomplete (reference_rows=%d current_rows=%d): "
+                    "is reference run %s in dt %s? (use --reference-dt)",
+                    ev.reference_rows,
+                    ev.n_current,
+                    args.reference_run_id,
+                    ",".join(dts),
+                )
+            else:
+                logger.warning(
+                    "no paired rows: is reference run %s in dt %s? (use --reference-dt)",
+                    args.reference_run_id,
+                    ",".join(dts),
+                )
         scores = {c.column: round(c.score, 4) for c in ev.report.columns} if ev.report else {}
         shares = {r: round(s, 3) for r, s in ev.run_shares.items()}
+        cov_str = "n/a" if ev.pairing_coverage is None else f"{ev.pairing_coverage:.3f}"
         logger.info(
-            "eval state=%s rows=%d coverage=%.3f missing=%d shares=%s scores=%s",
+            "eval mode=%s state=%s rows=%d ref_rows=%d coverage=%s missing=%d shares=%s scores=%s",
+            ev.mode,
             ev.state,
             ev.n_current,
-            ev.pairing_coverage,
+            ev.reference_rows,
+            cov_str,
             ev.missing_values,
             shares,
             scores,
@@ -488,6 +522,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=None,
         help="only replay runs whose id starts with this count as current (default: all "
         "non-reference runs); a demo passes its own prefix to ignore earlier demos",
+    )
+    p.add_argument(
+        "--unpaired",
+        action="store_true",
+        help="compare the current window against the full reference run distribution without "
+        "frame-key pairing (for cross-sequence / production traffic, the design notes)",
     )
     p.add_argument("--confirm-evals", type=int, default=2)
     p.add_argument(
@@ -551,10 +591,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     cache, metrics, tracker = SilverCache(store), DriftMetrics(), StateTracker(args.confirm_evals)
     start_http_server(args.metrics_port, addr=args.metrics_host)
     logger.info(
-        "metrics on http://%s:%d/metrics; reference=%s",
+        "metrics on http://%s:%d/metrics; reference=%s mode=%s",
         args.metrics_host,
         args.metrics_port,
         args.reference_run_id,
+        "unpaired" if args.unpaired else "paired",
     )
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
