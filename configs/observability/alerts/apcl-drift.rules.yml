@@ -23,7 +23,7 @@ groups:
           severity: warning
           service: drift-monitor
         annotations:
-          summary: 'Input drift on {{ $labels.column }} (frame-paired window vs reference replay)'
+          summary: 'Input drift on {{ $labels.column }} (current window vs reference replay)'
           description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
       - alert: APCLDriftMonitorStale
         expr: time() - max(apcl_drift_last_eval_timestamp_seconds{job="drift-monitor"}) > 120
@@ -73,7 +73,7 @@ groups:
           severity: warning
           service: drift-monitor
         annotations:
-          summary: 'Drift monitor has had no full frame-paired window for 30 m (no traffic, or reference run not found)'
+          summary: 'Drift monitor has had no full window for 30 m (no traffic, or reference run not found)'
       - alert: APCLLogMonitorDown
         expr: up{job="log-monitor"} == 0
         for: 2m

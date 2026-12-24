@@ -138,6 +138,7 @@ def test_dashboard_queries_only_exported_series_through_the_provisioned_datasour
         "apcl_gateway_log_dropped_total",
         "apcl_log_monitor_flags_total",
         "apcl_drift_score",
+        "apcl_drift_threshold",
     ):
         assert required in used
 

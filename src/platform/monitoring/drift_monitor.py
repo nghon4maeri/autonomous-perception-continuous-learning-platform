@@ -39,7 +39,13 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
 from src.platform.ingestion.replay_producer import parse_loop_frame_id
-from src.platform.monitoring.drift import DEFAULT_LOG_COLUMNS, MIN_ROWS, DriftReport, compute_drift
+from src.platform.monitoring.drift import (
+    DEFAULT_LOG_COLUMNS,
+    MIN_ROWS,
+    ColumnDrift,
+    DriftReport,
+    compute_drift,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -49,6 +55,19 @@ logger = logging.getLogger(__name__)
 PREFIX = "inference-logs"
 EXPERIMENT = "apcl/track-c/kitti-drift-demo"
 STATES = ("unknown", "no_drift", "drift")
+
+# Unpaired mode compares different scenes, where Evidently's default 0.1 flagged 3/3 unperturbed
+# controls on both columns (C8 study). ``brightness`` uses the PROVISIONAL threshold the owner
+# approved on 2026-12-24 (max control score x 1.5), valid only for UNPAIRED_WINDOW_ROWS current
+# rows. ``blur_score`` has no validated threshold: it is scored and exported but never alerts.
+# Paired mode was not part of the study and keeps the defaults on every column.
+UNPAIRED_THRESHOLD_RUN_ID = "caf20f59d3ba42689c169914a7964d12"
+UNPAIRED_WINDOW_ROWS = 1000
+UNPAIRED_COLUMNS: tuple[ColumnDrift, ...] = (
+    ColumnDrift("brightness", "wasserstein", threshold=1.632),
+    ColumnDrift("blur_score", "wasserstein"),
+)
+UNPAIRED_ALERT_COLUMNS = frozenset({"brightness"})
 COLUMNS = (
     "request_id",
     "timestamp",
@@ -170,6 +189,14 @@ class Evaluation:
     reference_rows: int = 0
     reference_sha256: str = ""
     mode: str = "paired"  # paired | unpaired
+    # columns that may set state=drift and apcl_drift_detected; the others are report-only
+    alert_columns: frozenset[str] = frozenset(c.column for c in DEFAULT_LOG_COLUMNS)
+
+    @property
+    def drifted_columns(self) -> list[str]:
+        """Alerting columns above their threshold."""
+        cols = self.report.columns if self.report else []
+        return [c.column for c in cols if c.drifted and c.column in self.alert_columns]
 
 
 def evaluate(
@@ -183,6 +210,8 @@ def evaluate(
     current_run_prefix: str | None = None,
     unpaired: bool = False,
 ) -> Evaluation:
+    """Score one window. With ``unpaired=True`` the approved threshold only holds for
+    ``window_rows=UNPAIRED_WINDOW_ROWS`` (enforced by the CLI, not here)."""
     now = time.time() if now is None else now
     w = select_windows(
         df,
@@ -213,11 +242,16 @@ def evaluate(
         "reference_sha256": hashlib.sha256(ref_ids.encode()).hexdigest(),
         "mode": "unpaired" if unpaired else "paired",
     }
+    columns = UNPAIRED_COLUMNS if unpaired else DEFAULT_LOG_COLUMNS
+    if unpaired:
+        common["alert_columns"] = UNPAIRED_ALERT_COLUMNS
     if n < min_rows or len(w.reference) < min_rows:
         return Evaluation("unknown", None, n, **common)
-    report = compute_drift(w.reference, w.current, DEFAULT_LOG_COLUMNS, min_rows=min_rows)
-    state = "drift" if any(c.drifted for c in report.columns) else "no_drift"
-    return Evaluation(state, report, n, **common)
+    report = compute_drift(w.reference, w.current, columns, min_rows=min_rows)
+    ev = Evaluation("no_drift", report, n, **common)
+    if ev.drifted_columns:
+        ev.state = "drift"
+    return ev
 
 
 class DriftMetrics:
@@ -235,11 +269,20 @@ class DriftMetrics:
         )
         self.detected = Gauge(
             "apcl_drift_detected",
-            "1 if the column drifted in the last known evaluation; 0 if not or unknown",
+            "1 if an alerting column drifted in the last known evaluation; 0 if not, unknown or "
+            "report-only",
             ["column"],
             registry=reg,
         )
-        self.share = Gauge("apcl_drift_share", "Share of drifted columns", registry=reg)
+        self.threshold = Gauge(
+            "apcl_drift_threshold",
+            "Drift threshold of an alerting column (NaN when unknown or report-only)",
+            ["column"],
+            registry=reg,
+        )
+        self.share = Gauge(
+            "apcl_drift_share", "Share of alerting columns that drifted", registry=reg
+        )
         self.rows = Gauge(
             "apcl_drift_window_rows", "Paired rows in the current window", registry=reg
         )
@@ -274,6 +317,7 @@ class DriftMetrics:
         for c in DEFAULT_LOG_COLUMNS:
             self.detected.labels(column=c.column).set(0)
             self.score.labels(column=c.column).set(float("nan"))
+            self.threshold.labels(column=c.column).set(float("nan"))
         self.share.set(0)
         for s in STATES:
             self.state.labels(state=s).set(1 if s == "unknown" else 0)
@@ -291,8 +335,10 @@ class DriftMetrics:
             self.state.labels(state=s).set(1 if s == ev.state else 0)
         for c in ev.report.columns:
             self.score.labels(column=c.column).set(c.score)
-            self.detected.labels(column=c.column).set(1 if c.drifted else 0)
-        self.share.set(ev.report.drift_share)
+            alerting = c.column in ev.alert_columns
+            self.detected.labels(column=c.column).set(1 if alerting and c.drifted else 0)
+            self.threshold.labels(column=c.column).set(c.threshold if alerting else float("nan"))
+        self.share.set(len(ev.drifted_columns) / len(ev.alert_columns))
 
     def record_error(self, now: float) -> None:
         """A failed evaluation: count it and fall back to unknown (never a frozen alert)."""
@@ -399,6 +445,7 @@ def log_transition(
     tags = {"drift_monitor": "true"}
     if demo_run_id:
         tags["demo_run_id"] = demo_run_id
+    extra = {"threshold_run_id": UNPAIRED_THRESHOLD_RUN_ID} if ev.mode == "unpaired" else {}
     ref_mode = "unpaired" if ev.mode == "unpaired" else "frame-paired"
     return log_drift_to_mlflow(
         ev.report,
@@ -415,6 +462,10 @@ def log_transition(
             "current_replay_runs": ",".join(ev.current_runs),
             "reference_rows": ev.reference_rows,
             "reference_request_ids_sha256": ev.reference_sha256,
+            # <column>_drifted / drift_share of the report also cover report-only columns
+            "alert_columns": ",".join(sorted(ev.alert_columns)),
+            "drifted_columns": ",".join(ev.drifted_columns),
+            **extra,
         },
         extra_metrics=metrics,
         tags=tags,
@@ -548,6 +599,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.window_rows < MIN_ROWS:
         p.error(f"--window-rows must be >= {MIN_ROWS} (drift.MIN_ROWS; smaller false-alarms)")
+    if args.unpaired and args.window_rows != UNPAIRED_WINDOW_ROWS:
+        p.error(
+            f"--unpaired needs --window-rows {UNPAIRED_WINDOW_ROWS}: its threshold was measured at "
+            "that size only (scripts/drift_sensitivity.py --n measures another one)"
+        )
     if not args.mlflow_uri:
         p.error("set --mlflow-uri or MLFLOW_TRACKING_URI")
     if args.current_run_prefix is not None and not re.fullmatch(

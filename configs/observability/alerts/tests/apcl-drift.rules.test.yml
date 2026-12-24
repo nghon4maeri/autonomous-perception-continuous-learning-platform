@@ -29,7 +29,7 @@ tests:
               service: drift-monitor
               column: brightness
             exp_annotations:
-              summary: 'Input drift on brightness (frame-paired window vs reference replay)'
+              summary: 'Input drift on brightness (current window vs reference replay)'
               description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
       - eval_time: 3m30s
         alertname: APCLDriftMonitorStale
@@ -181,7 +181,7 @@ tests:
               service: drift-monitor
               column: brightness
             exp_annotations:
-              summary: 'Input drift on brightness (frame-paired window vs reference replay)'
+              summary: 'Input drift on brightness (current window vs reference replay)'
               description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
       - eval_time: 29m
         alertname: APCLDriftNoEvaluableWindow
@@ -193,7 +193,7 @@ tests:
               severity: warning
               service: drift-monitor
             exp_annotations:
-              summary: 'Drift monitor has had no full frame-paired window for 30 m (no traffic, or reference run not found)'
+              summary: 'Drift monitor has had no full window for 30 m (no traffic, or reference run not found)'
 
   - name: failing MLflow logs are reported
     interval: 1m

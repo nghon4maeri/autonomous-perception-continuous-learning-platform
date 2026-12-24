@@ -354,7 +354,7 @@
     {
       "type": "timeseries",
       "title": "Drift score by column",
-      "description": "Normed Wasserstein distance vs the frame-paired reference (threshold 0.1, drift.py). NaN when unknown.",
+      "description": "Normed Wasserstein distance vs the reference run. Dashed: alert threshold of the running mode (apcl_drift_threshold; none for a report-only column). NaN when unknown.",
       "datasource": {
         "type": "prometheus",
         "uid": "apcl-prometheus"
@@ -374,6 +374,15 @@
           "refId": "A",
           "expr": "apcl_drift_score",
           "legendFormat": "{{column}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "apcl-prometheus"
+          },
+          "refId": "B",
+          "expr": "apcl_drift_threshold",
+          "legendFormat": "{{column}} threshold"
         }
       ],
       "fieldConfig": {
@@ -385,20 +394,30 @@
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 0.1
               }
             ]
-          },
-          "custom": {
-            "thresholdsStyle": {
-              "mode": "line"
-            }
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {

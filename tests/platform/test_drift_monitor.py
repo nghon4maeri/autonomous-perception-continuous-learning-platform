@@ -746,3 +746,74 @@ def test_tick_unpaired_empty_current_logs_cleanly_and_reports_unknown():
     assert math.isnan(reg.get_sample_value("apcl_drift_pairing_coverage"))
     assert reg.get_sample_value("apcl_drift_eval_errors_total") == 0
     assert reg.get_sample_value("apcl_drift_state", {"state": "unknown"}) == 1.0
+
+
+def _unpaired(brightness, blur=300.0):
+    """Reference (brightness ~ N(100, 5), blur ~ N(300, 20)) vs another scene."""
+    ref = _rows("BASE", 1000, seqs=("0000", "0009"))
+    cur = _rows("CUR", 1000, brightness=brightness, t0=2000.0, seqs=("0005", "0011"), seed=1)
+    cur["blur_score"] += blur - 300.0
+    return dm.evaluate(
+        pd.concat([ref, cur]), "BASE", window_rows=1000, max_age_s=1e9, now=3000, unpaired=True
+    )
+
+
+def test_unpaired_brightness_uses_the_approved_threshold():
+    # shifts of 1 and 2 reference std: both above Evidently's 0.1, only the second above 1.632
+    below, above = _unpaired(105.0), _unpaired(110.0)
+    b = below.report.columns[0]
+    assert (b.column, b.threshold) == ("brightness", 1.632) and 0.1 < b.score < 1.632
+    assert below.state == "no_drift" and below.drifted_columns == []
+    assert above.report.columns[0].score > 1.632
+    assert above.state == "drift" and above.drifted_columns == ["brightness"]
+
+
+def test_unpaired_blur_score_is_reported_but_never_alerts():
+    import math
+
+    ev = _unpaired(100.0, blur=600.0)
+    blur = ev.report.columns[1]
+    assert blur.column == "blur_score" and blur.drifted and blur.score > 1.632
+    assert ev.state == "no_drift"
+    reg = CollectorRegistry()
+    dm.DriftMetrics(reg).update(ev, now=3000)
+    get = reg.get_sample_value
+    assert get("apcl_drift_detected", {"column": "blur_score"}) == 0.0
+    assert get("apcl_drift_score", {"column": "blur_score"}) == pytest.approx(blur.score)
+    assert math.isnan(get("apcl_drift_threshold", {"column": "blur_score"}))
+    assert get("apcl_drift_threshold", {"column": "brightness"}) == 1.632
+    assert get("apcl_drift_share") == 0.0
+
+
+def test_paired_mode_keeps_default_thresholds_and_blur_alert():
+    ref = _rows("BASE", 1000)
+    cur = _paired("CUR", ref)
+    cur["blur_score"] *= 0.5
+    ev = dm.evaluate(pd.concat([ref, cur]), "BASE", window_rows=1000, max_age_s=1e9, now=3000)
+    assert [c.threshold for c in ev.report.columns] == [0.1, 0.1]
+    assert ev.state == "drift" and ev.drifted_columns == ["blur_score"]
+    reg = CollectorRegistry()
+    dm.DriftMetrics(reg).update(ev, now=3000)
+    assert reg.get_sample_value("apcl_drift_detected", {"column": "blur_score"}) == 1.0
+
+
+def test_unpaired_transition_logs_alert_columns_and_threshold_source(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        "src.platform.monitoring.drift.log_drift_to_mlflow",
+        lambda report, **kw: seen.update(kw) or "run",
+    )
+    dm.log_transition(_unpaired(110.0, blur=600.0), reference_run_id="BASE", dataset="kitti",
+                      split="train")
+    params = seen["extra_params"]
+    assert params["alert_columns"] == params["drifted_columns"] == "brightness"
+    assert params["threshold_run_id"] == dm.UNPAIRED_THRESHOLD_RUN_ID
+
+
+def test_cli_unpaired_rejects_a_window_size_the_threshold_was_not_measured_at(capsys):
+    base = ["--reference-run-id", "B", "--dataset", "kitti", "--split", "train",
+            "--mlflow-uri", "http://127.0.0.1:5000", "--window-rows", "2000"]
+    assert dm._parse_args(base).window_rows == 2000  # paired: allowed
+    with pytest.raises(SystemExit):
+        dm._parse_args([*base, "--unpaired"])
+    assert "--window-rows 1000" in capsys.readouterr().err
