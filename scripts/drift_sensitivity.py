@@ -4,9 +4,9 @@ Reads the log monitor's Silver rows (``--store s3`` = apcl-silver, or ``local:<d
 given UTC dates, evaluates every replicate of ``--plan`` with
 ``src.platform.monitoring.drift_sensitivity`` and logs to ``apcl/track-c/kitti-drift-sensitivity``:
 
-- one run per replicate (group, replicate, brightness_factor, reference/current runs, sequences,
+- one run per replicate (group, replicate, perturbation and level, reference/current runs, sequences,
   drives, overlap_*, n, sampling, seeds, rows per run, dropped rows, thresholds, request-id
-  hashes; metrics score.<col>, drifted.<col>, drifted_any, brightness_mean_ratio);
+  hashes; metrics score.<col>, drifted.<col>, drifted_any, <brightness|blur>_mean_ratio);
 - one summary run (tag ``summary=true``) with ``summary.json`` (per-group statistics, proposal,
   replicate run ids) and the plan file. ``proposed_threshold.<col>`` is logged ONLY when the
   proposal status is ``ok``.
@@ -29,6 +29,9 @@ Plan file (YAML)::
       - {group: brightness-0.85, replicate: 1, brightness_factor: 0.85, current_run_ids: [b085-b]}
       - {group: control, replicate: 2, brightness_factor: 1.0, current_run_ids: [ctl-c],
          reference_run_id: ref-b}
+
+A blur study sets ``perturbation: blur`` at the top level and ``blur_sigma`` (0.0 for the control)
+instead of ``brightness_factor``; it proposes a ``blur_score`` threshold.
 
 Usage:
   python scripts/drift_sensitivity.py --plan plan.yaml --dt 2026-12-24 \\
@@ -190,6 +193,8 @@ def main(argv=None) -> int:
         print(f"WARNING: {w}")
     from importlib.metadata import version
 
+    import cv2
+
     from src.platform.tracking.mlflow_helpers import _hardware_string
 
     try:
@@ -197,6 +202,8 @@ def main(argv=None) -> int:
             "plan_sha256": plan_sha, "hardware": _hardware_string(),
             "dates": ",".join(sorted(set(args.dt))), "min_rows": args.min_rows,
             "evidently_version": version("evidently"),
+            # this host's OpenCV; replay and gateway ran in the same environment only by convention
+            "opencv_version": cv2.__version__,
             **(drive_info.provenance if drive_info else {}),
         }
     except Exception as exc:
@@ -264,7 +271,8 @@ def main(argv=None) -> int:
         ) as run:
             logged.append(run.info.run_id)
             mlflow.log_params({
-                **common, "replicates": len(results), "margin": args.margin, "seed": args.seed,
+                **common, "perturbation": plan.perturbation, "replicates": len(results),
+                "margin": args.margin, "seed": args.seed,
                 "n_requested": args.n, "sampling": args.sampling,
                 "min_replicates": args.min_replicates,
             })

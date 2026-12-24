@@ -41,7 +41,8 @@ def test_parse_augment_accepts_brightness(spec, factor):
 
 @pytest.mark.parametrize(
     "spec",
-    ["brightness=0", "brightness=1.5", "brightness=-1", "brightness=x", "contrast=0.3", "0.3"],
+    ["brightness=0", "brightness=1.5", "brightness=-1", "brightness=x", "contrast=0.3", "0.3",
+     "blur=0", "blur=-1", "blur=21", "blur=nan", "blur=x"],
 )
 def test_parse_augment_rejects_bad_specs(spec):
     with pytest.raises(ValueError):
@@ -204,3 +205,27 @@ def test_unencodable_suffix_raises_value_error_not_cv2_error(tmp_path):
     src = _png(tmp_path, 200)
     with pytest.raises(ValueError, match="re-encode"):
         rp.BrightnessAugment(0.5).apply(src.read_bytes(), ".xyz")
+
+
+def test_blur_lowers_the_blur_score_and_keeps_brightness():
+    from src.common.image import image_stats
+
+    img = np.random.default_rng(0).integers(0, 256, (64, 80, 3), dtype=np.uint8)
+    data = cv2.imencode(".png", img)[1].tobytes()
+    stats = [image_stats(img)]
+    for spec in ("blur=0.4", "blur=1"):
+        aug = rp.parse_augment(spec)
+        assert isinstance(aug, rp.GaussianBlurAugment) and aug.describe() == spec
+        out = aug.apply(data, ".png")
+        stats.append(image_stats(cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_UNCHANGED)))
+    scores = [s["blur_score"] for s in stats]
+    assert scores[0] > scores[1] > scores[2]
+    assert [s["brightness"] for s in stats] == pytest.approx([stats[0]["brightness"]] * 3, abs=0.5)
+
+
+def test_blur_keeps_the_alpha_channel():
+    img = np.zeros((16, 16, 4), dtype=np.uint8)
+    img[4:12, 4:12] = 255
+    out = rp.GaussianBlurAugment(2.0).apply(cv2.imencode(".png", img)[1].tobytes(), ".png")
+    decoded = cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert (decoded[..., 3] == img[..., 3]).all() and (decoded[..., :3] != img[..., :3]).any()

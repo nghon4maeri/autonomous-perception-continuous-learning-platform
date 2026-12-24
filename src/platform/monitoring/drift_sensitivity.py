@@ -25,8 +25,10 @@ ecc:code-reviewer on the first T-9 draft):
   replicate number, detection is monotonic in the injected strength and some group separates.
   Otherwise ``proposed_threshold`` is None and the status says why. Never forced.
 
-The brightness factor of a replicate is DECLARED by the plan (the replay applied it); the module
-logs the observed mean-brightness ratio so a mislabelled group is visible.
+A plan injects ONE perturbation: ``brightness`` (default, level key ``brightness_factor``) or
+``blur`` (``perturbation: blur``, level key ``blur_sigma``). The level of a replicate is DECLARED by
+the plan (the replay applied it); the module logs the observed mean ratios so a mislabelled group
+is visible.
 """
 
 from __future__ import annotations
@@ -51,15 +53,32 @@ from src.platform.monitoring.drift_monitor import _safe_key, run_of
 
 SENSITIVITY_EXPERIMENT = "apcl/track-c/kitti-drift-sensitivity"
 CONTROL_GROUP = "control"
-PERTURBED_COLUMN = "brightness"  # the only column the injected groups change
 DEFAULT_MARGIN = 1.5
 DEFAULT_MIN_REPLICATES = 3
 SAMPLING_MODES = ("contiguous", "random")
 MAX_PARAM_CHARS = 500
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _GROUP_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
-_GROUP_FACTOR_RE = re.compile(r"brightness-(\d+(?:\.\d+)?)")
 REQUIRED_COLUMNS = ("request_id", "timestamp")
+
+
+@dataclass(frozen=True)
+class Perturbation:
+    """What the injected groups change, and the column a threshold is proposed for."""
+
+    column: str  # monitored column
+    level_key: str  # plan key / replicate attribute holding the injected level
+    neutral: float  # level of the control group (no injection)
+    max_level: float
+
+    def strength(self, level: float) -> float:
+        return abs(level - self.neutral)
+
+
+PERTURBATIONS = {
+    "brightness": Perturbation("brightness", "brightness_factor", 1.0, 2.0),
+    "blur": Perturbation("blur_score", "blur_sigma", 0.0, 20.0),
+}
 
 
 class DisjointnessError(Exception):
@@ -74,14 +93,17 @@ class DisjointnessError(Exception):
 class Replicate:
     group: str  # "control" or e.g. "brightness-0.70"
     replicate: int
-    brightness_factor: float  # 1.0 only for the control group
+    brightness_factor: float  # 1.0 when brightness is not injected
     current_run_ids: tuple[str, ...]
     reference_run_id: str
+    blur_sigma: float = 0.0  # 0.0 when blur is not injected
+    perturbation: str = "brightness"
 
 
 @dataclass(frozen=True)
 class Plan:
     replicates: tuple[Replicate, ...]
+    perturbation: str = "brightness"
 
     @property
     def reference_run_ids(self) -> list[str]:
@@ -95,10 +117,17 @@ def _check_run_id(value, where: str) -> str:
 
 
 def parse_plan(data) -> Plan:
-    """Validate a plan: ``reference_run_id`` (default) + ``replicates`` list; a replicate may
-    override ``reference_run_id`` (rotated folds)."""
+    """Validate a plan: ``perturbation`` (default ``brightness``), ``reference_run_id`` (default)
+    + ``replicates`` list; a replicate may override ``reference_run_id`` (rotated folds)."""
     if not isinstance(data, Mapping):
         raise ValueError("the plan must be a mapping with reference_run_id and replicates")
+    kind = data.get("perturbation", "brightness")
+    if not isinstance(kind, str) or kind not in PERTURBATIONS:
+        raise ValueError(f"perturbation must be one of {sorted(PERTURBATIONS)}, got {kind!r}")
+    pert = PERTURBATIONS[kind]
+    key, neutral = pert.level_key, pert.neutral
+    other_keys = {p.level_key for p in PERTURBATIONS.values()} - {key}
+    group_level_re = re.compile(rf"{kind}-(\d+(?:\.\d+)?)")
     default_ref = data.get("reference_run_id")
     if default_ref is not None:
         _check_run_id(default_ref, "reference_run_id")
@@ -117,17 +146,28 @@ def parse_plan(data) -> Plan:
             raise ValueError(f"{where}: group must match {_GROUP_RE.pattern}, got {group!r}")
         if not isinstance(num, int) or isinstance(num, bool) or num < 1:
             raise ValueError(f"{where}: replicate must be an integer >= 1")
-        factor = r.get("brightness_factor")
-        if not isinstance(factor, (int, float)) or isinstance(factor, bool) or not 0 < factor <= 2:
-            raise ValueError(f"{where}: brightness_factor must be a number in (0, 2]")
-        factor = float(factor)
-        if group == CONTROL_GROUP and factor != 1.0:
-            raise ValueError(f"{where}: the control group must have brightness_factor 1.0")
-        if group != CONTROL_GROUP and factor == 1.0:
-            raise ValueError(f"{where}: an injected group cannot have brightness_factor 1.0")
-        named = _GROUP_FACTOR_RE.fullmatch(group)
-        if named and not math.isclose(float(named.group(1)), factor):
-            raise ValueError(f"{where}: group {group} does not match brightness_factor {factor}")
+        foreign = sorted(other_keys & set(r))
+        if foreign:
+            raise ValueError(f"{where}: {', '.join(foreign)} not allowed in a {kind} plan")
+        level = r.get(key)
+        if (
+            not isinstance(level, (int, float))
+            or isinstance(level, bool)
+            or not (0 < level <= pert.max_level or level == neutral)
+        ):
+            raise ValueError(
+                f"{where}: {key} must be a number in (0, {pert.max_level:g}]"
+                f" ({neutral} for the control)"
+            )
+        level = float(level)
+        if group == CONTROL_GROUP and level != neutral:
+            raise ValueError(f"{where}: the control group must have {key} {neutral}")
+        if group != CONTROL_GROUP and level == neutral:
+            raise ValueError(f"{where}: an injected group cannot have {key} {neutral}")
+        named = group_level_re.fullmatch(group)
+        if named and not math.isclose(float(named.group(1)), level):
+            raise ValueError(f"{where}: group {group} does not match {key} {level}")
+        levels = {"brightness_factor": 1.0, "blur_sigma": 0.0, key: level}
         ref = r.get("reference_run_id", default_ref)
         _check_run_id(ref, f"{where}: reference_run_id")
         ids = r.get("current_run_ids")
@@ -146,26 +186,29 @@ def parse_plan(data) -> Plan:
             if x in current_owner:
                 raise ValueError(f"{where}: run {x} already used by replicate {current_owner[x]}")
             current_owner[x] = (group, num)
-        reps.append(Replicate(group, num, factor, tuple(ids), ref))
+        reps.append(Replicate(
+            group=group, replicate=num, current_run_ids=tuple(ids), reference_run_id=ref,
+            perturbation=kind, **levels,
+        ))
     injected_runs = {x for r in reps if r.group != CONTROL_GROUP for x in r.current_run_ids}
     bad_refs = sorted({r.reference_run_id for r in reps} & injected_runs)
     if bad_refs:
         raise ValueError(f"injected run(s) used as a reference: {', '.join(bad_refs)}")
     factors: dict[str, set[float]] = {}
     for rep in reps:
-        factors.setdefault(rep.group, set()).add(rep.brightness_factor)
+        factors.setdefault(rep.group, set()).add(getattr(rep, key))
     mixed = sorted(g for g, f in factors.items() if len(f) > 1)
     if mixed:
-        raise ValueError(f"group(s) with more than one brightness_factor: {', '.join(mixed)}")
+        raise ValueError(f"group(s) with more than one {key}: {', '.join(mixed)}")
     by_factor: dict[float, list[str]] = {}
     for g, f in factors.items():
         by_factor.setdefault(next(iter(f)), []).append(g)
     dup = sorted(g for gs in by_factor.values() if len(gs) > 1 for g in gs)
     if dup:
-        raise ValueError(f"groups sharing a brightness_factor: {', '.join(dup)}")
+        raise ValueError(f"groups sharing a {key}: {', '.join(dup)}")
     if CONTROL_GROUP not in factors:
         raise ValueError("the plan has no control group")
-    return Plan(tuple(reps))
+    return Plan(tuple(reps), kind)
 
 
 def load_plan(path: str | Path) -> tuple[Plan, str]:
@@ -397,10 +440,25 @@ class ReplicateResult:
     size_mismatch: bool = False
     brightness_mean_ratio: float | None = None  # mean(current) / mean(reference)
     windows: Windows | None = None
+    blur_sigma: float = 0.0
+    blur_mean_ratio: float | None = None  # same ratio for blur_score
+    perturbation: str = "brightness"
+
+    @property
+    def level(self) -> float:
+        """Injected level (of the study's perturbation)."""
+        return getattr(self, PERTURBATIONS[self.perturbation].level_key)
 
     @property
     def drifted_any(self) -> bool:
         return any(self.drifted.values())
+
+
+def _mean_ratio(w: Windows, column: str) -> float | None:
+    if column not in w.current.columns or not len(w.reference) or not len(w.current):
+        return None
+    ref_mean = float(w.reference[column].mean())
+    return float(w.current[column].mean()) / ref_mean if ref_mean else None
 
 
 def evaluate_replicate(
@@ -423,20 +481,19 @@ def evaluate_replicate(
     )
     if require_disjoint:
         assert_disjoint(w)
-    ratio = None
-    if PERTURBED_COLUMN in w.current.columns and len(w.reference) and len(w.current):
-        ref_mean = float(w.reference[PERTURBED_COLUMN].mean())
-        ratio = float(w.current[PERTURBED_COLUMN].mean()) / ref_mean if ref_mean else None
     base = {
         "group": rep.group,
         "replicate": rep.replicate,
         "brightness_factor": rep.brightness_factor,
+        "blur_sigma": rep.blur_sigma,
+        "perturbation": rep.perturbation,
         "current_run_ids": list(rep.current_run_ids),
         "reference_run_id": rep.reference_run_id,
         "n_reference": len(w.reference),
         "n_current": len(w.current),
         "seed": eff,
-        "brightness_mean_ratio": ratio,
+        "brightness_mean_ratio": _mean_ratio(w, "brightness"),
+        "blur_mean_ratio": _mean_ratio(w, "blur_score"),
         "windows": w,
     }
     if len(w.reference) < min_rows or len(w.current) < min_rows:
@@ -485,7 +542,9 @@ def replicate_params(res: ReplicateResult, *, study_seed: int) -> dict:
         "current_run_ids": ",".join(res.current_run_ids),
         "group": res.group,
         "replicate": res.replicate,
+        "perturbation": res.perturbation,
         "brightness_factor": res.brightness_factor,
+        "blur_sigma": res.blur_sigma,
         "seed": study_seed,
         "effective_seed": res.seed,
         "n_ref": res.n_reference,
@@ -529,6 +588,8 @@ def replicate_metrics(res: ReplicateResult) -> dict[str, float]:
         m["drifted_any"] = float(res.drifted_any)
     if res.brightness_mean_ratio is not None:
         m["brightness_mean_ratio"] = res.brightness_mean_ratio
+    if res.blur_mean_ratio is not None:
+        m["blur_mean_ratio"] = res.blur_mean_ratio
     return m
 
 
@@ -567,16 +628,22 @@ def summarize(
     """Per-group statistics and, per column, ``control_max``, ``candidate_threshold`` (control max
     x margin) and ``proposed_threshold`` (set ONLY when ``status == "ok"``).
 
-    Detection is evaluated on ``PERTURBED_COLUMN`` only (the groups inject brightness); other
-    columns report the control statistics with status ``not_applicable``. ``drifted_rate`` uses
-    Evidently's default thresholds, not the candidate.
+    Detection is evaluated on the column of the study's perturbation only; other columns report
+    the control statistics with status ``not_applicable``. ``drifted_rate`` uses Evidently's
+    default thresholds, not the candidate.
     """
     if not math.isfinite(margin) or margin < 1.0:
         raise ValueError(f"margin must be a finite number >= 1.0, got {margin}")
+    kinds = {r.perturbation for r in results}
+    if len(kinds) > 1:
+        raise ValueError(f"a study injects one perturbation, got {sorted(kinds)}")
+    kind = next(iter(kinds), "brightness")
+    pert = PERTURBATIONS[kind]
     groups: dict[str, list[ReplicateResult]] = {}
     for r in results:
         groups.setdefault(r.group, []).append(r)
     out: dict = {
+        "perturbation": kind,
         "margin": margin, "min_replicates": min_replicates, "groups": {}, "proposal": {},
         "warnings": [],
         "note": (
@@ -590,6 +657,7 @@ def summarize(
         ratios = [r.brightness_mean_ratio for r in rs if r.brightness_mean_ratio is not None]
         out["groups"][g] = {
             "brightness_factor": rs[0].brightness_factor,
+            "blur_sigma": rs[0].blur_sigma,
             "replicates": len(rs),
             "unknown": len(rs) - len(scored),
             "default_threshold_drifted_rate": {
@@ -600,15 +668,19 @@ def summarize(
             "brightness_mean_ratio_median": statistics.median(ratios) if ratios else None,
         }
     control_all = groups.get(CONTROL_GROUP, [])
-    _ratio_checks(groups, out)
+    suspect = _ratio_checks(groups, out)
+    if kind == "blur":
+        out["note"] += (
+            "; synthetic Gaussian blur only: motion blur and sharper-than-reference images were not"
+            " tested, and blur_score also falls when brightness falls"
+        )
     for col, rate in out["groups"].get(CONTROL_GROUP, {}).get(
         "default_threshold_drifted_rate", {}
     ).items():
-        if col != PERTURBED_COLUMN and rate > 0:
+        if col != pert.column and rate > 0:
             out["warnings"].append(
                 f"control already drifts on {col} at Evidently's default threshold (rate {rate:.2f});"
-                " the live alert fires on any column, so a brightness threshold alone will not stop"
-                " false alarms"
+                f" the {pert.column} threshold of this study does not cover {col}"
             )
     if not control_all or any(r.state == "unknown" for r in control_all):
         out["proposal"] = {"status": "control missing or not fully scored; no threshold proposed"}
@@ -632,14 +704,14 @@ def summarize(
         if method in P_VALUE_METHODS:
             prop.update(candidate_threshold=None, status="p-value method: not proposed")
             continue
-        if col != PERTURBED_COLUMN:
-            prop["status"] = f"not_applicable (groups perturb {PERTURBED_COLUMN} only)"
+        if col != pert.column:
+            prop["status"] = f"not_applicable (groups perturb {pert.column} only)"
             continue
         if control_max <= 0:
             prop["status"] = "degenerate: control max score is 0"
             continue
         thr = control_max * margin
-        strength = {g: abs(1.0 - rs[0].brightness_factor) for g, rs in injected.items()}
+        strength = {g: pert.strength(rs[0].level) for g, rs in injected.items()}
         detected = {
             g for g, rs in injected.items()
             if all(r.state != "unknown" and r.scores[col] > thr for r in rs)
@@ -656,6 +728,8 @@ def summarize(
             prop["status"] = "unmatched: groups not on the control's sequences: " + ", ".join(
                 unmatched
             )
+        elif kind == "blur" and suspect:
+            prop["status"] = "suspect_injection (see warnings): " + ", ".join(sorted(suspect))
         elif not detected:
             prop["status"] = "no injected group separable from the control"
         elif non_monotonic:
@@ -669,26 +743,54 @@ def summarize(
 RATIO_TOLERANCE = 0.1
 
 
-def _ratio_checks(groups: Mapping[str, list[ReplicateResult]], out: dict) -> None:
-    """Observed injection per replicate k: ratio(injected k) / ratio(control k), where ratio is
-    mean(current)/mean(reference) brightness on the same sequences. A group whose median observed
-    factor is off the declared one by more than ``RATIO_TOLERANCE`` is flagged (warning only:
-    clipping at 255 also bends the ratio)."""
-    control = {r.replicate: r.brightness_mean_ratio for r in groups.get(CONTROL_GROUP, [])}
+def _observed_factor(control, rs: Sequence[ReplicateResult], attr: str) -> float | None:
+    """Median over replicates k of ratio(injected k) / ratio(control k)."""
+    observed = [
+        getattr(r, attr) / getattr(control[r.replicate], attr)
+        for r in rs
+        if getattr(r, attr) is not None
+        and r.replicate in control
+        and getattr(control[r.replicate], attr)
+    ]
+    return statistics.median(observed) if observed else None
+
+
+def _ratio_checks(groups: Mapping[str, list[ReplicateResult]], out: dict) -> set[str]:
+    """Observed injection vs the declared level. Adds warnings to ``out`` and returns the flagged
+    groups (they block a blur proposal; for brightness, clipping makes this advisory). Ratios are
+    mean(current) / mean(reference) on the same sequences, relative to the control.
+
+    - brightness: the observed factor must be within ``RATIO_TOLERANCE`` of the declared one
+      (1.0 in a blur study: blur keeps the mean; clipping at 255 also bends the ratio);
+    - blur_score in a blur study: below 1, and lower for a larger sigma.
+    """
+    control = {r.replicate: r for r in groups.get(CONTROL_GROUP, [])}
+    suspect: set[str] = set()
+    blur: list[tuple[float, float, str]] = []  # (sigma, observed blur_score factor, group)
     for g, rs in groups.items():
         if g == CONTROL_GROUP:
             continue
-        observed = [
-            r.brightness_mean_ratio / control[r.replicate]
-            for r in rs
-            if r.brightness_mean_ratio is not None and control.get(r.replicate)
-        ]
-        if not observed:
-            continue
-        median = statistics.median(observed)
-        out["groups"][g]["observed_factor_median"] = median
-        if abs(median - rs[0].brightness_factor) > RATIO_TOLERANCE:
+        median = _observed_factor(control, rs, "brightness_mean_ratio")
+        if median is not None:
+            out["groups"][g]["observed_factor_median"] = median
+            if abs(median - rs[0].brightness_factor) > RATIO_TOLERANCE:
+                suspect.add(g)
+                out["warnings"].append(
+                    f"group {g}: observed brightness factor {median:.3f} vs declared "
+                    f"{rs[0].brightness_factor} (mislabelled run or clipping?)"
+                )
+        blur_median = _observed_factor(control, rs, "blur_mean_ratio")
+        if blur_median is not None:
+            out["groups"][g]["observed_blur_factor_median"] = blur_median
+            if rs[0].perturbation == "blur":
+                blur.append((rs[0].blur_sigma, blur_median, g))
+    previous = 1.0
+    for sigma, factor, g in sorted(blur):
+        if factor >= previous:
+            suspect.add(g)
             out["warnings"].append(
-                f"group {g}: observed brightness factor {median:.3f} vs declared "
-                f"{rs[0].brightness_factor} (mislabelled run or clipping?)"
+                f"group {g}: observed blur_score factor {factor:.3f} at sigma {sigma:g} is not "
+                f"below {previous:.3f} (weaker level or control): mislabelled run?"
             )
+        previous = min(previous, factor)
+    return suspect

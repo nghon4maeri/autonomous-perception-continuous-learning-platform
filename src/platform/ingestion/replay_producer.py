@@ -196,13 +196,37 @@ def new_replay_run_id(now: float | None = None) -> str:
     return f"{stamp}-{uuid.uuid4().hex[:6]}"
 
 
+def _transform_image(data: bytes, suffix: str, fn: Callable[[Any], Any]) -> bytes:
+    """Decode, apply ``fn`` to the colour channels (an alpha channel is kept), re-encode in the
+    same format. PNG round-trips losslessly; JPEG is re-encoded at quality 100 (not identity)."""
+    import cv2
+    import numpy as np
+
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise ValueError("cannot decode image bytes for augmentation")
+    if img.dtype.kind not in "ui":
+        raise ValueError(f"augment needs an integer image, got {img.dtype}")
+    out = img.copy()
+    colour = (..., slice(0, 3)) if img.ndim == 3 and img.shape[2] == 4 else (...,)
+    out[colour] = fn(img[colour])
+    ext = suffix.lower() if suffix else ".png"
+    params = [cv2.IMWRITE_JPEG_QUALITY, 100] if ext in (".jpg", ".jpeg") else []
+    try:
+        ok, buf = cv2.imencode(ext, out, params)
+    except cv2.error as exc:  # e.g. no encoder for the suffix
+        raise ValueError(f"cannot re-encode augmented image as {suffix!r}: {exc}") from exc
+    if not ok:
+        raise ValueError(f"cannot re-encode augmented image as {suffix!r}")
+    return buf.tobytes()
+
+
 @dataclass(frozen=True)
 class BrightnessAugment:
     """Controlled drift injection: pixel values x ``factor`` (0 < f <= 1), applied
     to the bytes POSTed to the gateway, in memory; the dataset file is never written.
 
-    Colour channels only (an alpha channel is kept). PNG round-trips losslessly, so f=1.0 is an
-    identity (the control run uses it); JPEG is re-encoded at quality 100 but is NOT an identity.
+    With PNG input, f=1.0 is an identity (the control run uses it).
     """
 
     factor: float
@@ -215,39 +239,55 @@ class BrightnessAugment:
         return f"brightness={self.factor:g}"
 
     def apply(self, data: bytes, suffix: str) -> bytes:
-        import cv2
         import numpy as np
 
-        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
-        if img is None:
-            raise ValueError("cannot decode image bytes for augmentation")
-        if img.dtype.kind not in "ui":
-            raise ValueError(f"brightness augment needs an integer image, got {img.dtype}")
-        out = img.copy()
-        colour = (..., slice(0, 3)) if img.ndim == 3 and img.shape[2] == 4 else (...,)
-        scaled = np.rint(img[colour].astype(np.float32) * self.factor)
-        out[colour] = np.clip(scaled, 0, np.iinfo(img.dtype).max).astype(img.dtype)
-        ext = suffix.lower() if suffix else ".png"
-        params = [cv2.IMWRITE_JPEG_QUALITY, 100] if ext in (".jpg", ".jpeg") else []
-        try:
-            ok, buf = cv2.imencode(ext, out, params)
-        except cv2.error as exc:  # e.g. no encoder for the suffix
-            raise ValueError(f"cannot re-encode augmented image as {suffix!r}: {exc}") from exc
-        if not ok:
-            raise ValueError(f"cannot re-encode augmented image as {suffix!r}")
-        return buf.tobytes()
+        def scale(px):
+            scaled = np.rint(px.astype(np.float32) * self.factor)
+            return np.clip(scaled, 0, np.iinfo(px.dtype).max).astype(px.dtype)
+
+        return _transform_image(data, suffix, scale)
 
 
-def parse_augment(spec: str) -> BrightnessAugment:
-    """``brightness=<f>`` -> :class:`BrightnessAugment` (the only augmentation supported)."""
+@dataclass(frozen=True)
+class GaussianBlurAugment:
+    """Defocus-like blur injection: Gaussian blur with ``sigma`` pixels (0 < sigma <= 20, kernel
+    size chosen by OpenCV) on the POSTed bytes, in memory. Mean brightness is preserved."""
+
+    sigma: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.sigma) and 0.0 < self.sigma <= 20.0):
+            raise ValueError(f"blur sigma must be in (0, 20], got {self.sigma!r}")
+
+    def describe(self) -> str:
+        return f"blur={self.sigma:g}"
+
+    def apply(self, data: bytes, suffix: str) -> bytes:
+        import cv2
+
+        return _transform_image(data, suffix, lambda px: cv2.GaussianBlur(px, (0, 0), self.sigma))
+
+
+Augment = BrightnessAugment | GaussianBlurAugment
+_AUGMENTS: dict[str, type[Augment]] = {
+    "brightness": BrightnessAugment, "blur": GaussianBlurAugment,
+}
+
+
+def parse_augment(spec: str) -> Augment:
+    """``brightness=<f>`` or ``blur=<sigma>`` (one augmentation per replay run)."""
     key, sep, value = spec.partition("=")
-    if not sep or key.strip() != "brightness":
-        raise ValueError(f"unsupported augment {spec!r}; use brightness=<factor in (0, 1]>")
+    key = key.strip()
+    if not sep or key not in _AUGMENTS:
+        raise ValueError(
+            f"unsupported augment {spec!r}; use brightness=<factor in (0, 1]> or "
+            "blur=<sigma in (0, 20]>"
+        )
     try:
-        factor = float(value.strip())
+        number = float(value.strip())
     except ValueError as exc:
-        raise ValueError(f"brightness factor must be a number, got {value.strip()!r}") from exc
-    return BrightnessAugment(factor)
+        raise ValueError(f"{key} value must be a number, got {value.strip()!r}") from exc
+    return _AUGMENTS[key](number)
 
 
 class GatewayClient:
@@ -269,7 +309,7 @@ class GatewayClient:
         timeout: float = 5.0,
         opener: Callable[..., Any] = urllib.request.urlopen,
         run_id: str | None = None,
-        augment: BrightnessAugment | None = None,
+        augment: Augment | None = None,
     ) -> None:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"gateway url must be http(s)://, got {url!r}")
@@ -771,7 +811,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--augment",
         default=None,
         help="Controlled drift injection, gateway sink only: brightness=<factor in (0, 1]> "
-        "darkens the POSTed bytes in memory (dataset files untouched).",
+        "darkens, blur=<sigma in (0, 20]> blurs the POSTed bytes in memory (dataset files "
+        "untouched).",
     )
     parser.add_argument(
         "--replay-run-id",

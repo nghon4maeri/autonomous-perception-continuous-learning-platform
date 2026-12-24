@@ -626,3 +626,125 @@ def test_cli_dry_run_checks_param_length(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("src.platform.tracking.mlflow_helpers._hardware_string", lambda: "h" * 600)
     assert mod.main(_argv(tmp_path, "--dry-run")) == 2
     assert "over 500 chars: hardware" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- blur studies
+
+
+def _blur_rep(group, num, sigma, cur):
+    return {"group": group, "replicate": num, "blur_sigma": sigma, "current_run_ids": cur}
+
+
+def test_parse_blur_plan():
+    plan = ds.parse_plan(_plan([_blur_rep("control", 1, 0.0, ["C1"]),
+                                _blur_rep("blur-0.5", 1, 0.5, ["B1"])], perturbation="blur"))
+    assert plan.perturbation == "blur"
+    assert [(r.blur_sigma, r.brightness_factor) for r in plan.replicates] == [(0.0, 1.0), (0.5, 1.0)]
+
+
+@pytest.mark.parametrize(
+    "replicates, match",
+    [
+        ([_blur_rep("control", 1, 0.5, ["C1"])], "control group must have blur_sigma 0.0"),
+        ([_blur_rep("control", 1, 0.0, ["C1"]), _blur_rep("b", 1, 0, ["B1"])],
+         "injected group cannot"),
+        ([_blur_rep("control", 1, 0.0, ["C1"]), _blur_rep("blur-0.5", 1, 1.0, ["B1"])],
+         "does not match blur_sigma"),
+        ([_blur_rep("control", 1, 0.0, ["C1"]), _blur_rep("b", 1, 99, ["B1"])], "in \\(0, 20\\]"),
+        ([_rep("control", 1, 1.0, ["C1"])], "brightness_factor not allowed in a blur plan"),
+        ([{"group": "control", "replicate": 1, "current_run_ids": ["C1"]}], "blur_sigma must be"),
+    ],
+)
+def test_parse_blur_plan_rejects(replicates, match):
+    with pytest.raises(ValueError, match=match):
+        ds.parse_plan(_plan(replicates, perturbation="blur"))
+
+
+def test_plan_rejects_unknown_perturbation_and_blur_level_in_a_brightness_plan():
+    with pytest.raises(ValueError, match="perturbation must be one of"):
+        ds.parse_plan(_plan(perturbation="noise"))
+    with pytest.raises(ValueError, match="blur_sigma not allowed in a brightness plan"):
+        ds.parse_plan(_plan([{**_rep("control", 1, 1.0, ["C1"]), "blur_sigma": 1.0}]))
+
+
+def _blur_study(groups):
+    """groups: (name, sigma, blur_score ratio to the reference, scores)."""
+    out = []
+    for name, sigma, ratio, scores in groups:
+        for i, score in enumerate(scores, 1):
+            r = _res(name, 1.0, score, i)
+            r.perturbation, r.blur_sigma = "blur", sigma
+            r.scores = {"brightness": 0.5, "blur_score": score}
+            r.brightness_mean_ratio, r.blur_mean_ratio = 1.0, ratio
+            out.append(r)
+    return out
+
+
+def test_blur_study_proposes_a_blur_threshold_only():
+    s = ds.summarize(_blur_study([
+        ("control", 0.0, 1.0, [0.3, 0.7, 0.5]),
+        ("blur-0.4", 0.4, 0.8, [0.6, 0.9, 1.2]),  # not detected in every replicate
+        ("blur-1.0", 1.0, 0.1, [2.0, 2.5, 3.0]),
+    ]))
+    prop = s["proposal"]["blur_score"]
+    assert prop["status"] == "ok" and prop["proposed_threshold"] == pytest.approx(0.7 * 1.5)
+    assert prop["smallest_detected_group"] == "blur-1.0"
+    assert s["proposal"]["brightness"]["proposed_threshold"] is None
+    assert s["perturbation"] == "blur" and s["groups"]["blur-1.0"]["blur_sigma"] == 1.0
+
+
+def test_blur_study_is_non_monotonic_when_a_larger_sigma_is_missed():
+    s = ds.summarize(_blur_study([
+        ("control", 0.0, 1.0, [0.3, 0.7, 0.5]),
+        ("blur-0.4", 0.4, 0.8, [2.0, 2.0, 2.0]),
+        ("blur-1.0", 1.0, 0.1, [0.6, 2.5, 3.0]),
+    ]))
+    assert s["proposal"]["blur_score"]["status"].startswith("non_monotonic")
+    assert s["proposal"]["blur_score"]["proposed_threshold"] is None
+
+
+def test_blur_study_warns_on_mislabelled_levels():
+    def warnings(weak, strong):
+        s = ds.summarize(_blur_study([
+            ("control", 0.0, 1.0, [0.3, 0.7, 0.5]),
+            ("blur-0.4", 0.4, weak, [2.0, 2.0, 2.0]),
+            ("blur-1.0", 1.0, strong, [3.0, 3.0, 3.0]),
+        ]))
+        found = [w for w in s["warnings"] if "observed blur_score factor" in w]
+        prop = s["proposal"]["blur_score"]
+        # a suspect injection blocks the proposal, it is not only a warning
+        assert prop["status"].startswith("suspect_injection" if found else "ok")
+        assert (prop["proposed_threshold"] is None) == bool(found)
+        return found
+
+    assert warnings(0.8, 0.1) == []
+    assert "blur-0.4" in warnings(1.0, 0.1)[0]  # nothing was injected
+    assert "blur-1.0" in warnings(0.1, 0.8)[0]  # levels swapped
+
+
+def test_a_darkened_run_labelled_as_blur_blocks_the_proposal():
+    study = _blur_study([("control", 0.0, 1.0, [0.3, 0.7, 0.5]),
+                         ("blur-1.0", 1.0, 0.25, [2.0, 2.5, 3.0])])
+    for r in study:
+        if r.group != "control":
+            r.brightness_mean_ratio = 0.5
+    prop = ds.summarize(study)["proposal"]["blur_score"]
+    assert prop["status"].startswith("suspect_injection") and prop["proposed_threshold"] is None
+
+
+def test_a_study_cannot_mix_perturbations():
+    mixed = _blur_study([("control", 0.0, 1.0, [0.3])]) + [_res("brightness-0.5", 0.5, 2.0)]
+    with pytest.raises(ValueError, match="one perturbation"):
+        ds.summarize(mixed)
+
+
+def test_blur_replicate_end_to_end_logs_level_and_ratio():
+    df = _df(_rows("REF", ["0000", "0001"], PER), _rows("B1", ["0002", "0004"], PER, seed=3))
+    df.loc[df["request_id"].str.startswith("B1/"), "blur_score"] *= 0.5
+    plan = ds.parse_plan(_plan([_blur_rep("control", 1, 0.0, ["C1"]),
+                                _blur_rep("blur-0.5", 1, 0.5, ["B1"])], perturbation="blur"))
+    res = ds.evaluate_replicate(df, plan.replicates[1], n=MIN_ROWS, drive_info=DRIVES)
+    params, metrics = ds.replicate_params(res, study_seed=42), ds.replicate_metrics(res)
+    assert (params["perturbation"], params["blur_sigma"], params["brightness_factor"]) == (
+        "blur", 0.5, 1.0)
+    assert metrics["blur_mean_ratio"] == pytest.approx(0.5, abs=0.02) and res.drifted["blur_score"]
