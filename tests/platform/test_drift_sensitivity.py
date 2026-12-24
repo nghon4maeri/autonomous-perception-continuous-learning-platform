@@ -449,7 +449,7 @@ def _argv(tmp_path, *extra, plan=None):
             "--store", "local:x", "--min-replicates", "1", "--experiment", SMOKE, *extra]
 
 
-def test_cli_logs_one_run_per_replicate_plus_summary(tmp_path, monkeypatch):
+def test_cli_logs_one_run_per_replicate_plus_summary(tmp_path, monkeypatch, capsys):
     mlflow = pytest.importorskip("mlflow")
     mod = _cli_module("ok")
     uri = _patch(monkeypatch, mod, _study_df(), tmp_path)
@@ -468,9 +468,15 @@ def test_cli_logs_one_run_per_replicate_plus_summary(tmp_path, monkeypatch):
     assert "proposed_threshold.brightness" in summary[0].data.metrics
     arts = {a.path for a in client.list_artifacts(summary[0].info.run_id)}
     assert {"summary.json", "plan"} <= arts
-    # same plan again: refused unless --force
+    # same plan + same arguments: refused unless --force
+    capsys.readouterr()
     assert mod.main(_argv(tmp_path)) == 2
+    assert "already exists" in capsys.readouterr().err
     assert len(client.search_runs([exp])) == 3
+    # same plan, other seed: a different study
+    assert mod.main(_argv(tmp_path, "--seed", "7")) == 0
+    assert mod.main(_argv(tmp_path, "--force")) == 0
+    assert len(client.search_runs([exp])) == 9
 
 
 def test_cli_does_not_log_threshold_when_status_is_not_ok(tmp_path, monkeypatch):
@@ -596,3 +602,27 @@ def test_summarize_warns_on_mislabelled_factor_and_blur_drift():
     assert any("blur_score" in w for w in s["warnings"])
     assert s["note"].startswith("provisional")
     assert s["proposal"]["brightness"]["control_min"] == pytest.approx(0.02)
+
+
+def test_cli_failure_in_first_run_still_tags_it_incomplete(tmp_path, monkeypatch, capsys):
+    mlflow = pytest.importorskip("mlflow")
+    mod = _cli_module("fail_first")
+    uri = _patch(monkeypatch, mod, _study_df(), tmp_path)
+
+    def boom(*a, **k):
+        raise OSError("param store down")
+
+    monkeypatch.setattr(mlflow, "log_params", boom)
+    assert mod.main(_argv(tmp_path)) == 3
+    client = mlflow.MlflowClient(uri)
+    runs = client.search_runs([client.get_experiment_by_name(SMOKE).experiment_id])
+    assert len(runs) == 1 and runs[0].data.tags.get("incomplete") == "true"
+    assert runs[0].info.run_id in capsys.readouterr().err
+
+
+def test_cli_dry_run_checks_param_length(tmp_path, monkeypatch, capsys):
+    mod = _cli_module("dry_long")
+    _patch(monkeypatch, mod, _study_df(), tmp_path)
+    monkeypatch.setattr("src.platform.tracking.mlflow_helpers._hardware_string", lambda: "h" * 600)
+    assert mod.main(_argv(tmp_path, "--dry-run")) == 2
+    assert "over 500 chars: hardware" in capsys.readouterr().err

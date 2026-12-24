@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -187,6 +188,27 @@ def main(argv=None) -> int:
     print(json.dumps(summary["proposal"], indent=2, sort_keys=True))
     for w in summary["warnings"]:
         print(f"WARNING: {w}")
+    from importlib.metadata import version
+
+    from src.platform.tracking.mlflow_helpers import _hardware_string
+
+    try:
+        common = {
+            "plan_sha256": plan_sha, "hardware": _hardware_string(),
+            "dates": ",".join(sorted(set(args.dt))), "min_rows": args.min_rows,
+            "evidently_version": version("evidently"),
+            **(drive_info.provenance if drive_info else {}),
+        }
+    except Exception as exc:
+        return _fail(f"provenance: {type(exc).__name__}: {exc}")
+    long = sorted(k for k, v in common.items() if len(str(v)) > 500)
+    if long:
+        return _fail(f"param(s) over 500 chars: {', '.join(long)}")
+    # the rerun guard keys on plan AND study arguments: same plan with another n/seed/dates is new
+    study_args = {"dates": common["dates"], "n": args.n, "seed": args.seed,
+                  "sampling": args.sampling, "min_rows": args.min_rows, "source": args.source,
+                  "margin": args.margin, "min_replicates": args.min_replicates}
+    args_sha = hashlib.sha256(json.dumps(study_args, sort_keys=True).encode()).hexdigest()
     if args.dry_run:
         print("dry run: nothing logged")
         return 0
@@ -194,11 +216,7 @@ def main(argv=None) -> int:
     import mlflow
     from mlflow import MlflowClient
 
-    from src.platform.tracking.mlflow_helpers import (
-        _hardware_string,
-        resolve_tracking_uri,
-        start_apcl_run,
-    )
+    from src.platform.tracking.mlflow_helpers import resolve_tracking_uri, start_apcl_run
 
     if args.mlflow_uri:
         os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri
@@ -209,30 +227,23 @@ def main(argv=None) -> int:
         client = MlflowClient(tracking_uri)
         exp = client.get_experiment_by_name(args.experiment)
         if exp is not None and not args.force:
-            earlier = client.search_runs(
-                [exp.experiment_id], f"tags.plan_sha256 = '{plan_sha}'", max_results=1
+            earlier = client.search_runs(  # both values are sha256 hex: safe in the filter
+                [exp.experiment_id],
+                f"tags.plan_sha256 = '{plan_sha}' and tags.args_sha256 = '{args_sha}'",
+                max_results=1,
             )
             if earlier:
+                note = " (tagged incomplete=true)" if earlier[0].data.tags.get("incomplete") else ""
                 return _fail(
-                    f"runs with plan_sha256 {plan_sha[:12]} already exist (e.g. "
-                    f"{earlier[0].info.run_id}); use --force to log another study"
+                    f"a study with this plan and these arguments already exists (e.g. "
+                    f"{earlier[0].info.run_id}{note}); use --force to log another one"
                 )
     except Exception as exc:
         return _fail(f"MLflow preflight: {type(exc).__name__}: {exc}")
 
-    from importlib.metadata import version
-
     study_id = uuid.uuid4().hex
     tags = {"disjoint_checked": str(not args.allow_overlap).lower(), "plan_sha256": plan_sha,
-            "study_id": study_id}
-    common = {
-        "plan_sha256": plan_sha, "hardware": _hardware_string(), "dates": ",".join(sorted(set(args.dt))),
-        "min_rows": args.min_rows, "evidently_version": version("evidently"),
-        **(drive_info.provenance if drive_info else {}),
-    }
-    long = sorted(k for k, v in common.items() if len(str(v)) > 500)
-    if long:
-        return _fail(f"param(s) over 500 chars: {', '.join(long)}")
+            "args_sha256": args_sha, "study_id": study_id}
     logged: list[str] = []
     try:
         for res, p in zip(results, params, strict=True):
@@ -273,6 +284,12 @@ def main(argv=None) -> int:
                 mlflow.log_artifact(str(args.plan), artifact_path="plan")
             print(f"summary: mlflow_run_id={run.info.run_id}")
     except Exception as exc:
+        # a run created inside start_apcl_run before its yield never reached `logged`
+        with contextlib.suppress(Exception):
+            exp_id = client.get_experiment_by_name(args.experiment).experiment_id
+            for r in client.search_runs([exp_id], f"tags.study_id = '{study_id}'"):
+                if r.info.run_id not in logged:
+                    logged.append(r.info.run_id)
         for rid in logged:  # best effort: the ids are printed below either way
             with contextlib.suppress(Exception):
                 client.set_tag(rid, "incomplete", "true")

@@ -593,7 +593,7 @@ def summarize(
             "replicates": len(rs),
             "unknown": len(rs) - len(scored),
             "default_threshold_drifted_rate": {
-                c: sum(r.drifted[c] for r in scored) / len(scored) for c in cols
+                c: sum(r.drifted[c] for r in scored) / len(scored) for c in cols if scored
             },
             "score_median": {c: statistics.median(r.scores[c] for r in scored) for c in cols},
             "score_max": {c: max(r.scores[c] for r in scored) for c in cols},
