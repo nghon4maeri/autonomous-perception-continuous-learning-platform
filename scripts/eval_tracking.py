@@ -101,7 +101,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--train-split", choices=list(ALLOWED_SPLITS),
         help="training split referenced by this experiment; must share no sequence with --split "
-             "(default: auto-detect the sibling seqmap, val <-> training_minus_val)",
+             "(default: auto-detect the sibling seqmap, val|val_clean <-> training_minus_val)",
     )
     p.add_argument("--detections", type=Path, help="cached detections JSON (read, or written if absent)")
     p.add_argument(
@@ -161,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
         cuda = False
     logger.info("CUDA available: %s (trackers are CPU/NumPy; only the detector would use a GPU)", cuda)
 
+    if args.smoke and args.source_detections is not None:
+        print("error: --source-detections cannot be used with --smoke", file=sys.stderr)
+        return 2
     out_dir = args.out_dir or Path(tempfile.mkdtemp(prefix="eval_tracking_"))
     out_dir.mkdir(parents=True, exist_ok=True)
     smoke = args.smoke
@@ -194,9 +197,6 @@ def main(argv: list[str] | None = None) -> int:
     check_split_integrity(root, split, train_split=args.train_split)  # sequence-level leakage
     adapter = SeqmapKITTITrackingAdapter(root, split=split, profile=args.profile)
     source_sha = None
-    if smoke and args.source_detections is not None:
-        print("error: --source-detections cannot be used with --smoke", file=sys.stderr)
-        return 2
     if args.source_detections is not None:
         if args.detector is not None:
             print("error: --source-detections and --detector are exclusive", file=sys.stderr)
@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         sub = subset_detections_cache(source, adapter)  # validates source against its own split
         source_sha = file_sha256(args.source_detections)
         if dets_path.is_file():
-            if load_detections_cache(dets_path).detections != sub.detections:
+            if load_detections_cache(dets_path) != sub:  # detector_id, classes, split metadata too
                 print(
                     f"error: {dets_path} exists and differs from --source-detections restricted "
                     f"to split {split}; delete it or drop --source-detections",

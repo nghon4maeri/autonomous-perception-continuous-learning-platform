@@ -207,3 +207,22 @@ def test_cli_without_source_logs_no_source_sha(fx, tmp_path):
     client = mlflow.MlflowClient(uri)
     exp = client.get_experiment_by_name("apcl/track-a/kitti-tracking").experiment_id
     assert "source_detections_sha256" not in client.search_runs([exp])[0].data.params
+
+
+def test_cli_rejects_existing_detections_with_other_detector_id(fx, tmp_path, capsys):
+    src = _val_cache(fx, tmp_path / "val.json")
+    clean = SeqmapKITTITrackingAdapter(fx.gt_root.parent, split="val_clean")
+    same = tmp_path / "same_dets_other_id.json"
+    write_detections_cache(
+        same, "other-detector", clean.class_names(), {"0001": fx.detections["0001"]},
+        split="val_clean", split_hash=clean.compute_split_hash(),
+    )
+    assert _main("id")(_cli(fx, tmp_path, src, same)) == 2
+    assert "differs from --source-detections" in capsys.readouterr().err
+
+
+def test_cli_smoke_with_source_writes_nothing(tmp_path):
+    out = tmp_path / "out"
+    assert _main("smoke2")(["--smoke", "--source-detections", str(tmp_path / "x.json"),
+                            "--out-dir", str(out)]) == 2
+    assert not out.exists()

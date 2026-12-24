@@ -69,7 +69,7 @@ class SeqmapKITTITrackingAdapter(KITTITrackingAdapter):
 
     ``eval_split`` is the TrackEval split name (``training`` | ``val`` | ``training_minus_val`` |
     ``val_clean``).
-    All three have ground truth and read images from ``training/``; the base class is given
+    All of them have ground truth and read images from ``training/``; the base class is given
     ``train``/``val`` (never ``test``) so its ``iter_frames`` picks the ``training`` directory.
     """
 
