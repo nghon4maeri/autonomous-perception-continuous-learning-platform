@@ -76,7 +76,7 @@ def test_declared_lengths_come_from_seqmap(fx):
 
 
 def test_allowed_splits():
-    assert set(ALLOWED_SPLITS) == {"training", "val", "training_minus_val"}
+    assert set(ALLOWED_SPLITS) == {"training", "val", "training_minus_val", "val_clean"}
 
 
 def test_cli_rejects_test_split(fx):

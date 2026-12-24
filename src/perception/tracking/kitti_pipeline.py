@@ -8,10 +8,15 @@
   - ``run_tracker_on_split``: runs one tracker over a split and writes TrackEval result files.
 
 Splits (TrackEval Kitti2DBox layout, all read from ``<root>/training``): ``training``,
-``val`` and ``training_minus_val``. ``test`` is rejected (no GT, lives in ``testing/``).
+``val``, ``training_minus_val`` and ``val_clean``. ``test`` is rejected (no GT, lives in ``testing/``).
 IMPORTANT: in TrackEval's layout ``val`` is a SUBSET of ``training``. The split to pair with
 ``val`` for training is ``training_minus_val``; pairing it with ``training`` leaks val.
 ``check_split_integrity`` / ``assert_disjoint`` enforce this at sequence level.
+
+``val_clean`` (S3 decision C4) is a user-written subset of ``val`` holding only the sequences
+whose frames never reached the detector's training set (0019/0020: the object-train split
+contains frames of drives 0017/0018). It pairs with ``training_minus_val`` like ``val`` and
+must be a subset of ``val`` when that seqmap exists.
 
 KITTI ships NO official tracking val split. ``val`` must be a sequence-level seqmap that the
 user writes (``evaluate_tracking.seqmap.val``, rows ``<seq> empty 000000 <num_frames>``).
@@ -55,13 +60,15 @@ def read_seqmap(path: str | Path) -> list[tuple[str, int]]:
     return rows
 
 
-ALLOWED_SPLITS = ("training", "val", "training_minus_val")
+ALLOWED_SPLITS = ("training", "val", "training_minus_val", "val_clean")
+VAL_SPLITS = ("val", "val_clean")
 
 
 class SeqmapKITTITrackingAdapter(KITTITrackingAdapter):
     """KITTITrackingAdapter with the split taken from a seqmap file under ``<root>/training``.
 
-    ``eval_split`` is the TrackEval split name (``training`` | ``val`` | ``training_minus_val``).
+    ``eval_split`` is the TrackEval split name (``training`` | ``val`` | ``training_minus_val`` |
+    ``val_clean``).
     All three have ground truth and read images from ``training/``; the base class is given
     ``train``/``val`` (never ``test``) so its ``iter_frames`` picks the ``training`` directory.
     """
@@ -73,7 +80,7 @@ class SeqmapKITTITrackingAdapter(KITTITrackingAdapter):
                 "('test' has no ground truth and lives in testing/)"
             )
         self.eval_split = split
-        super().__init__(root, split="val" if split == "val" else "train", profile=profile)
+        super().__init__(root, split="val" if split in VAL_SPLITS else "train", profile=profile)
 
     def list_sequences(self) -> list[str]:
         return list(self.sequence_lengths())
@@ -117,7 +124,10 @@ def check_split_integrity(root: str | Path, eval_split: str, train_split: str | 
     """
     eval_seqs = [s for s, _ in read_seqmap(seqmap_path(Path(root), eval_split))]
     if train_split is None:
-        sibling = {"val": "training_minus_val", "training_minus_val": "val"}.get(eval_split)
+        sibling = {
+            "val": "training_minus_val", "val_clean": "training_minus_val",
+            "training_minus_val": "val",
+        }.get(eval_split)
         if sibling and seqmap_path(Path(root), sibling).is_file():
             train_split = sibling
     if train_split is not None:
@@ -127,6 +137,19 @@ def check_split_integrity(root: str | Path, eval_split: str, train_split: str | 
         if not train_path.is_file():
             raise FileNotFoundError(f"train seqmap not found: {train_path}")
         assert_disjoint([s for s, _ in read_seqmap(train_path)], eval_seqs)
+    if eval_split == "val_clean" and not seqmap_path(Path(root), "val").is_file():
+        logger.warning("val seqmap missing; the val_clean subset-of-val check is skipped")
+    elif eval_split == "val_clean":
+        val_lengths = dict(read_seqmap(seqmap_path(Path(root), "val")))
+        clean_lengths = dict(read_seqmap(seqmap_path(Path(root), eval_split)))
+        extra = sorted(set(clean_lengths) - set(val_lengths))
+        if extra:
+            raise ValueError(f"val_clean must be a subset of val; not in val: {', '.join(extra)}")
+        resized = sorted(s for s, n in clean_lengths.items() if n != val_lengths[s])
+        if resized:  # whole sequences only: a truncated sequence would be a frame-level split
+            raise ValueError(
+                f"val_clean must keep whole val sequences; frame count differs for: {', '.join(resized)}"
+            )
     if eval_split == "training" and seqmap_path(Path(root), "val").is_file():
         logger.warning(
             "Evaluating split 'training', which contains the 'val' sequences; "
@@ -212,6 +235,39 @@ def validate_cache_for(cache: DetectionsCache, adapter: SeqmapKITTITrackingAdapt
         )
     if list(cache.class_names) != list(adapter.class_names()):
         raise ValueError("cache class_names differ from adapter.class_names()")
+
+
+def subset_detections_cache(
+    source: DetectionsCache, adapter: SeqmapKITTITrackingAdapter
+) -> DetectionsCache:
+    """Restrict ``source`` to ``adapter``'s sequences (same per-frame detections, no recompute).
+
+    ``source`` is validated here against its own split (``validate_cache_for``), so a stale or
+    unlabelled cache can never be re-stamped with ``adapter``'s split. Raises if a sequence of the
+    adapter's split is missing from ``source``, declares a different frame count there, or the
+    class sets differ.
+    """
+    if source.split not in ALLOWED_SPLITS:
+        raise ValueError(f"source cache split {source.split!r} not in {ALLOWED_SPLITS}")
+    source_adapter = SeqmapKITTITrackingAdapter(adapter.root, split=source.split, profile=adapter.profile)
+    validate_cache_for(source, source_adapter)
+    wanted = set(adapter.list_sequences())
+    missing = sorted(wanted - set(source.detections))
+    if missing:
+        raise ValueError(f"source detections cache lacks sequence(s): {', '.join(missing)}")
+    src_len, dst_len = source_adapter.sequence_lengths(), adapter.sequence_lengths()
+    resized = sorted(seq for seq in wanted if src_len[seq] != dst_len[seq])
+    if resized:
+        raise ValueError(f"frame count differs between source and target split for: {', '.join(resized)}")
+    if list(source.class_names) != list(adapter.class_names()):
+        raise ValueError("source cache class_names differ from adapter.class_names()")
+    return DetectionsCache(
+        detector_id=source.detector_id,
+        class_names=list(source.class_names),
+        detections={seq: source.detections[seq] for seq in sorted(wanted)},
+        split=adapter.eval_split,
+        split_hash=adapter.compute_split_hash(),
+    )
 
 
 def file_sha256(path: str | Path) -> str:

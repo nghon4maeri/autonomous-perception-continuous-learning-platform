@@ -6,7 +6,7 @@ the sequences of one split, and are scored with TrackEval Kitti2DBox (HOTA/CLEAR
 classes car+pedestrian). One MLflow run per tracker in ``apcl/track-a/kitti-tracking``.
 
 The split comes from ``<root>/training/evaluate_tracking.seqmap.<split>`` (sequence-level).
-Allowed splits: training | val | training_minus_val (all have GT, all read from training/;
+Allowed splits: training | val | training_minus_val | val_clean (all have GT, all read from training/;
 ``test`` is rejected). In TrackEval's layout val is a SUBSET of training: pair val with
 training_minus_val, never with training. KITTI ships NO official tracking val split: the val
 seqmap must be written by the user (rows ``<seq> empty 000000 <num_frames>``); the legacy
@@ -39,6 +39,7 @@ import mlflow  # noqa: E402
 from src.perception.tracking.evaluation import evaluate_kitti_tracking  # noqa: E402
 from src.perception.tracking.kitti_pipeline import (  # noqa: E402
     ALLOWED_SPLITS,
+    VAL_SPLITS,
     SeqmapKITTITrackingAdapter,
     check_split_integrity,
     compute_detections_cache,
@@ -46,6 +47,7 @@ from src.perception.tracking.kitti_pipeline import (  # noqa: E402
     load_detections_cache,
     run_tracker_on_split,
     seqmap_path,
+    subset_detections_cache,
     validate_cache_for,
     write_detections_cache,
     yolo_detect_fn,
@@ -93,7 +95,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--split", default="val", choices=list(ALLOWED_SPLITS),
         help="TrackEval split with GT. NOTE: KITTI has no official tracking val split; the val "
              "seqmap (evaluate_tracking.seqmap.val) must be a sequence-level file you write. "
-             "val is a subset of training; pair it with training_minus_val.",
+             "val is a subset of training; pair it with training_minus_val. val_clean (S3 C4) is "
+             "a whole-sequence subset of val.",
     )
     p.add_argument(
         "--train-split", choices=list(ALLOWED_SPLITS),
@@ -101,6 +104,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
              "(default: auto-detect the sibling seqmap, val <-> training_minus_val)",
     )
     p.add_argument("--detections", type=Path, help="cached detections JSON (read, or written if absent)")
+    p.add_argument(
+        "--source-detections", type=Path,
+        help="cache of any allowed split containing --split's sequences (e.g. val); it is "
+             "validated against its own split and restricted to --split's sequences; written to "
+             "--detections if absent, else must match it exactly. sha256 logged as source_detections_sha256",
+    )
     p.add_argument("--detector", type=Path, help="local YOLO weights used only if --detections is absent")
     p.add_argument(
         "--detector-run-id",
@@ -184,6 +193,30 @@ def main(argv: list[str] | None = None) -> int:
 
     check_split_integrity(root, split, train_split=args.train_split)  # sequence-level leakage
     adapter = SeqmapKITTITrackingAdapter(root, split=split, profile=args.profile)
+    source_sha = None
+    if smoke and args.source_detections is not None:
+        print("error: --source-detections cannot be used with --smoke", file=sys.stderr)
+        return 2
+    if args.source_detections is not None:
+        if args.detector is not None:
+            print("error: --source-detections and --detector are exclusive", file=sys.stderr)
+            return 2
+        source = load_detections_cache(args.source_detections)
+        sub = subset_detections_cache(source, adapter)  # validates source against its own split
+        source_sha = file_sha256(args.source_detections)
+        if dets_path.is_file():
+            if load_detections_cache(dets_path).detections != sub.detections:
+                print(
+                    f"error: {dets_path} exists and differs from --source-detections restricted "
+                    f"to split {split}; delete it or drop --source-detections",
+                    file=sys.stderr,
+                )
+                return 2
+        else:
+            write_detections_cache(
+                dets_path, sub.detector_id, sub.class_names, sub.detections,
+                split=sub.split, split_hash=sub.split_hash,
+            )
     if not dets_path.is_file():
         if args.detector is None:
             print("error: no detections cache and no --detector to compute one", file=sys.stderr)
@@ -233,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         if use_mlflow:
             with start_apcl_run(
                 experiment, f"{name}-{split}", track="A", dataset=adapter.dataset_id,
-                split="val" if split == "val" else "train",  # MLflow tag vocabulary
+                split="val" if split in VAL_SPLITS else "train",  # MLflow tag vocabulary
                 source="fixture" if smoke else "real",
                 tags={"tracker": name, "eval_split": split},
             ) as run:
@@ -246,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
                     "detector_mlflow_run_id": "fixture" if smoke else args.detector_run_id,
                     "detections_sha256": dets_sha, "eval_protocol": protocol,
                     "cuda_available": cuda,
+                    **({"source_detections_sha256": source_sha} if source_sha else {}),
                 })
                 for cls, m in results[name].items():
                     mlflow.log_metrics({f"{cls}_{k}": float(v) for k, v in m.items()})

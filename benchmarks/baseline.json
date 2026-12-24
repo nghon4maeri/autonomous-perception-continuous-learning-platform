@@ -52,6 +52,158 @@
   },
   "tracking": {
     "experiment": "apcl/track-a/kitti-tracking",
+    "split": "val_clean (KITTI tracking sequences 0019, 0020; sequence-level seqmap, subset of val)",
+    "protocol": "TrackEval Kitti2DBox HOTA/CLEAR/Identity, classes car+pedestrian, same cached detections for all trackers",
+    "notes": "S3 decision C4 (2026-12-24): 0017/0018 dropped because the detector (yolo11n run 9eac38897eb6403390919510cb7e970b) trained on KITTI object train, which holds 17 frames of 0017 and 103 of 0018. 0019/0020 share no drive with object train (devkit mapping). Detections = the Phase 1 val cache (source_detections_sha256 a4e7850432a6642ca77fbb1d267ccdbbdf9c2293b95faa46b63f6e6c2a7a10bf) restricted to 0019/0020 without recompute; detections_sha256 and source_detections_sha256 are in each run. Produced with scripts/eval_tracking.py --split val_clean --source-detections (C4 commit, after git_commit above). Tracker configs unchanged (same model_config_hash as the superseded runs). Not directly comparable with tracking_superseded: 0019/0020 are different scenes from 0017/0018, so the metric change does not isolate the contamination effect. Single seed on 2 sequences; no confidence interval.",
+    "entries": [
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "car",
+        "metric": "HOTA",
+        "value": 0.5922,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "car",
+        "metric": "MOTA",
+        "value": 0.6131,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "car",
+        "metric": "IDF1",
+        "value": 0.7431,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "car",
+        "metric": "IDSW",
+        "value": 18,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "pedestrian",
+        "metric": "HOTA",
+        "value": 0.2796,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "pedestrian",
+        "metric": "MOTA",
+        "value": 0.2865,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "pedestrian",
+        "metric": "IDF1",
+        "value": 0.4069,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "bytetrack",
+        "class": "pedestrian",
+        "metric": "IDSW",
+        "value": 34,
+        "mlflow_run_id": "54068f7a2c53486eb06dd67e35cdf653",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "car",
+        "metric": "HOTA",
+        "value": 0.6049,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "car",
+        "metric": "MOTA",
+        "value": 0.618,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "car",
+        "metric": "IDF1",
+        "value": 0.7349,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "car",
+        "metric": "IDSW",
+        "value": 16,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "pedestrian",
+        "metric": "HOTA",
+        "value": 0.2606,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "pedestrian",
+        "metric": "MOTA",
+        "value": 0.2942,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "pedestrian",
+        "metric": "IDF1",
+        "value": 0.3852,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      },
+      {
+        "model_or_tracker": "ocsort",
+        "class": "pedestrian",
+        "metric": "IDSW",
+        "value": 59,
+        "mlflow_run_id": "163f0bb357f0492690206f33d3154619",
+        "split_hash": "60bde21971bc5f61",
+        "seed": 42
+      }
+    ]
+  },
+  "tracking_superseded": {
+    "experiment": "apcl/track-a/kitti-tracking",
     "split": "val (KITTI tracking, sequence-level seqmap)",
     "protocol": "TrackEval Kitti2DBox HOTA/CLEAR/Identity, classes car+pedestrian, same cached detections for all trackers",
     "entries": [
@@ -200,7 +352,8 @@
         "seed": 42
       }
     ],
-    "notes": "Val = sequences 0017-0020 (seqmap written from real frame counts; KITTI has no official tracking val). Detections: yolo11n run 9eac38897eb6403390919510cb7e970b (detections_sha256 in run). Tracker configs: configs/tracking/*_kitti.yaml at cc5beb0."
+    "notes": "Val = sequences 0017-0020 (seqmap written from real frame counts; KITTI has no official tracking val). Detections: yolo11n run 9eac38897eb6403390919510cb7e970b (detections_sha256 in run). Tracker configs: configs/tracking/*_kitti.yaml at cc5beb0.",
+    "superseded_reason": "contaminated_detector_train_overlap: 0017/0018 frames were in the detector's training set, so these numbers risk optimistic bias and are not a valid held-out estimate. Do not compare directly with tracking (val_clean covers different sequences/scenes). Kept for history only; the MLflow runs carry tags contaminated_detector_train_overlap=true, superseded_by_clean_run=<run id>, archived=true. Do not cite."
   },
   "entry_format": {
     "model_or_tracker": "string",
