@@ -51,6 +51,7 @@ import re
 import signal
 import socket
 import sqlite3
+import stat
 import threading
 import time
 import urllib.error
@@ -80,7 +81,10 @@ DEFAULT_MAX_RUNS_PER_DAY = 1
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MIN_AUTH_TOKEN_LEN = 32
 # a guard younger than this is never cleared: a timed-out POST may still finish server-side
-RECONCILE_MIN_AGE_S = 2 * REQUEST_TIMEOUT_S + 30.0
+RECONCILE_MIN_AGE_S = 300.0  # >> 2 x request timeout; also absorbs small clock steps
+# 4xx that mean "request rejected, nothing created"; 408/409 and other 4xx stay uncertain
+_DEFINITE_REJECT_CODES = frozenset({400, 401, 403, 404, 405, 411, 413, 415, 422, 429})
+MAX_AUTH_TOKEN_BYTES = 4096
 ERROR_LOG_INTERVAL_S = 900.0  # one audit row / MLflow run per (key, error) per 15 min
 KFP_LIST_PAGE_SIZE = 100
 KFP_LIST_MAX_PAGES = 50
@@ -329,12 +333,15 @@ class TriggerStateStore:
     def has_key(self, idempotency_key: str, *, include_dry_run: bool = True) -> bool:
         return self.key_decision(idempotency_key, include_dry_run=include_dry_run) is not None
 
-    def has_audit(self, idempotency_key: str, decision: str, *, since: float | None = None) -> bool:
+    def has_audit(
+        self, idempotency_key: str, decision: str, *, dry_run: bool, since: float | None = None
+    ) -> bool:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM decision_audit WHERE idempotency_key = ? AND decision = ? "
-                "AND recorded_at >= ? LIMIT 1",
-                (idempotency_key, decision, float("-inf") if since is None else since),
+                "AND dry_run = ? AND recorded_at >= ? LIMIT 1",
+                (idempotency_key, decision, int(dry_run),
+                 float("-inf") if since is None else since),
             ).fetchone()
         return row is not None
 
@@ -590,8 +597,11 @@ class KfpHttpClient:
                 params["page_token"] = token
             data = self._request("GET", f"/apis/v2beta1/runs?{urllib.parse.urlencode(params)}")
             for run in data.get("runs") or []:
-                if run.get("display_name") == run_name and isinstance(run.get("run_id"), str):
-                    return run["run_id"]
+                if run.get("display_name") == run_name:
+                    run_id = run.get("run_id")
+                    if not isinstance(run_id, str) or not run_id:
+                        raise RuntimeError(f"KFP listed run {run_name!r} without a run_id")
+                    return run_id
             token = data.get("next_page_token") or ""
             if not token:
                 return None  # every page seen (also correct if KFP ignored the filter)
@@ -627,9 +637,9 @@ class KfpHttpClient:
             resp = self._request("POST", "/apis/v2beta1/runs", body=payload)
         except urllib.error.HTTPError as exc:
             exc.close()
-            if 400 <= exc.code < 500:  # refused by the API: no run created
+            if exc.code in _DEFINITE_REJECT_CODES:  # rejected by the API: no run created
                 raise KfpNotSubmittedError(f"KFP refused create_run ({exc.code})") from exc
-            raise  # 5xx: the run may exist
+            raise  # 408/409/other 4xx/5xx: the run may exist
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, ConnectionRefusedError):
                 raise KfpNotSubmittedError("KFP connection refused") from exc
@@ -776,7 +786,7 @@ class RetrainTriggerEngine:
         """Audit + MLflow for a skip, once per (key, decision): Alertmanager re-sends the same
         alert every ``repeat_interval`` and must not grow the audit table or MLflow."""
         key = alert.idempotency_key
-        if self.state_store.has_audit(key, decision):
+        if self.state_store.has_audit(key, decision, dry_run=self.dry_run):
             return TriggerResult(decision=decision, idempotency_key=key,
                                  reason=f"{public_reason} (already recorded)"), None
         audit_id = self.state_store.record_decision(
@@ -790,7 +800,7 @@ class RetrainTriggerEngine:
                public_reason: str) -> tuple[TriggerResult, _PendingLog | None]:
         """Audit + MLflow for a KFP error, at most once per (key, error) per
         ``ERROR_LOG_INTERVAL_S`` (Alertmanager retries while KFP is down)."""
-        if self.state_store.has_audit(alert.idempotency_key, decision,
+        if self.state_store.has_audit(alert.idempotency_key, decision, dry_run=self.dry_run,
                                       since=now - ERROR_LOG_INTERVAL_S):
             return TriggerResult(decision=decision, idempotency_key=alert.idempotency_key,
                                  reason=public_reason), None
@@ -803,12 +813,20 @@ class RetrainTriggerEngine:
                 _PendingLog(audit_id, decision, None, detail, lookup=decision.startswith(
                     "error_kfp_submit")))
 
-    def reconcile_key(self, idempotency_key: str) -> str:
-        """Resolve a 'submitting' key against KFP by its deterministic run name.
+    def _reconcile_key(self, idempotency_key: str) -> str:
+        """Resolve a 'submitting' key against KFP by its deterministic run name (caller holds
+        ``self._lock``).
 
-        Returns ``triggered`` (run found: completed), ``cleared`` (KFP has no such run: guard
-        removed so a retry may submit) or ``unknown`` (KFP unreachable: guard kept).
+        Returns ``triggered`` (run found: completed), ``cleared`` (KFP lists no such run and the
+        guard is older than ``RECONCILE_MIN_AGE_S``: removed so a retry may submit) or
+        ``unknown`` (KFP unreachable, guard too young, or no guard: kept).
+
+        Limit: a run archived or deleted in KFP between the submission and the reconciliation
+        may not be listed, which clears the guard and allows one resubmission. Do not delete
+        trigger runs (``apcl-retrain-*``) while a guard is open.
         """
+        if self.state_store.submission_started_at(idempotency_key) is None:
+            return "unknown"  # no open guard (already completed or cleared)
         name = run_name_for(idempotency_key)
         try:
             run_id = self.kfp_client.find_run_by_name(name)
@@ -841,7 +859,7 @@ class RetrainTriggerEngine:
         if self.dry_run:
             return {}
         with self._lock:
-            return {k: self.reconcile_key(k) for k in self.state_store.submitting_keys()}
+            return {k: self._reconcile_key(k) for k in self.state_store.submitting_keys()}
 
     def handle_alert(self, raw_alert: Any) -> TriggerResult:
         alert = parse_drift_alert(raw_alert, now=self.clock())
@@ -876,7 +894,12 @@ class RetrainTriggerEngine:
 
         seen = self.state_store.key_decision(key, include_dry_run=self.dry_run)
         if seen == "submitting" and not self.dry_run:
-            seen = None if self.reconcile_key(key) == "cleared" else "submitting"
+            seen = None if self._reconcile_key(key) == "cleared" else "submitting"
+        if not self.dry_run:
+            # a guard nobody retries would otherwise hold cooldown/cap for every other key
+            for other in self.state_store.submitting_keys():
+                if other != key:
+                    self._reconcile_key(other)
         if seen is not None:
             return TriggerResult(decision="skipped_duplicate", idempotency_key=key,
                                  reason="duplicate alert"), None
@@ -969,17 +992,35 @@ def load_auth_token(path: Path) -> str:
     """Read the shared secret Alertmanager sends as ``Authorization: Bearer <token>``
     (``http_config.authorization.credentials_file``). The file must be owned by the current user,
     not group/world accessible, and hold at least ``MIN_AUTH_TOKEN_LEN`` characters."""
-    st = path.stat()
-    if st.st_uid != os.getuid():
-        raise ValueError(f"auth token file {path} is not owned by the current user")
-    if st.st_mode & 0o077:
-        raise ValueError(f"auth token file {path} must be mode 0600 (got {st.st_mode & 0o777:o})")
-    token = path.read_text(encoding="utf-8").strip()
-    if len(token) < MIN_AUTH_TOKEN_LEN or any(c.isspace() for c in token):
-        raise ValueError(
-            f"auth token must be >= {MIN_AUTH_TOKEN_LEN} characters without whitespace"
-        )
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # no symlink, no FIFO hang
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"auth token file {path} is not a regular file")
+        if st.st_uid != os.getuid():
+            raise ValueError(f"auth token file {path} is not owned by the current user")
+        if st.st_mode & 0o077:
+            raise ValueError(
+                f"auth token file {path} must be mode 0600 (got {st.st_mode & 0o777:o})"
+            )
+        raw = os.read(fd, MAX_AUTH_TOKEN_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_AUTH_TOKEN_BYTES:
+        raise ValueError(f"auth token file {path} is larger than {MAX_AUTH_TOKEN_BYTES} bytes")
+    token = raw.decode("utf-8").strip()
+    _check_token(token)
     return token
+
+
+def _check_token(token: str) -> None:
+    if len(token) < MIN_AUTH_TOKEN_LEN or not token.isascii() or any(
+        c.isspace() or not c.isprintable() for c in token
+    ):
+        raise ValueError(
+            f"auth token must be >= {MIN_AUTH_TOKEN_LEN} printable ASCII characters "
+            "without whitespace"
+        )
 
 
 def make_server(
@@ -992,8 +1033,10 @@ def make_server(
     """``auth_token`` set: ``POST`` must carry ``Authorization: Bearer <token>`` (401 otherwise,
     compared in constant time, checked before the body is read). ``GET /healthz`` stays open."""
     allowed_hosts = ALLOWED_HOSTS | {host.strip("[]").lower()}
-    if auth_token is not None and len(auth_token) < MIN_AUTH_TOKEN_LEN:
-        raise ValueError(f"auth_token must be >= {MIN_AUTH_TOKEN_LEN} characters")
+    if auth_token is not None:
+        _check_token(auth_token)
+    elif not engine.dry_run:
+        raise ValueError("a live engine requires auth_token")
     expected_auth = f"Bearer {auth_token}".encode() if auth_token is not None else None
 
     class Handler(BaseHTTPRequestHandler):

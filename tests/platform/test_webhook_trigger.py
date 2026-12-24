@@ -413,7 +413,7 @@ def test_idempotency_canonicalizes_rfc3339_offsets_and_nanoseconds(tmp_path: Pat
 def test_http_server_returns_502_on_kfp_error_and_rejects_missing_length(tmp_path: Path):
     kfp = _FakeKfpClient(fail_create=True)
     engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
-    srv = wt.make_server("127.0.0.1", 0, engine)
+    srv = wt.make_server("127.0.0.1", 0, engine, auth_token=TOKEN)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -422,7 +422,7 @@ def test_http_server_returns_502_on_kfp_error_and_rejects_missing_length(tmp_pat
         try:
             body = json.dumps(_alert_payload()).encode()
             conn.request(
-                "POST", "/webhook/retrain", body=body, headers={"Content-Type": "application/json"}
+                "POST", "/webhook/retrain", body=body, headers={"Content-Type": "application/json", **AUTH}
             )
             resp = conn.getresponse()
             assert resp.status == 502
@@ -434,7 +434,7 @@ def test_http_server_returns_502_on_kfp_error_and_rejects_missing_length(tmp_pat
                 "POST",
                 "/webhook/retrain",
                 body=b"0\r\n\r\n",
-                headers={"Content-Type": "application/json", "Transfer-Encoding": "chunked"},
+                headers={"Content-Type": "application/json", **AUTH, "Transfer-Encoding": "chunked"},
             )
             resp2 = conn.getresponse()
             resp2.read()
@@ -531,7 +531,7 @@ def test_starts_at_overflow_and_bounds_and_http_500_wrapper(tmp_path: Path, monk
     )
 
     # Verify HTTP handler stays alive on OverflowError startsAt and wraps unhandled exceptions as 500
-    srv = wt.make_server("127.0.0.1", 0, engine)
+    srv = wt.make_server("127.0.0.1", 0, engine, auth_token=TOKEN)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -542,7 +542,7 @@ def test_starts_at_overflow_and_bounds_and_http_500_wrapper(tmp_path: Path, monk
             try:
                 body = json.dumps(payload).encode()
                 conn.request(
-                    "POST", "/webhook/retrain", body=body, headers={"Content-Type": "application/json"}
+                    "POST", "/webhook/retrain", body=body, headers={"Content-Type": "application/json", **AUTH}
                 )
                 resp = conn.getresponse()
                 return resp.status, resp.read().decode()
@@ -669,7 +669,7 @@ def test_crash_window_submitting_row_and_startup_reconciliation(
 
     monkeypatch.setattr(engine.state_store, "complete_submission", _fail_record)
 
-    srv = wt.make_server("127.0.0.1", 0, engine)
+    srv = wt.make_server("127.0.0.1", 0, engine, auth_token=TOKEN)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -682,7 +682,7 @@ def test_crash_window_submitting_row_and_startup_reconciliation(
                     "POST",
                     "/webhook/retrain",
                     body=body,
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", **AUTH},
                 )
                 resp = conn.getresponse()
                 status = resp.status
@@ -821,7 +821,7 @@ def test_alert_amplification_cap_and_no_mlflow_on_duplicate_or_cooldown(tmp_path
     )
 
     # HTTP rejects payloads with > 50 alerts with 400
-    srv = wt.make_server("127.0.0.1", 0, engine)
+    srv = wt.make_server("127.0.0.1", 0, engine, auth_token=TOKEN)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -839,7 +839,7 @@ def test_alert_amplification_cap_and_no_mlflow_on_duplicate_or_cooldown(tmp_path
                 "POST",
                 "/webhook/retrain",
                 body=json.dumps(big_payload).encode(),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **AUTH},
             )
             resp = conn.getresponse()
             resp.read()
@@ -884,7 +884,7 @@ def test_leakage_generic_reasons_truncated_mlflow_reason_healthz_and_canonical_s
     secret_exc = "SECRET_TOKEN_" + "x" * 700
     kfp = _FakeKfpClient(fail_create=secret_exc)
     engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp)
-    srv = wt.make_server("127.0.0.1", 0, engine)
+    srv = wt.make_server("127.0.0.1", 0, engine, auth_token=TOKEN)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -905,7 +905,7 @@ def test_leakage_generic_reasons_truncated_mlflow_reason_healthz_and_canonical_s
                 "POST",
                 "/webhook/retrain",
                 body=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **AUTH},
             )
             p_resp = conn.getresponse()
             body_text = p_resp.read().decode()
@@ -979,6 +979,7 @@ def test_main_sets_umask_077_and_creates_state_dir_0700(tmp_path: Path, monkeypa
 # --------------------------------------------------------------------------- T-10 hardening
 
 TOKEN = "t" * 40
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
 def _post(port: int, body: bytes, headers: dict[str, str]) -> tuple[int, str]:
@@ -1228,7 +1229,8 @@ def _stub_kfp(handler_post_code: int | None = None, runs: list[dict] | None = No
     return srv, seen
 
 
-@pytest.mark.parametrize("code, definite", [(400, True), (409, True), (500, False), (503, False)])
+@pytest.mark.parametrize("code, definite", [
+    (400, True), (422, True), (429, True), (408, False), (409, False), (500, False), (503, False)])
 def test_kfp_http_client_classifies_create_run_failures(code, definite):
     srv, _ = _stub_kfp(handler_post_code=code)
     try:
@@ -1358,3 +1360,51 @@ def test_concurrent_identical_alerts_submit_once(tmp_path: Path):
         t.join(timeout=30)
     assert sorted(out) == ["skipped_duplicate"] * 3 + ["triggered"]
     assert len(kfp.created) == 1
+
+
+def test_stale_guard_of_another_key_does_not_wedge_cooldown(tmp_path: Path):
+    now = [1_797_847_300.0]
+    kfp = _FakeKfpClient(uncertain_create=True)
+    engine, _, _ = _make_engine(tmp_path, dry_run=False, kfp=kfp, cooldown_s=3600.0,
+                                max_runs_per_day=5, now_box=now)
+    a = engine.handle_payload(_alert_payload(fingerprint="wedge001"))[0]
+    assert a.decision == "error_kfp_submit_uncertain"
+    kfp.created.clear()  # KFP never stored it; alert A is never retried
+    kfp.uncertain_create = False
+    now[0] += wt.RECONCILE_MIN_AGE_S + 1
+    b = engine.handle_payload(_alert_payload(fingerprint="wedge002",
+                                             starts_at="2026-12-21T10:05:00Z"))[0]
+    assert b.decision == "triggered"  # A's guard and accepted row were reconciled away
+    assert engine.state_store.key_decision(a.idempotency_key) is None
+
+
+def test_make_server_requires_token_for_live_engine(tmp_path: Path):
+    engine, _, _ = _make_engine(tmp_path, dry_run=False)
+    with pytest.raises(ValueError, match="live engine requires auth_token"):
+        wt.make_server("127.0.0.1", 0, engine)
+    with pytest.raises(ValueError, match="printable ASCII"):
+        wt.make_server("127.0.0.1", 0, engine, auth_token="x" * 31 + " y")
+
+
+def test_token_file_rejects_symlink_and_fifo(tmp_path: Path):
+    real = tmp_path / "real"
+    real.write_text(TOKEN)
+    real.chmod(0o600)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(OSError):
+        wt.load_auth_token(link)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(ValueError, match="regular file"):
+        wt.load_auth_token(fifo)
+
+
+def test_dry_run_skip_audit_does_not_hide_live_skip(tmp_path: Path):
+    now = [1_797_847_300.0]
+    dry, _, _ = _make_engine(tmp_path, dry_run=True, kfp=_FakeKfpClient(active=True), now_box=now)
+    assert dry.handle_payload(_alert_payload())[0].decision == "skipped_active_run"
+    live, _, _ = _make_engine(tmp_path, dry_run=False, kfp=_FakeKfpClient(active=True),
+                              now_box=now)
+    r = live.handle_payload(_alert_payload())[0]
+    assert r.decision == "skipped_active_run" and r.mlflow_run_id is not None
