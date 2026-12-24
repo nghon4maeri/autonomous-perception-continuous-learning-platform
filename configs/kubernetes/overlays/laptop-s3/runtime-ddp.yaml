@@ -1,0 +1,75 @@
+# Two CPU workers that train together over gloo (scripts/ddp_smoke.py). It shows that rendezvous, the queue and the mesh
+# work for distributed training; one laptop gains no speed from it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: apcl-ddp
+  namespace: apcl-training
+automountServiceAccountToken: false
+---
+# The namespace denies all traffic by default. gloo connects the workers on random ports, so the rule is by identity.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: ddp-workers
+  namespace: apcl-training
+spec:
+  selector:
+    matchLabels: {apcl.io/runtime: ddp-gloo}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-training/sa/apcl-ddp]
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainingRuntime
+metadata:
+  name: ddp-gloo
+  namespace: apcl-training
+spec:
+  mlPolicy:
+    numNodes: 2
+    torch: {} # sets PET_NNODES, PET_NODE_RANK, PET_MASTER_ADDR and PET_MASTER_PORT, which torchrun reads
+  template:
+    spec:
+      replicatedJobs:
+        - name: node
+          template:
+            metadata:
+              labels: {trainer.kubeflow.org/trainjob-ancestor-step: trainer}
+            spec:
+              backoffLimit: 0
+              template:
+                metadata:
+                  labels: {apcl.io/runtime: ddp-gloo}
+                spec:
+                  restartPolicy: Never
+                  terminationGracePeriodSeconds: 2 # python as PID 1 ignores SIGTERM; low memory needs a quick stop
+                  serviceAccountName: apcl-ddp
+                  automountServiceAccountToken: false
+                  securityContext:
+                    runAsNonRoot: true
+                    runAsUser: 10001
+                    runAsGroup: 10001
+                    seccompProfile: {type: RuntimeDefault}
+                  containers:
+                    - name: node
+                      image: apcl/train:set-by-the-trainjob
+                      imagePullPolicy: Never
+                      command: [torchrun, --nproc-per-node=1, -m, src.platform.training.ddp_check]
+                      env:
+                        - {name: OMP_NUM_THREADS, value: "1"}
+                        - {name: CUDA_VISIBLE_DEVICES, value: ""}
+                      resources:
+                        requests: {cpu: "1", memory: 1Gi}
+                        limits: {cpu: "1", memory: 1Gi}
+                      securityContext:
+                        allowPrivilegeEscalation: false
+                        readOnlyRootFilesystem: true
+                        capabilities: {drop: [ALL]}
+                      volumeMounts:
+                        - {name: tmp, mountPath: /tmp}
+                  volumes:
+                    - name: tmp
+                      emptyDir: {sizeLimit: 64Mi}

@@ -27,6 +27,9 @@
 #   echo "ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910  $d/kueue.yaml" | sha256sum -c -
 #   python scripts/gen_crd_schemas.py --out configs/kubernetes/crd-schemas \
 #       --kind ClusterQueue --kind LocalQueue --kind ResourceFlavor "$d/kueue.yaml"
+#   # Kubeflow Trainer (the install script pins and checks the upstream files):
+#   scripts/k8s_install_training.sh --render > "$d/training.yaml"
+#   python scripts/gen_crd_schemas.py --out configs/kubernetes/crd-schemas --kind TrainingRuntime "$d/training.yaml"
 sources:
   kserve-crd:
     chart: oci://ghcr.io/kserve/charts/kserve-crd
@@ -54,7 +57,11 @@ sources:
     url: https://github.com/kubernetes-sigs/kueue/releases/download/v0.21.2/manifests.yaml
     version: v0.21.2
     sha256: ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910
+  trainer:
+    url: https://github.com/kubeflow/trainer (commit and tree hash in scripts/k8s_install_training.sh)
+    version: v2.4.0
 schemas:
+  trainer.kubeflow.org/trainingruntime_v1alpha1.json: b232d59d5e8b4d73730c59171716dd60c35cb7b91f478d44d2e409062ca34aa3
   kueue.x-k8s.io/clusterqueue_v1beta2.json: 86becf6c1fedb33c7419dddd2d8ea492959bf161c1c9aad3adc13b6da33950da
   kueue.x-k8s.io/localqueue_v1beta2.json: ace0d55a9488003790fd996a55daee5cf589db408a1cea14be2d87a1cf0221be
   kueue.x-k8s.io/resourceflavor_v1beta2.json: 7ae24cc7068859ce24ccca9e65e35cad5b292431a8c935eb437e68b88dcaca5d

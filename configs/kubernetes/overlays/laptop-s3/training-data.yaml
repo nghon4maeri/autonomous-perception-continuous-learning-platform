@@ -1,0 +1,25 @@
+# $APCL_DATA_ROOT of the laptop, read-only. scripts/run_trainjob.py mounts it in the node at /apcl-data while a job
+# runs; otherwise that directory is empty and the training script stops with an error.
+# A PersistentVolume because the namespace forbids hostPath in pods (Pod Security "baseline").
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: apcl-training-data
+spec:
+  capacity: {storage: 50Gi} # required field; nothing enforces it for a hostPath
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: apcl-training, name: apcl-training-data} # no other claim may bind it
+  hostPath: {path: /apcl-data, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: apcl-training-data
+  namespace: apcl-training
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: apcl-training-data
+  resources: {requests: {storage: 50Gi}}

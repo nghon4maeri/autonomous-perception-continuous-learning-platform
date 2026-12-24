@@ -1,9 +1,9 @@
+# inference_publisher is not re-exported: it pulls in the Kafka message code, which the training image does not have.
 from .data_adapter import KITTI_TO_YOLO, YOLO_CLASSES, KITTIYOLOAdapter
 from .exporter import ModelExporter
-from .inference_publisher import InferencePublisher
 from .trainer import YOLOTrainer
 
 __all__ = [
     "KITTIYOLOAdapter", "YOLO_CLASSES", "KITTI_TO_YOLO",
-    "YOLOTrainer", "ModelExporter", "InferencePublisher",
+    "YOLOTrainer", "ModelExporter",
 ]

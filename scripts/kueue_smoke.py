@@ -31,7 +31,7 @@ TIMEOUT_S = 90
 def kubectl(*args: str, stdin: str | None = None) -> str:
     cmd = ["kubectl", "--context", "minikube", "-n", NAMESPACE, *args]
     # stderr is not captured: a refusal by a webhook or quota must be visible.
-    return subprocess.run(cmd, input=stdin, stdout=subprocess.PIPE, text=True, check=True).stdout
+    return subprocess.run(cmd, input=stdin, stdout=subprocess.PIPE, text=True, check=True, timeout=60).stdout
 
 
 def items(kind: str) -> list[dict[str, Any]]:

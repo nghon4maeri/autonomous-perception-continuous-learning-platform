@@ -12,7 +12,7 @@ export APCL_MLRUNS_DIR ?= $(CURDIR)/mlruns
 TORCH_INDEX := https://download.pytorch.org/whl/cu121
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-locked lock test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
+.PHONY: help install install-locked lock lock-train test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
 
 help:  ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -30,6 +30,12 @@ lock:  ## Regenerate requirements/dev-cu121.txt (hash-locked, needs uv)
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
 		--index-strategy unsafe-best-match --emit-index-url -o requirements/dev-cu121.txt
+
+lock-train:  ## Regenerate requirements/train-cu121.txt (training image) from the versions in dev-cu121.txt
+	uv pip compile requirements/train.in -c requirements/dev-cu121.txt \
+		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
+		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
+		--index-strategy unsafe-best-match --emit-index-url -o requirements/train-cu121.txt
 
 test:  ## Full test suite
 	$(PYTHON) -m pytest tests/

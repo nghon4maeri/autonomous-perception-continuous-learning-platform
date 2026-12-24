@@ -168,3 +168,23 @@ def test_single_model_failure_is_reported_and_nonzero(tmp_path, kitti, weights, 
     monkeypatch.setattr(FakeTrainer, "train", boom)
     assert td.main(_argv(tmp_path, kitti, weights, "--models", "yolov8n")) == 1
     assert "FAILED RuntimeError: oom" in capsys.readouterr().out
+
+
+def test_experiment_tags_and_loader_options_reach_the_trainer(tmp_path, kitti, weights):
+    rc = td.main(_argv(tmp_path, kitti, weights, "--models", "yolo11n", "--epochs", "3", "--workers", "2",
+                        "--no-cache",
+                        "--experiment", "apcl/track-a/kitti-trainjob", "--tag", "runtime=trainjob"))
+    assert rc == 0
+    (call,) = FakeTrainer.calls
+    assert call["extra_params"] == {"epochs": 3, "workers": 2, "cache": False}
+    assert call["experiment_name"] == "apcl/track-a/kitti-trainjob"
+    assert call["tags"] == {"runtime": "trainjob"}
+
+
+@pytest.mark.parametrize("extra", [
+    ("--tag", "novalue"), ("--tag", "=x"), ("--tag", "a=1", "--tag", "a=2"), ("--tag", "source=fixture"),
+    ("--tag", "promotion=true"),
+])
+def test_bad_or_reserved_tag_is_a_usage_error(tmp_path, kitti, weights, extra):
+    assert td.main(_argv(tmp_path, kitti, weights, *extra)) == 2
+    assert not FakeTrainer.calls

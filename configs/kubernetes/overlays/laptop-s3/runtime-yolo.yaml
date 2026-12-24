@@ -1,0 +1,71 @@
+# Pod template of a one-GPU detection training. A TrainJob (src/platform/training/trainjob.py) adds the image, the
+# arguments and the queue label.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: apcl-trainer
+  namespace: apcl-training
+automountServiceAccountToken: false
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainingRuntime
+metadata:
+  name: yolo-detection
+  namespace: apcl-training
+spec:
+  mlPolicy: {numNodes: 1}
+  template:
+    spec:
+      replicatedJobs:
+        - name: node
+          template:
+            metadata:
+              labels: {trainer.kubeflow.org/trainjob-ancestor-step: trainer}
+            spec:
+              backoffLimit: 0 # a retry would start a second MLflow run
+              template:
+                spec:
+                  restartPolicy: Never
+                  terminationGracePeriodSeconds: 2 # python as PID 1 ignores SIGTERM; low memory needs a quick stop
+                  serviceAccountName: apcl-trainer
+                  automountServiceAccountToken: false
+                  securityContext:
+                    runAsNonRoot: true
+                    runAsUser: 10001
+                    runAsGroup: 10001
+                    fsGroup: 10001
+                    seccompProfile: {type: RuntimeDefault}
+                  containers:
+                    - name: node
+                      image: apcl/train:set-by-the-trainjob
+                      imagePullPolicy: Never # built inside minikube by scripts/build_train_image.sh
+                      env:
+                        - {name: APCL_DATA_ROOT, value: /apcl-data}
+                        - {name: MLFLOW_TRACKING_URI, value: "http://host.minikube.internal:5000"}
+                        - name: MLFLOW_TRACKING_USERNAME
+                          valueFrom: {secretKeyRef: {name: mlflow-trainer, key: username}}
+                        - name: MLFLOW_TRACKING_PASSWORD
+                          valueFrom: {secretKeyRef: {name: mlflow-trainer, key: password}}
+                      # Requests equal limits: Kueue counts requests, the quota also caps limits.
+                      # The memory limit includes /dev/shm.
+                      resources:
+                        requests: {cpu: "4", memory: 4Gi, nvidia.com/gpu: "1"}
+                        limits: {cpu: "4", memory: 4Gi, nvidia.com/gpu: "1"}
+                      securityContext:
+                        allowPrivilegeEscalation: false
+                        readOnlyRootFilesystem: true
+                        capabilities: {drop: [ALL]}
+                      volumeMounts:
+                        - {name: data, mountPath: /apcl-data, readOnly: true}
+                        - {name: work, mountPath: /work}
+                        - {name: tmp, mountPath: /tmp}
+                        - {name: shm, mountPath: /dev/shm}
+                  volumes:
+                    - name: data
+                      persistentVolumeClaim: {claimName: apcl-training-data, readOnly: true}
+                    - name: work
+                      emptyDir: {sizeLimit: 2Gi}
+                    - name: tmp
+                      emptyDir: {sizeLimit: 256Mi}
+                    - name: shm # batches pass between the loader processes here; the default 64 MiB is too small
+                      emptyDir: {medium: Memory, sizeLimit: 1Gi}

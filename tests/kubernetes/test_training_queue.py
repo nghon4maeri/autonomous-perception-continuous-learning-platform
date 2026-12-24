@@ -77,7 +77,10 @@ def test_overlay_leaves_namespaces_to_laptop_s1():
     # Applying a Namespace without its mesh labels here would take apcl-* out of the mesh.
     resources = yaml.safe_load((S3 / "kustomization.yaml").read_text())["resources"]
     kinds = {d["kind"] for r in resources for d in _docs(S3 / r)}
-    assert kinds == {"ResourceQuota", "ResourceFlavor", "ClusterQueue", "LocalQueue"}
+    assert kinds == {
+        "ResourceQuota", "ResourceFlavor", "ClusterQueue", "LocalQueue",
+        "PersistentVolume", "PersistentVolumeClaim", "ServiceAccount", "TrainingRuntime", "AuthorizationPolicy",
+    }
 
 
 def test_kueue_manages_only_trainjobs_and_holds_unqueued_ones():

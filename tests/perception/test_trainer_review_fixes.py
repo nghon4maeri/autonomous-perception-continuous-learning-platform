@@ -213,3 +213,10 @@ def test_fraction_other_than_one_rejected(env):
     cfg.write_text(yaml.safe_dump({"model": "yolov8n", "fraction": 0.1}))
     with pytest.raises(ValueError, match="fraction"):
         _train(tmp_path, cfg, project_dir=tmp_path / "r")
+
+
+def test_commit_of_the_image_wins_over_the_checkout(monkeypatch):
+    monkeypatch.setenv("APCL_GIT_COMMIT", "abc-dirty")
+    assert trainer_mod._git_commit() == "abc-dirty"
+    monkeypatch.delenv("APCL_GIT_COMMIT")
+    assert len(trainer_mod._git_commit()) == 40

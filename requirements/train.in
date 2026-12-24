@@ -1,0 +1,10 @@
+# What the training image needs (configs/docker/train.Dockerfile). Versions come from dev-cu121.txt; `make lock-train`.
+torch
+torchvision
+ultralytics
+opencv-python
+mlflow-skinny
+sqlalchemy
+pydantic
+pyyaml
+numpy

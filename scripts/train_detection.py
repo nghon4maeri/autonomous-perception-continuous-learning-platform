@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -33,9 +34,11 @@ from datasets.adapters.kitti.adapter import KITTIDetectionAdapter  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 from src.perception.detection.data_adapter import KITTIYOLOAdapter  # noqa: E402
 from src.perception.detection.trainer import YOLOTrainer  # noqa: E402
+from src.platform.tracking.mlflow_helpers import require_experiment_prefix  # noqa: E402
 
 EXPERIMENT = "apcl/track-a/kitti-detection"
 DEFAULT_MODELS = ("yolov8n", "yolo11n")
+RESERVED_TAGS = {"track", "dataset", "split", "source", "promotion"}
 MANIFEST_NAME = "apcl_manifest.json"
 MANIFEST_VERSION = 1
 EXIT_USAGE = 2
@@ -66,9 +69,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--config", default=None,
                     help="config file (single model) or directory with <model>_kitti.yaml")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--workers", type=int, default=None, help="data loader workers (never above the profile's cap)")
+    ap.add_argument("--no-cache", action="store_true", help="read the images from disk every epoch")
+    ap.add_argument("--experiment", default=EXPERIMENT, help="MLflow experiment (apcl/...)")
+    ap.add_argument("--tag", action="append", default=[], metavar="KEY=VALUE", help="extra MLflow run tag")
     ap.add_argument("--mlflow-uri", default=None, help="default: $MLFLOW_TRACKING_URI")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
+
+
+def parse_tags(pairs: list[str]) -> dict[str, str]:
+    tags = dict(p.split("=", 1) for p in pairs if "=" in p)
+    if len(tags) != len(pairs) or "" in tags:
+        raise UsageError(f"--tag needs distinct KEY=VALUE pairs, got {pairs}")
+    if reserved := RESERVED_TAGS & tags.keys():
+        raise UsageError(f"--tag must not set {sorted(reserved)}: the trainer sets them")
+    return tags
+
+
+def train_overrides(args: argparse.Namespace) -> dict[str, Any] | None:
+    given = {"epochs": args.epochs, "workers": args.workers, "cache": False if args.no_cache else None}
+    return {k: v for k, v in given.items() if v is not None} or None
 
 
 def resolve_config(model: str, config: str | None, n_models: int) -> Path:
@@ -195,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
         if not mlflow_uri:
             raise UsageError("MLflow URI missing: pass --mlflow-uri or set MLFLOW_TRACKING_URI "
                              "(e.g. http://localhost:5000; the repo store is server-only)")
+        tags = parse_tags(args.tag)
+        require_experiment_prefix(args.experiment)
         kitti_root = resolve_dataset_root("kitti", args.kitti_root)
         yolo_out = Path(args.yolo_out).expanduser() if args.yolo_out else default_yolo_out()
         configs = {m: resolve_config(m, args.config, len(args.models)) for m in args.models}
@@ -220,8 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             for m in args.models:
                 print(f"plan: {m} config={configs[m]} weights={weights[m] or '<auto>'} "
-                      f"epochs={args.epochs or 'config/profile'} seed={args.seed} "
-                      f"experiment={EXPERIMENT} source=real")
+                      f"seed={args.seed} "
+                      f"overrides={train_overrides(args)} experiment={args.experiment} source=real")
             print("dry-run: no training performed")
             return 0
     except UsageError as exc:
@@ -237,17 +260,18 @@ def main(argv: list[str] | None = None) -> int:
         try:
             res = YOLOTrainer(model_name=m, profile=args.profile).train(
                 dataset_yaml=dataset_yaml,
-                experiment_name=EXPERIMENT,
+                experiment_name=args.experiment,
                 run_name=f"{m}-kitti-{args.profile}-seed{args.seed}",
                 split_hash=train_hash,
                 val_split_hash=val_hash,
                 config_path=configs[m],
                 seed=args.seed,
-                extra_params={"epochs": args.epochs} if args.epochs else None,
+                extra_params=train_overrides(args),
                 pretrained=True,
                 source="real",
                 project_dir=project_dir,
                 weights=weights[m],
+                tags=tags,
             )
         except Exception as exc:  # noqa: BLE001 - report, continue to next model
             log.exception("training %s failed", m)

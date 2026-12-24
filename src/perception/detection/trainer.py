@@ -112,6 +112,9 @@ class TrainResult:
 
 
 def _git_commit() -> str:
+    """$APCL_GIT_COMMIT (set in the training image, which has no .git), else HEAD of the checkout."""
+    if commit := os.getenv("APCL_GIT_COMMIT"):
+        return commit
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True,
@@ -229,6 +232,7 @@ class YOLOTrainer:
         hardware: str | None = None,
         val_split_hash: str | None = None,
         weights: str | Path | None = None,
+        tags: dict[str, str] | None = None,
     ) -> TrainResult:
         # Fail fast, before any MLflow run exists.
         validate_source(source, experiment_name)
@@ -292,7 +296,7 @@ class YOLOTrainer:
 
         with start_apcl_run(
             experiment_name, run_name,
-            track="A", dataset="kitti", split="train", source=source,
+            track="A", dataset="kitti", split="train", source=source, tags=tags,
         ) as run:
             log_required_params(
                 split_hash=split_hash,
