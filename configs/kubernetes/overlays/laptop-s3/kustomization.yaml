@@ -1,0 +1,13 @@
+# Laptop slice S3 (training): the GPU queue and the quota of apcl-training. Applied ON TOP of laptop-s1, which owns the
+# namespaces and their mesh labels; stop the ISVC first (serving.kserve.io/stop=true), both need the only GPU.
+# Needs the Kueue CRDs: scripts/k8s_install_training.sh installs them and then applies this overlay.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+      apcl.io/slice: laptop-s3
+    includeSelectors: false
+resources:
+  - quota.yaml
+  - queues.yaml

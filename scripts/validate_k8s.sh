@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Render every Kustomize root under configs/kubernetes (base, overlays/*, serving, monitoring, mesh, kfp)
+# Render every Kustomize root under configs/kubernetes (base, overlays/*, serving, monitoring, mesh, kfp, training)
 # with `kubectl kustomize` and validate the output with kubeconform (strict, pinned image).
 # KServe/KEDA/Istio/Gateway API kinds are checked against the schemas vendored in configs/kubernetes/crd-schemas
 # (generated from the pinned CRDs, see SOURCES.yaml there). No -ignore-missing-schemas: a kind
@@ -42,6 +42,10 @@ done
 echo "== kfp (upstream manifests downloaded and checked by k8s_install_kfp.sh)"
 # kubeconform has no schema for the CustomResourceDefinition kind itself.
 if ! "$ROOT/../../scripts/k8s_install_kfp.sh" --render | validate -skip CustomResourceDefinition; then
+  status=1
+fi
+echo "== training (JobSet, Trainer, Kueue: downloaded and checked by k8s_install_training.sh)"
+if ! "$ROOT/../../scripts/k8s_install_training.sh" --render | validate -skip CustomResourceDefinition; then
   status=1
 fi
 exit "$status"

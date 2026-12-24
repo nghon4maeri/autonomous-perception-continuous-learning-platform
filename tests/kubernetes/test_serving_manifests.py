@@ -182,7 +182,7 @@ def test_vendored_crd_schemas_match_provenance():
 
 
 def test_every_non_core_kind_has_a_schema():
-    for root in (K8S / "base", S1, SERVING, MONITORING, MESH, MESH / "training"):
+    for root in (K8S / "base", S1, K8S / "overlays/laptop-s3", SERVING, MONITORING, MESH, MESH / "training"):
         for d in _overlay_docs(root):
             group, _, version = d["apiVersion"].rpartition("/")
             if group in CORE_GROUPS:

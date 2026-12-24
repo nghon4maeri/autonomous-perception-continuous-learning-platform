@@ -1,0 +1,27 @@
+# JobSet v0.13.0 (Trainer v2.4.0 turns every TrainJob into a JobSet). Rendered by scripts/k8s_install_training.sh,
+# which puts the pinned release file here as manifests.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - manifests.yaml
+images:
+  - name: registry.k8s.io/jobset/jobset
+    digest: sha256:c9bc37f8e09515078e0ed270a3fffb9a1ae434d7fd325092769072732b2116bd  # v0.13.0
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: jobset-system
+        labels: {pod-security.kubernetes.io/enforce: restricted}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: jobset-controller-manager, namespace: jobset-system}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: manager
+                resources:
+                  limits: {memory: 256Mi}  # upstream 4Gi is half of this minikube

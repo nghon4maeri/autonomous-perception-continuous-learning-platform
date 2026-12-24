@@ -1,0 +1,9 @@
+# RAM budget of the training slice. NOT a Kubernetes object (not in kustomization.yaml); read by
+# tests/kubernetes/test_training_queue.py: the apcl-training quota must fit both the laptop and the minikube container.
+# The kubelet advertises the RAM of the host, not the 8 GiB cap of minikube, so the quota is the real guard.
+measured_at: "2026-12-24"  # everything of the slice up and idle: KFP, Kueue, Trainer, JobSet, SeaweedFS, MLflow; ISVC stopped
+available_mib: 6982        # MEASURED: `free -m` "available"
+minikube_idle_mib: 3197    # MEASURED: `docker stats minikube` 3.122GiB
+minikube_limit_mib: 8192   # minikube start --memory=8192
+margin_mib: 1024           # CHOSEN: desktop session and page cache
+minikube_margin_mib: 512   # CHOSEN: pods of a running KFP pipeline (driver, launcher)

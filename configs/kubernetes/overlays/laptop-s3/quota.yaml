@@ -1,0 +1,16 @@
+# Hard ceiling of apcl-training, equal to the ClusterQueue: it also stops pods that bypass Kueue. Sizing: ram-budget.yaml.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: apcl-training-quota
+  namespace: apcl-training
+spec:
+  hard:
+    requests.memory: 4Gi
+    limits.memory: 4Gi
+    requests.cpu: "4"
+    limits.cpu: "4"
+    requests.nvidia.com/gpu: "1"
+    pods: "10"
+    services.loadbalancers: "0"
+    services.nodeports: "0"

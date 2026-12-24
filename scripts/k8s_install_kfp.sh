@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install Kubeflow Pipelines 2.18.3 (single user) on a running minikube, storing artifacts in the APCL
-# SeaweedFS (configs/kubernetes/kfp, the design notes). Idempotent.
+# SeaweedFS (configs/kubernetes/kfp). Idempotent.
 #
 #   set -a; . ./.env; set +a             # APCL_S3_KFP_SECRET_KEY
 #   scripts/k8s_install_kfp.sh           # install / upgrade

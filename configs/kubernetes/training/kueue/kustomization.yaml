@@ -1,0 +1,102 @@
+# Kueue v0.21.2, for TrainJobs only. Rendered by scripts/k8s_install_training.sh, which puts the pinned release file here
+# as manifests.yaml.
+# Upstream also intercepts the creation of Pods, Jobs, Deployments and StatefulSets in every namespace with
+# failurePolicy Fail: while Kueue is down, KFP, KServe and KEDA could not create a single pod. Those integrations are off
+# in the config, and their webhooks are removed here. The install script fails if a render keeps any other webhook.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - manifests.yaml
+images:
+  - name: registry.k8s.io/kueue/kueue
+    digest: sha256:7df5b566a921c7ce1be9cc8813c424ea829f0cd9504d3a01d3e07d9cc7ee0d3d  # v0.21.2
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: kueue-system
+        labels: {pod-security.kubernetes.io/enforce: restricted}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: kueue-controller-manager, namespace: kueue-system}
+      spec:
+        template:
+          metadata:
+            annotations: {apcl.io/config-hash: set-by-install-script}  # Kueue reads its config only at start
+          spec:
+            containers:
+              - name: manager
+                imagePullPolicy: IfNotPresent  # upstream Always: no start without a network
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: kueue-manager-config, namespace: kueue-system}
+      data:
+        controller_manager_config.yaml: |
+          apiVersion: config.kueue.x-k8s.io/v1beta2
+          kind: Configuration
+          health:
+            healthProbeBindAddress: :8081
+          metrics:
+            bindAddress: :8443
+          webhook:
+            port: 9443
+          leaderElection:
+            leaderElect: true
+            resourceName: c1f6bfd2.kueue.x-k8s.io
+          # A TrainJob in apcl-training without a queue label stays suspended instead of taking the GPU.
+          manageJobsWithoutQueueName: true
+          managedJobsNamespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: apcl-training
+          integrations:
+            frameworks:
+              - trainer.kubeflow.org/trainjob
+  - patch: |-
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: MutatingWebhookConfiguration
+      metadata: {name: kueue-mutating-webhook-configuration}
+      webhooks:
+        - {$patch: delete, name: mappwrapper.kb.io}
+        - {$patch: delete, name: mdeployment.kb.io}
+        - {$patch: delete, name: mdisaggregatedset.kb.io}
+        - {$patch: delete, name: mjaxjob.kb.io}
+        - {$patch: delete, name: mjob.kb.io}
+        - {$patch: delete, name: mjobset.kb.io}
+        - {$patch: delete, name: mleaderworkerset.kb.io}
+        - {$patch: delete, name: mmpijob.kb.io}
+        - {$patch: delete, name: mpaddlejob.kb.io}
+        - {$patch: delete, name: mpod.kb.io}
+        - {$patch: delete, name: mpytorchjob.kb.io}
+        - {$patch: delete, name: mraycluster.kb.io}
+        - {$patch: delete, name: mrayjob.kb.io}
+        - {$patch: delete, name: mrayservice.kb.io}
+        - {$patch: delete, name: msparkapplication.kb.io}
+        - {$patch: delete, name: mstatefulset.kb.io}
+        - {$patch: delete, name: mtfjob.kb.io}
+        - {$patch: delete, name: mxgboostjob.kb.io}
+  - patch: |-
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingWebhookConfiguration
+      metadata: {name: kueue-validating-webhook-configuration}
+      webhooks:
+        - {$patch: delete, name: vappwrapper.kb.io}
+        - {$patch: delete, name: vdeployment.kb.io}
+        - {$patch: delete, name: vdisaggregatedset.kb.io}
+        - {$patch: delete, name: vjaxjob.kb.io}
+        - {$patch: delete, name: vjob.kb.io}
+        - {$patch: delete, name: vjobset.kb.io}
+        - {$patch: delete, name: vleaderworkerset.kb.io}
+        - {$patch: delete, name: vmpijob.kb.io}
+        - {$patch: delete, name: vpaddlejob.kb.io}
+        - {$patch: delete, name: vpod.kb.io}
+        - {$patch: delete, name: vpytorchjob.kb.io}
+        - {$patch: delete, name: vraycluster.kb.io}
+        - {$patch: delete, name: vrayjob.kb.io}
+        - {$patch: delete, name: vrayservice.kb.io}
+        - {$patch: delete, name: vsparkapplication.kb.io}
+        - {$patch: delete, name: vstatefulset.kb.io}
+        - {$patch: delete, name: vtfjob.kb.io}
+        - {$patch: delete, name: vxgboostjob.kb.io}

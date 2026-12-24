@@ -35,4 +35,6 @@ spec:
   limits:
     - type: Container
       default: {cpu: 500m, memory: 512Mi}
-      defaultRequest: {cpu: 100m, memory: 256Mi}
+      # Equal to the limit: Kueue counts requests, the quota also caps limits. If they differ, Kueue can admit a job
+      # whose pods the quota then refuses.
+      defaultRequest: {cpu: 500m, memory: 512Mi}

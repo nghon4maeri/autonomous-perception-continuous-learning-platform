@@ -1,0 +1,36 @@
+# Kubeflow Trainer v2.4.0: upstream overlays/manager without its JobSet copy (../jobset, pinned there) and without the
+# built-in ClusterTrainingRuntimes (they reference multi-GiB images; APCL brings its own runtime).
+# Rendered by scripts/k8s_install_training.sh, which puts the pinned upstream tree in ../upstream/trainer.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: kubeflow-system
+resources:
+  - namespace.yaml
+  - ../upstream/trainer/manifests/base/crds
+  - ../upstream/trainer/manifests/base/manager
+  - ../upstream/trainer/manifests/base/rbac
+  - ../upstream/trainer/manifests/base/webhook
+images:
+  - name: ghcr.io/kubeflow/trainer/trainer-controller-manager
+    digest: sha256:2bb1f9675207119ae59850db40325b7078a5edeb19db1d90d1cb8eba20522bc7  # v2.4.0
+generatorOptions:
+  disableNameSuffixHash: true
+secretGenerator:
+  - name: kubeflow-trainer-webhook-cert  # empty; the controller fills in its own certificate
+configMapGenerator:
+  - name: kubeflow-trainer-public
+    literals:
+      - kubeflow_trainer_version=v2.4.0
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: kubeflow-trainer-controller-manager}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: manager
+                resources:  # upstream sets none
+                  requests: {cpu: 50m, memory: 64Mi}
+                  limits: {memory: 256Mi}

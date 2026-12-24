@@ -22,6 +22,11 @@
 #       --kind AuthorizationPolicy --kind PeerAuthentication --kind Gateway \
 #       --api security.istio.io/v1 --api gateway.networking.k8s.io/v1 \
 #       "$d/base/files/crd-all.gen.yaml" "$d/gw.yaml"
+#   # Kueue:
+#   curl -fsSL -o "$d/kueue.yaml" https://github.com/kubernetes-sigs/kueue/releases/download/v0.21.2/manifests.yaml
+#   echo "ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910  $d/kueue.yaml" | sha256sum -c -
+#   python scripts/gen_crd_schemas.py --out configs/kubernetes/crd-schemas \
+#       --kind ClusterQueue --kind LocalQueue --kind ResourceFlavor "$d/kueue.yaml"
 sources:
   kserve-crd:
     chart: oci://ghcr.io/kserve/charts/kserve-crd
@@ -45,7 +50,14 @@ sources:
     url: https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
     version: v1.7.0
     sha256: 4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
+  kueue:
+    url: https://github.com/kubernetes-sigs/kueue/releases/download/v0.21.2/manifests.yaml
+    version: v0.21.2
+    sha256: ae04f2b736de3dca279bcb34d15ef5109dfd45599f573975ca6d04bb2226e910
 schemas:
+  kueue.x-k8s.io/clusterqueue_v1beta2.json: 86becf6c1fedb33c7419dddd2d8ea492959bf161c1c9aad3adc13b6da33950da
+  kueue.x-k8s.io/localqueue_v1beta2.json: ace0d55a9488003790fd996a55daee5cf589db408a1cea14be2d87a1cf0221be
+  kueue.x-k8s.io/resourceflavor_v1beta2.json: 7ae24cc7068859ce24ccca9e65e35cad5b292431a8c935eb437e68b88dcaca5d
   gateway.networking.k8s.io/gateway_v1.json: c24a9dd4f82580c3602ef987329ad01d176239782ff71623ca6cf616ee1a425c
   keda.sh/scaledobject_v1alpha1.json: cbbdde35d86618e91f6a7445ab61d12ba3f547ba6c4a688d28f6d9ef54b14e4f
   serving.kserve.io/inferenceservice_v1beta1.json: d29c18f4eec0aa82da5b33cbfb21f612a5538007ffe44aa010fecb84d8de8ec5
