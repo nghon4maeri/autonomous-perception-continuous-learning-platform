@@ -1,0 +1,36 @@
+# Source of the endpoint written into Argo's config (replacements in kustomization.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: apcl-object-store, namespace: kubeflow}
+data:
+  endpoint: host.minikube.internal:9000
+---
+# KFP in single-user mode has no login: whoever reaches the API can start or delete runs. Only pods of
+# this namespace may connect (identity checked by ztunnel over mTLS). `kubectl port-forward` still
+# works, because it enters the pod's network namespace directly.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-same-namespace, namespace: kubeflow}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source: {namespaces: [kubeflow]}
+---
+# Refuses plaintext even if a later ALLOW policy forgets to name its source.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: kubeflow}
+spec:
+  mtls: {mode: STRICT}
+---
+# The kubelet sees the host's RAM, not minikube's 8 GiB cap, and most KFP containers and pipeline
+# steps declare no limit. 1 GiB per container is a chosen ceiling, not a measurement.
+apiVersion: v1
+kind: LimitRange
+metadata: {name: apcl-container-defaults, namespace: kubeflow}
+spec:
+  limits:
+    - type: Container
+      default: {memory: 1Gi}
+      defaultRequest: {cpu: 10m, memory: 64Mi}

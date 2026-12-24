@@ -1,0 +1,144 @@
+# KFP 2.18.3 (single user) for the laptop, on the APCL SeaweedFS (ADR-020). Rendered and applied by
+# scripts/k8s_install_kfp.sh, which puts the upstream manifests at ../../upstream and creates the two
+# secrets (S3 key, MySQL password); no secret value belongs in this directory.
+#
+# Differences from upstream env/platform-agnostic:
+#   - no bundled SeaweedFS: artifacts go to bucket `mlpipeline` on host.minikube.internal:9000
+#   - no cache-server, cache-deployer, metadata-writer: they serve v1 pipelines, which are blocked here
+#   - no visualization server and no TensorBoard viewer
+#   - MySQL root has a password (upstream: empty)
+#   - every image pinned by digest
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../upstream/manifests/kustomize/env/platform-agnostic
+  - namespace-guards.yaml
+images:
+  - name: ghcr.io/kubeflow/kfp-api-server
+    digest: sha256:5770810f8d91e312cd492bb7b779ec7e96c1b65e7397661c4e60afb710781a43
+  - name: ghcr.io/kubeflow/kfp-persistence-agent
+    digest: sha256:7e33091ae37893d73b2cf0fda3de1bb0226812a8dfbf2104e66416b8b2ff69a2
+  - name: ghcr.io/kubeflow/kfp-scheduled-workflow-controller
+    digest: sha256:f3f0ac81605b053a53ee29235280c8e263724dfa5821a022d17ce5675569350b
+  - name: ghcr.io/kubeflow/kfp-frontend
+    digest: sha256:12ea71e8f1353cd2952592f650759432e058c71abcfcd1191817d82b9d80997b
+  - name: ghcr.io/kubeflow/kfp-metadata-envoy
+    digest: sha256:eb89fc20ecc3c0d43e0f00f8a7e276998aadca2b4ca1be860da406c06c3cff70
+  - name: gcr.io/tfx-oss-public/ml_metadata_store_server
+    digest: sha256:51404ef4419c1426da80f3e14a83dcb55f65bb5a971371d36d14cec1e50af830
+  - name: quay.io/argoproj/workflow-controller
+    digest: sha256:a6f0bdc079aef5b1ff0fe2c02239585228ec668850fa0747c7c93bd1be59ddca
+patches:
+  # Bundled store, v1-only components, viewers; the two secrets come from the install script.
+  - target:
+      name: "seaweedfs(-pvc)?|cache-(server|deployer-deployment)|kubeflow-pipelines-(cache|metadata-writer)(-.*)?|metadata-writer|ml-pipeline-viewer-.*|ml-pipeline-visualizationserver|(mysql-secret|mlpipeline-minio-artifact)"
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Any
+      metadata: {name: any}
+
+  # Object store: API server, pipeline steps (kfp-launcher), Argo log archive, UI.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: ml-pipeline, namespace: kubeflow}
+      spec:
+        template:
+          metadata:
+            annotations: {apcl.io/s3-key-hash: set-by-install-script}
+          spec:
+            containers:
+              - name: ml-pipeline-api-server
+                env:
+                  - {name: OBJECTSTORECONFIG_HOST, value: host.minikube.internal}
+                  # The API server exits without these two. Kubernetes normally sets them from the
+                  # Service of the visualization server, which is not installed.
+                  - {name: ML_PIPELINE_VISUALIZATIONSERVER_SERVICE_HOST, value: not-installed}
+                  - {name: ML_PIPELINE_VISUALIZATIONSERVER_SERVICE_PORT, value: "8888"}
+                  - name: V2_DRIVER_IMAGE
+                    value: ghcr.io/kubeflow/kfp-driver:2.18.3@sha256:8e758ddc6fb2d6e96f79fd9a3b2d7794afb3e0fd2e29a389203e31e1441ebf40
+                  - name: V2_LAUNCHER_IMAGE
+                    value: ghcr.io/kubeflow/kfp-launcher:2.18.3@sha256:547298514158571ec4d403733091f00ed6558f5d89dc86248aefaabdf4e1df06
+  # minio:// (not s3://) is KFP's scheme for any S3 store that is not AWS: the UI then reads
+  # artifacts through its MINIO_* settings and needs no extra endpoint allowlist.
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: kfp-launcher, namespace: kubeflow}
+      data:
+        defaultPipelineRoot: minio://mlpipeline/v2/artifacts
+        providers: |
+          minio:
+            default:
+              endpoint: host.minikube.internal:9000
+              region: us-east-1
+              disableSSL: true
+              forcePathStyle: true
+              credentials:
+                fromEnv: false
+                secretRef:
+                  secretName: mlpipeline-minio-artifact
+                  accessKeyKey: accesskey
+                  secretKeyKey: secretkey
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: ml-pipeline-ui, namespace: kubeflow}
+      spec:
+        template:
+          metadata:
+            annotations: {apcl.io/s3-key-hash: set-by-install-script}
+          spec:
+            containers:
+              - name: ml-pipeline-ui
+                env:
+                  - {name: MINIO_HOST, value: host.minikube.internal}
+                  # empty: otherwise the UI calls <host>.<namespace>
+                  - {name: MINIO_NAMESPACE, value: "", valueFrom: null}
+
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: pipeline-install-config, namespace: kubeflow}
+      data:
+        BLOCK_V1_PIPELINES: "true"
+
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: workflow-controller, namespace: kubeflow}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: workflow-controller
+                args:
+                  - --configmap
+                  - workflow-controller-configmap
+                  - --executor-image
+                  - quay.io/argoproj/argoexec:v4.1.7@sha256:195c1edcd7a8130ebef15b07f12462c750da8ee610ad765c778ab9578ff6bffc
+                  - --namespaced
+
+  # Read only when the database is first created (empty mysql-pv-claim).
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: mysql, namespace: kubeflow}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: mysql
+                env:
+                  - {name: MYSQL_ALLOW_EMPTY_PASSWORD, $patch: delete}
+                  - name: MYSQL_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: mysql-secret, key: password}}
+replacements:
+  # Argo's store endpoint sits inside a text block, so it is replaced by position: the text between
+  # the 1st and 2nd double quote of artifactRepository.
+  - source: {kind: ConfigMap, name: apcl-object-store, fieldPath: data.endpoint}
+    targets:
+      - select: {kind: ConfigMap, name: workflow-controller-configmap}
+        fieldPaths: [data.artifactRepository]
+        options: {delimiter: '"', index: 1}

@@ -585,8 +585,7 @@ class KfpHttpClient:
         """Run id of the run whose ``display_name`` equals ``run_name``, else None.
 
         Uses the v2beta1 ``filter`` (JSON predicate, EQUALS on display_name) and re-checks the
-        name client-side. Not yet exercised against a live KFP (not installed): verify before
-        ``--live``.
+        name client-side. Checked against KFP 2.18.3 on 2026-12-24.
         """
         flt = json.dumps({"predicates": [
             {"key": "display_name", "operation": "EQUALS", "string_value": run_name}]})
