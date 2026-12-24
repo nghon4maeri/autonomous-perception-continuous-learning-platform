@@ -30,7 +30,7 @@ tests:
               column: brightness
             exp_annotations:
               summary: 'Input drift on brightness (current window vs reference replay)'
-              description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
+              description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor. blur_score also falls when images darken: check whether brightness fired too.'
       - eval_time: 3m30s
         alertname: APCLDriftMonitorStale
         exp_alerts: []
@@ -182,7 +182,7 @@ tests:
               column: brightness
             exp_annotations:
               summary: 'Input drift on brightness (current window vs reference replay)'
-              description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor.'
+              description: 'apcl_drift_detected=1 for 1m with a full window; see the MLflow run logged by the drift monitor. blur_score also falls when images darken: check whether brightness fired too.'
       - eval_time: 29m
         alertname: APCLDriftNoEvaluableWindow
         exp_alerts: []

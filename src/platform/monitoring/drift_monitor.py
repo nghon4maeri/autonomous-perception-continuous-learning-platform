@@ -57,17 +57,21 @@ EXPERIMENT = "apcl/track-c/kitti-drift-demo"
 STATES = ("unknown", "no_drift", "drift")
 
 # Unpaired mode compares different scenes, where Evidently's default 0.1 flagged 3/3 unperturbed
-# controls on both columns (C8 study). ``brightness`` uses the PROVISIONAL threshold the owner
-# approved on 2026-12-24 (max control score x 1.5), valid only for UNPAIRED_WINDOW_ROWS current
-# rows. ``blur_score`` has no validated threshold: it is scored and exported but never alerts.
-# Paired mode was not part of the study and keeps the defaults on every column.
-UNPAIRED_THRESHOLD_RUN_ID = "caf20f59d3ba42689c169914a7964d12"
+# controls on both columns (C8 study). Both thresholds are PROVISIONAL (2026-12-24, max control
+# score x 1.5) and valid only for UNPAIRED_WINDOW_ROWS current rows. ``blur_score`` also falls when
+# images darken, so read it together with ``brightness``. A column left out of
+# UNPAIRED_ALERT_COLUMNS is report-only: scored and exported, never alerting.
+# Paired mode was not part of the studies and keeps the defaults on every column.
+UNPAIRED_THRESHOLD_RUN_IDS = {  # MLflow summary run each threshold comes from
+    "brightness": "caf20f59d3ba42689c169914a7964d12",
+    "blur_score": "826bd639029d426ebb8074cb69ef2ffe",
+}
 UNPAIRED_WINDOW_ROWS = 1000
 UNPAIRED_COLUMNS: tuple[ColumnDrift, ...] = (
     ColumnDrift("brightness", "wasserstein", threshold=1.632),
-    ColumnDrift("blur_score", "wasserstein"),
+    ColumnDrift("blur_score", "wasserstein", threshold=1.104),
 )
-UNPAIRED_ALERT_COLUMNS = frozenset({"brightness"})
+UNPAIRED_ALERT_COLUMNS = frozenset({"brightness", "blur_score"})
 COLUMNS = (
     "request_id",
     "timestamp",
@@ -338,7 +342,7 @@ class DriftMetrics:
             alerting = c.column in ev.alert_columns
             self.detected.labels(column=c.column).set(1 if alerting and c.drifted else 0)
             self.threshold.labels(column=c.column).set(c.threshold if alerting else float("nan"))
-        self.share.set(len(ev.drifted_columns) / len(ev.alert_columns))
+        self.share.set(len(ev.drifted_columns) / max(1, len(ev.alert_columns)))
 
     def record_error(self, now: float) -> None:
         """A failed evaluation: count it and fall back to unknown (never a frozen alert)."""
@@ -445,7 +449,11 @@ def log_transition(
     tags = {"drift_monitor": "true"}
     if demo_run_id:
         tags["demo_run_id"] = demo_run_id
-    extra = {"threshold_run_id": UNPAIRED_THRESHOLD_RUN_ID} if ev.mode == "unpaired" else {}
+    extra = (
+        {f"threshold_run_id.{c}": rid for c, rid in UNPAIRED_THRESHOLD_RUN_IDS.items()}
+        if ev.mode == "unpaired"
+        else {}
+    )
     ref_mode = "unpaired" if ev.mode == "unpaired" else "frame-paired"
     return log_drift_to_mlflow(
         ev.report,

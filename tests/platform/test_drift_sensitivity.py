@@ -732,6 +732,24 @@ def test_a_darkened_run_labelled_as_blur_blocks_the_proposal():
     assert prop["status"].startswith("suspect_injection") and prop["proposed_threshold"] is None
 
 
+def test_one_mislabelled_replicate_blocks_a_blur_proposal():
+    """The median of [1.0, 0.5, 1.0] looks fine; replicate 2 was darkened, not blurred."""
+    study = _blur_study([("control", 0.0, 1.0, [0.3, 0.7, 0.5]),
+                         ("blur-1.0", 1.0, 0.1, [2.0, 2.5, 3.0])])
+    bad = next(r for r in study if r.group == "blur-1.0" and r.replicate == 2)
+    bad.brightness_mean_ratio, bad.blur_mean_ratio = 0.5, 0.25
+    s = ds.summarize(study)
+    assert s["proposal"]["blur_score"]["status"].startswith("suspect_injection")
+    assert any("brightness factor 0.500" in w for w in s["warnings"])
+
+
+def test_too_few_replicates_take_precedence_over_a_suspect_injection():
+    study = _blur_study([("control", 0.0, 1.0, [0.3, 0.7]), ("blur-1.0", 1.0, 1.0, [2.0, 2.5])])
+    s = ds.summarize(study)
+    assert s["proposal"]["blur_score"]["status"].startswith("insufficient_replicates")
+    assert any("observed blur_score factor" in w for w in s["warnings"])  # still reported
+
+
 def test_a_study_cannot_mix_perturbations():
     mixed = _blur_study([("control", 0.0, 1.0, [0.3])]) + [_res("brightness-0.5", 0.5, 2.0)]
     with pytest.raises(ValueError, match="one perturbation"):

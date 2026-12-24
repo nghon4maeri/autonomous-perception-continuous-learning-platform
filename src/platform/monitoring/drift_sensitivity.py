@@ -743,16 +743,15 @@ def summarize(
 RATIO_TOLERANCE = 0.1
 
 
-def _observed_factor(control, rs: Sequence[ReplicateResult], attr: str) -> float | None:
-    """Median over replicates k of ratio(injected k) / ratio(control k)."""
-    observed = [
-        getattr(r, attr) / getattr(control[r.replicate], attr)
+def _observed_factors(control, rs: Sequence[ReplicateResult], attr: str) -> dict[int, float]:
+    """ratio(injected k) / ratio(control k) per replicate number k (where both are known)."""
+    return {
+        r.replicate: getattr(r, attr) / getattr(control[r.replicate], attr)
         for r in rs
         if getattr(r, attr) is not None
         and r.replicate in control
         and getattr(control[r.replicate], attr)
-    ]
-    return statistics.median(observed) if observed else None
+    }
 
 
 def _ratio_checks(groups: Mapping[str, list[ReplicateResult]], out: dict) -> set[str]:
@@ -761,36 +760,45 @@ def _ratio_checks(groups: Mapping[str, list[ReplicateResult]], out: dict) -> set
     mean(current) / mean(reference) on the same sequences, relative to the control.
 
     - brightness: the observed factor must be within ``RATIO_TOLERANCE`` of the declared one
-      (1.0 in a blur study: blur keeps the mean; clipping at 255 also bends the ratio);
-    - blur_score in a blur study: below 1, and lower for a larger sigma.
+      (1.0 in a blur study: blur keeps the mean; clipping at 255 also bends the ratio). A
+      brightness study checks the group median, a blur study every replicate, so that one
+      mislabelled run cannot hide behind the median;
+    - blur_score in a blur study: per replicate, below 1 and lower for a larger sigma.
     """
     control = {r.replicate: r for r in groups.get(CONTROL_GROUP, [])}
     suspect: set[str] = set()
-    blur: list[tuple[float, float, str]] = []  # (sigma, observed blur_score factor, group)
+    blur: list[tuple[float, str, dict[int, float]]] = []  # (sigma, group, factor per replicate)
     for g, rs in groups.items():
         if g == CONTROL_GROUP:
             continue
-        median = _observed_factor(control, rs, "brightness_mean_ratio")
-        if median is not None:
+        declared, is_blur = rs[0].brightness_factor, rs[0].perturbation == "blur"
+        factors = _observed_factors(control, rs, "brightness_mean_ratio")
+        if factors:
+            median = statistics.median(factors.values())
             out["groups"][g]["observed_factor_median"] = median
-            if abs(median - rs[0].brightness_factor) > RATIO_TOLERANCE:
+            worst = max(factors.values(), key=lambda f: abs(f - declared)) if is_blur else median
+            if abs(worst - declared) > RATIO_TOLERANCE:
                 suspect.add(g)
                 out["warnings"].append(
-                    f"group {g}: observed brightness factor {median:.3f} vs declared "
-                    f"{rs[0].brightness_factor} (mislabelled run or clipping?)"
+                    f"group {g}: observed brightness factor {worst:.3f} vs declared "
+                    f"{declared} (mislabelled run or clipping?)"
                 )
-        blur_median = _observed_factor(control, rs, "blur_mean_ratio")
-        if blur_median is not None:
-            out["groups"][g]["observed_blur_factor_median"] = blur_median
-            if rs[0].perturbation == "blur":
-                blur.append((rs[0].blur_sigma, blur_median, g))
-    previous = 1.0
-    for sigma, factor, g in sorted(blur):
-        if factor >= previous:
-            suspect.add(g)
-            out["warnings"].append(
-                f"group {g}: observed blur_score factor {factor:.3f} at sigma {sigma:g} is not "
-                f"below {previous:.3f} (weaker level or control): mislabelled run?"
+        blur_factors = _observed_factors(control, rs, "blur_mean_ratio")
+        if blur_factors:
+            out["groups"][g]["observed_blur_factor_median"] = statistics.median(
+                blur_factors.values()
             )
-        previous = min(previous, factor)
+            if is_blur:
+                blur.append((rs[0].blur_sigma, g, blur_factors))
+    previous: dict[int, float] = {}
+    for sigma, g, by_replicate in sorted(blur, key=lambda b: b[0]):
+        for k, factor in sorted(by_replicate.items()):
+            bound = previous.get(k, 1.0)
+            if factor >= bound:
+                suspect.add(g)
+                out["warnings"].append(
+                    f"group {g} #{k}: observed blur_score factor {factor:.3f} at sigma {sigma:g} "
+                    f"is not below {bound:.3f} (weaker level or control): mislabelled run?"
+                )
+            previous[k] = min(bound, factor)
     return suspect
