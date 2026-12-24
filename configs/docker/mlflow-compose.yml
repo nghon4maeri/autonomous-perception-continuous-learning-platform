@@ -62,7 +62,7 @@ services:
     volumes:
       - ${APCL_MLRUNS_DIR}:${APCL_MLRUNS_DIR}
       - type: bind
-        source: ${APCL_MLFLOW_AUTH_DIR:-${HOME}/.config/apcl/mlflow-auth}
+        source: ${HOME}/.config/apcl/mlflow-auth
         target: /auth
         bind:
           create_host_path: false   # Docker would create it owned by root

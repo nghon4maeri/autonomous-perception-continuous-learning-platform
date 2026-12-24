@@ -10,6 +10,11 @@
 # nothing here is reachable from the LAN (Prometheus 127.0.0.1:9090, Alertmanager :9093 with the
 # HA gossip port disabled, Grafana :3000). Verify with `ss -ltnp` (references/tech-stack/observability.md).
 #
+# Login (C7): Prometheus and Alertmanager ask for user `apcl` and APCL_METRICS_PASSWORD. This also
+# stops DNS rebinding: a browser has no login for a foreign host name that resolves to 127.0.0.1.
+# scripts/init_dev_env.py writes web.yml (bcrypt hash) and password to ~/.config/apcl/metrics.
+# After changing the password: `up -d --force-recreate`.
+#
 # Hardening: each image's own non-root user (prometheus/alertmanager: nobody, grafana: 472),
 # read-only root filesystem, all capabilities dropped, no-new-privileges, memory limits; state in
 # named volumes (kept by `down`, removed only by `down -v`). The Grafana admin password comes from
@@ -25,6 +30,20 @@ x-hardening: &hardening
   tmpfs:
     - /tmp:size=64m
 
+x-metrics-password: &metrics-password
+  type: bind
+  source: ${HOME}/.config/apcl/metrics/password
+  target: /etc/apcl/password
+  read_only: true
+  bind: {create_host_path: false}
+
+x-metrics-web: &metrics-web
+  type: bind
+  source: ${HOME}/.config/apcl/metrics/web.yml
+  target: /etc/apcl/web.yml
+  read_only: true
+  bind: {create_host_path: false}
+
 services:
   prometheus:
     <<: *hardening
@@ -35,13 +54,22 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=3d
       - --web.listen-address=127.0.0.1:9090
+      - --web.config.file=/etc/apcl/web.yml
     volumes:
       - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../observability/alerts:/etc/prometheus/alerts:ro
+      - *metrics-web
+      - *metrics-password   # Prometheus logs in to Alertmanager and to itself
       - prometheus-data:/prometheus
     mem_limit: 512m
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      # printf is a shell builtin, so the password never shows up in a process argument list
+      test:
+        - CMD-SHELL
+        - >-
+          printf 'GET /-/ready HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n'
+          "$$(printf 'apcl:%s' "$$(cat /etc/apcl/password)" | base64 -w0)"
+          | nc 127.0.0.1 9090 | grep -q '^HTTP/1.* 200'
       interval: 10s
       timeout: 5s
       retries: 6
@@ -54,13 +82,16 @@ services:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
       - --web.listen-address=127.0.0.1:9093
+      - --web.config.file=/etc/apcl/web.yml
       - --cluster.listen-address=
     volumes:
       - ../observability/alertmanager.local.yml:/etc/alertmanager/alertmanager.yml:ro
+      - *metrics-web
       - alertmanager-data:/alertmanager
     mem_limit: 128m
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
+      # Any HTTP answer (401) means it is up; the container does not get the password.
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:9093/-/ready 2>&1 | grep -q 'HTTP/'"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -93,6 +124,7 @@ services:
     volumes:
       - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ../observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - *metrics-password
       - grafana-data:/var/lib/grafana
     mem_limit: 512m
     depends_on:

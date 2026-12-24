@@ -48,6 +48,48 @@ def test_every_listener_is_loopback():
     assert svc["grafana"]["environment"]["GF_SERVER_HTTP_ADDR"] == "127.0.0.1"
 
 
+def test_prometheus_and_alertmanager_require_a_login_that_every_client_sends():
+    services = _compose()["services"]
+    mounts = {
+        name: {v["target"]: v for v in svc["volumes"] if isinstance(v, dict)}
+        for name, svc in services.items()
+    }
+    for name in ("prometheus", "alertmanager"):
+        assert "--web.config.file=/etc/apcl/web.yml" in services[name]["command"]
+    # Alertmanager checks logins but sends none, so it does not get the password
+    assert {n: {Path(t).name for t in m} for n, m in mounts.items()} == {
+        "prometheus": {"web.yml", "password"},
+        "alertmanager": {"web.yml"},
+        "grafana": {"password"},
+    }
+    for target, m in ((t, m) for per_service in mounts.values() for t, m in per_service.items()):
+        assert m["source"] == f"${{HOME}}/.config/apcl/metrics/{Path(target).name}"
+        assert m["read_only"] is True and m["bind"]["create_host_path"] is False
+    for svc in services.values():  # a password in a URL is visible in `ps`
+        assert "@127.0.0.1" not in str(svc["healthcheck"]["test"])
+    login = {"username": "apcl", "password_file": "/etc/apcl/password"}
+    prom = yaml.safe_load((OBS / "prometheus.yml").read_text())
+    assert [a["basic_auth"] for a in prom["alerting"]["alertmanagers"]] == [login]
+    # the login goes to these two only, never to the host processes that Prometheus scrapes
+    jobs = {j["job_name"]: j.get("basic_auth") for j in prom["scrape_configs"]}
+    assert {n for n, a in jobs.items() if a} == {"prometheus", "alertmanager"}
+    assert jobs["prometheus"] == jobs["alertmanager"] == login
+    ds = yaml.safe_load((OBS / "grafana/provisioning/datasources/prometheus.yml").read_text())
+    (src,) = ds["datasources"]
+    assert src["basicAuth"] is True and src["basicAuthUser"] == "apcl"
+    assert src["secureJsonData"] == {"basicAuthPassword": "$__file{/etc/apcl/password}"}
+
+
+def test_demo_sends_the_login_only_to_prometheus_and_alertmanager(monkeypatch):
+    from scripts import phase3_exit_demo as demo
+
+    monkeypatch.setenv("APCL_METRICS_PASSWORD", "pw")
+    for base in (demo.PROM, demo.ALERTMANAGER):
+        assert demo.request(f"{base}/-/ready").get_header("Authorization") == "Basic YXBjbDpwdw=="
+    assert demo.request("http://127.0.0.1:5000/health").get_header("Authorization") is None
+    assert demo.request("http://127.0.0.1:90901/x").get_header("Authorization") is None
+
+
 def test_grafana_has_no_default_or_anonymous_access():
     env = _compose()["services"]["grafana"]["environment"]
     assert env["GF_SECURITY_ADMIN_PASSWORD"].startswith("${APCL_GRAFANA_ADMIN_PASSWORD:?")

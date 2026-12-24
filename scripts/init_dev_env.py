@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Fill the generated secrets of ``.env`` (C7) and create the MLflow auth directory.
+"""Fill the generated secrets of ``.env`` (C7) and create the files the containers mount.
 
 Adds a random value for every name in ``GENERATED`` that is missing, empty or still
 ``change-me...``, and the entries in ``DEFAULTS`` that are missing. Values already set are never
@@ -9,12 +9,16 @@ To rotate an S3 secret, empty its line, run this script and recreate the contain
 ``docker compose ... up -d --force-recreate`` (a changed value alone does not recreate them).
 MLflow passwords: references/tech-stack/mlflow.md.
 
+Outside the repo, in ``~/.config/apcl``: ``mlflow-auth/`` (MLflow user database) and ``metrics/``
+(login of Prometheus and Alertmanager, derived from ``APCL_METRICS_PASSWORD``).
+
     python scripts/init_dev_env.py
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import re
 import secrets
@@ -34,12 +38,14 @@ GENERATED = (
     "APCL_MLFLOW_TRAINER_PASSWORD",
     "APCL_MLFLOW_MONITOR_PASSWORD",
     "APCL_MLFLOW_FLASK_SECRET_KEY",
+    "APCL_METRICS_PASSWORD",  # Prometheus and Alertmanager
 )
 DEFAULTS = {  # after GENERATED in the file: the second one refers to a name defined there
     "MLFLOW_TRACKING_USERNAME": "admin",
     "MLFLOW_TRACKING_PASSWORD": "${APCL_MLFLOW_ADMIN_PASSWORD}",
 }
-DEFAULT_AUTH_DIR = Path.home() / ".config" / "apcl" / "mlflow-auth"
+CONFIG_DIR = Path.home() / ".config" / "apcl"
+METRICS_USER = "apcl"
 
 
 def fill(text: str) -> tuple[str, list[str]]:
@@ -64,6 +70,47 @@ def fill(text: str) -> tuple[str, list[str]]:
     return "\n".join(lines) + "\n", added + missing
 
 
+def env_value(text: str, name: str) -> str:
+    """Value of ``name`` in an env file (the last one wins, as in a shell)."""
+    return re.findall(rf"^(?:export\s+)?{name}=(.*)$", text, re.M)[-1].strip().strip("\"'")
+
+
+def bcrypt(password: str, salt: str | None = None) -> str:
+    """bcrypt hash through the system libcrypt (the only format Prometheus accepts).
+
+    Give an existing hash as ``salt`` to check a password: the result equals it on a match."""
+    alphabet = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    salt = salt or "$2b$10$" + "".join(secrets.choice(alphabet) for _ in range(21)) + "."
+    lib = ctypes.CDLL("libcrypt.so.1")
+    lib.crypt.restype = ctypes.c_char_p
+    hashed = (lib.crypt(password.encode(), salt.encode()) or b"").decode()
+    if not hashed.startswith("$2b$10$") or len(hashed) != 60:
+        raise RuntimeError("libcrypt.so.1 has no bcrypt support")
+    return hashed
+
+
+def write_metrics_login(directory: Path, password: str) -> bool:
+    """Write ``password`` and ``web.yml`` (its bcrypt hash) unless they already match.
+
+    The containers read them as ``nobody`` through single-file mounts, so the files are 644; the
+    directory is 700, which keeps other users of this machine out.
+    """
+    if not re.fullmatch(r"[\w-]+", password, re.ASCII):
+        raise ValueError("APCL_METRICS_PASSWORD: use only letters, digits, - and _, no comment")
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    plain, web = directory / "password", directory / "web.yml"
+    stored = re.search(r"\$2b\$10\$[./\w]{53}", web.read_text()) if web.is_file() else None
+    same_hash = stored is not None and bcrypt(password, stored[0]) == stored[0]
+    changed = not (same_hash and plain.is_file() and plain.read_text() == password)
+    if changed:
+        web.write_text(f'basic_auth_users:\n  {METRICS_USER}: "{bcrypt(password)}"\n')
+        plain.write_text(password)
+    for f in (plain, web):
+        f.chmod(0o644)
+    return changed
+
+
 def write_private(path: Path, text: str) -> None:
     """Replace ``path`` atomically with mode 600."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".env.")  # created with mode 600
@@ -81,9 +128,7 @@ def write_private(path: Path, text: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--env-file", type=Path, default=ROOT / ".env")
-    ap.add_argument(
-        "--auth-dir", type=Path, default=Path(os.getenv("APCL_MLFLOW_AUTH_DIR") or DEFAULT_AUTH_DIR)
-    )
+    ap.add_argument("--config-dir", type=Path, default=CONFIG_DIR)
     args = ap.parse_args(argv)
     if not args.env_file.is_file():
         print(f"error: {args.env_file} not found, copy .env.example first", file=sys.stderr)
@@ -93,9 +138,13 @@ def main(argv: list[str] | None = None) -> int:
     if names:
         write_private(env_file, text)
     print(f"{args.env_file}: " + (f"set {', '.join(names)}" if names else "nothing to add"))
-    args.auth_dir.mkdir(parents=True, exist_ok=True)
-    args.auth_dir.chmod(0o700)
-    print(f"{args.auth_dir}: ready (mode 700)")
+    auth = args.config_dir / "mlflow-auth"
+    auth.mkdir(parents=True, exist_ok=True)
+    auth.chmod(0o700)
+    print(f"{auth}: ready")
+    metrics = args.config_dir / "metrics"
+    changed = write_metrics_login(metrics, env_value(text, "APCL_METRICS_PASSWORD"))
+    print(f"{metrics}: {'written' if changed else 'unchanged'}")
     return 0
 
 

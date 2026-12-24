@@ -67,23 +67,66 @@ def test_filled_file_gives_the_shell_a_usable_login(tmp_path):
 
 
 def test_main_writes_private_files_and_never_prints_a_value(tmp_path, capsys):
-    env, auth = tmp_path / ".env", tmp_path / "a" / "auth"
+    env, cfg = tmp_path / ".env", tmp_path / "a" / "apcl"
     env.write_text("X=1\n")
     env.chmod(0o644)
-    args = ["--env-file", str(env), "--auth-dir", str(auth)]
+    args = ["--env-file", str(env), "--config-dir", str(cfg)]
     assert sec.main(args) == 0
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
-    assert stat.S_IMODE(auth.stat().st_mode) == 0o700
+    assert {stat.S_IMODE((cfg / d).stat().st_mode) for d in ("mlflow-auth", "metrics")} == {0o700}
     printed = capsys.readouterr().out
     assert not [n for n in sec.GENERATED if _env(env.read_text())[n] in printed]
-    before = env.read_text()
-    assert sec.main(args) == 0 and env.read_text() == before
-    assert "nothing to add" in capsys.readouterr().out
+    before = env.read_text(), (cfg / "metrics/web.yml").read_text()
+    assert sec.main(args) == 0
+    assert (env.read_text(), (cfg / "metrics/web.yml").read_text()) == before
+    out = capsys.readouterr().out
+    assert "nothing to add" in out and "unchanged" in out
     assert sorted(p.name for p in tmp_path.iterdir()) == [".env", "a"]  # no temp file left
 
 
+def test_metrics_login_follows_the_password_in_env(tmp_path):
+    import yaml
+
+    d = tmp_path / "metrics"
+    assert sec.write_metrics_login(d, "first-pw") and not sec.write_metrics_login(d, "first-pw")
+    assert sec.write_metrics_login(d, "second-pw")
+    assert (d / "password").read_text() == "second-pw"  # no newline: it is sent as is
+    hashed = yaml.safe_load((d / "web.yml").read_text())["basic_auth_users"]["apcl"]
+    assert sec.bcrypt("second-pw", hashed) == hashed != sec.bcrypt("first-pw", hashed)
+
+
+def test_metrics_login_repairs_a_half_written_state(tmp_path):
+    """nobody in the containers must be able to read both files, whatever the umask."""
+    import os
+
+    d, old = tmp_path / "metrics", os.umask(0o077)
+    try:
+        sec.write_metrics_login(d, "pw")
+        modes = {stat.S_IMODE((d / f).stat().st_mode) for f in ("password", "web.yml")}
+        assert modes == {0o644}
+        (d / "password").chmod(0o600)
+        assert not sec.write_metrics_login(d, "pw")
+        assert stat.S_IMODE((d / "password").stat().st_mode) == 0o644
+    finally:
+        os.umask(old)
+    for broken in ("", f'basic_auth_users:\n  apcl: "{sec.bcrypt("other")}"\n'):
+        (d / "web.yml").write_text(broken)
+        assert sec.write_metrics_login(d, "pw") and not sec.write_metrics_login(d, "pw")
+
+
+@pytest.mark.parametrize("bad", ["", "x # note", "a/b", 'a"b'])
+def test_metrics_password_that_breaks_a_file_format_is_rejected(tmp_path, bad):
+    with pytest.raises(ValueError, match="APCL_METRICS_PASSWORD"):
+        sec.write_metrics_login(tmp_path / "metrics", bad)
+
+
+def test_env_value_reads_like_a_shell():
+    text = "A=1\nexport B='x y'\nA=\"2\"\nAB=3\n"
+    assert (sec.env_value(text, "A"), sec.env_value(text, "B")) == ("2", "x y")
+
+
 def test_main_needs_an_env_file(tmp_path):
-    assert sec.main(["--env-file", str(tmp_path / "no"), "--auth-dir", str(tmp_path / "a")]) == 1
+    assert sec.main(["--env-file", str(tmp_path / "no"), "--config-dir", str(tmp_path / "a")]) == 1
 
 
 def test_example_and_compose_files_use_exactly_the_generated_names():
@@ -94,7 +137,8 @@ def test_example_and_compose_files_use_exactly_the_generated_names():
     for f in ("seaweedfs-compose.yml", "mlflow-compose.yml"):
         used |= set(re.findall(r"\$\{((?:APCL|MINIO)_\w*(?:SECRET_KEY|PASSWORD)):\?", (ROOT / "configs/docker" / f).read_text()))
     accounts = {var for var, _ in users.USERS.values()}
-    assert used | accounts == set(sec.GENERATED)
+    written_to_files = {"APCL_METRICS_PASSWORD"}  # mounted, not passed as a variable
+    assert used | accounts | written_to_files == set(sec.GENERATED)
 
 
 # ------------------------------------------------------------------ init_mlflow_users

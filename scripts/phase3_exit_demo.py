@@ -22,6 +22,7 @@ server, observability compose; minikube stopped. See references/features/phase3-
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import json
 import logging
@@ -321,9 +322,18 @@ class RamSampler(threading.Thread):
         self._halt.set()
 
 
+def request(url: str) -> urllib.request.Request:
+    """GET ``url``, with the metrics login for Prometheus and Alertmanager only."""
+    req = urllib.request.Request(url)  # noqa: S310 (loopback URLs)
+    if url.startswith((f"{PROM}/", f"{ALERTMANAGER}/")):
+        login = f"apcl:{os.getenv('APCL_METRICS_PASSWORD', '')}"
+        req.add_header("Authorization", "Basic " + base64.b64encode(login.encode()).decode())
+    return req
+
+
 def http_ok(url: str, timeout: float = 3.0) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310 (loopback URLs)
+        with urllib.request.urlopen(request(url), timeout=timeout) as r:  # noqa: S310
             return 200 <= r.status < 300
     except OSError:
         return False
@@ -337,7 +347,9 @@ def port_open(host: str, port: int) -> bool:
 
 def active_alerts(alertname: str) -> list[dict]:
     qs = urllib.parse.urlencode({"filter": f'alertname="{alertname}"', "active": "true"})
-    with urllib.request.urlopen(f"{ALERTMANAGER}/api/v2/alerts?{qs}", timeout=5) as r:  # noqa: S310
+    with urllib.request.urlopen(  # noqa: S310
+        request(f"{ALERTMANAGER}/api/v2/alerts?{qs}"), timeout=5
+    ) as r:
         return json.load(r)
 
 
@@ -352,7 +364,9 @@ def wait_for(cond: Callable[[], bool], timeout: float, interval: float = 2.0) ->
 
 def prom_range(query: str, start: float, end: float, step: float = 5.0) -> dict:
     qs = urllib.parse.urlencode({"query": query, "start": start, "end": end, "step": step})
-    with urllib.request.urlopen(f"{PROM}/api/v1/query_range?{qs}", timeout=15) as r:  # noqa: S310
+    with urllib.request.urlopen(  # noqa: S310
+        request(f"{PROM}/api/v1/query_range?{qs}"), timeout=15
+    ) as r:
         return json.load(r)
 
 
@@ -426,7 +440,7 @@ def preflight(args: argparse.Namespace) -> None:
         ("MLflow", f"{args.mlflow_uri.rstrip('/')}/health"),
     ):
         if not http_ok(url):
-            problems.append(f"{name} not ready at {url}")
+            problems.append(f"{name} not ready at {url} (running? .env loaded?)")
     for port in (8080, 9108, 9109, RECEIVER_PORT):
         if port_open("127.0.0.1", port):
             problems.append(f"127.0.0.1:{port} already in use (stop the old process first)")
