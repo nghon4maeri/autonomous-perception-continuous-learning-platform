@@ -603,6 +603,16 @@ class ReplayProducer:
         if loops < 0:
             raise ValueError(f"loops must be >= 0 (0 = forever), got {loops}")
         ids = list(sequence_ids) if sequence_ids is not None else self.adapter.list_sequences_capped()
+        if sequence_ids is not None:
+            # an explicit --sequence must belong to the adapter's split (dataset-integrity rule:
+            # e.g. tracking val 0017-0020 must never be replayed as "train" traffic)
+            allowed = set(self.adapter.list_sequences())
+            outside = [seq for seq in ids if seq not in allowed]
+            if outside:
+                raise ValueError(
+                    f"sequence(s) {', '.join(outside)} are not in split "
+                    f"{getattr(self.adapter, 'split', '?')!r} of {self.adapter.dataset_id}"
+                )
         stats: list[ReplayStats] = []
         periods: dict[str, float] = {}
         passes = itertools.count() if loops == 0 else range(loops)
@@ -822,7 +832,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("%s", exc)
         return 1
 
-    stats = replayer.replay(args.sequence, loops=args.loop)
+    try:
+        stats = replayer.replay(args.sequence, loops=args.loop)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return 2
     for s in stats:
         logger.info(
             "sequence=%s loop=%d frames=%d messages=%d dropped=%d max_lag_s=%.3f "

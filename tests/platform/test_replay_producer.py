@@ -367,6 +367,19 @@ class TestSequences:
         r, _, _, _ = _replayer(rp, adapter)
         assert [s.sequence_id for s in r.replay()] == ["seqA", "seqB"]
 
+    def test_explicit_sequence_outside_the_split_is_rejected_before_replay(self, rp, tmp_path):
+        adapter = FakeAdapter({"seqA": _seq(tmp_path, "seqA", 1)})
+        r, prod, _, _ = _replayer(rp, adapter)
+        with pytest.raises(ValueError, match="seqVal are not in split"):
+            r.replay(["seqA", "seqVal"])
+        assert prod.events == [] and adapter.iterated == []  # nothing was published
+
+    def test_cli_rejects_tracking_val_sequence_in_train_split(self, rp, tmp_path, caplog):
+        (tmp_path / "training" / "image_02" / "0017").mkdir(parents=True)
+        rc = rp.main(["--dataset", "kitti_tracking", "--root", str(tmp_path), "--split", "train",
+                      "--sequence", "0017", "--dry-run"])
+        assert rc == 2 and "0017 are not in split 'train'" in caplog.text
+
     def test_replay_explicit_sequence_ids(self, rp, tmp_path):
         adapter = FakeAdapter({"seqA": _seq(tmp_path, "seqA", 1), "seqB": _seq(tmp_path, "seqB", 1)})
         r, prod, _, _ = _replayer(rp, adapter)
