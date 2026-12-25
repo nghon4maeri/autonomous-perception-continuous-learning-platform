@@ -1,4 +1,7 @@
-"""The retraining pipeline for Kubeflow Pipelines: select -> train (one TrainJob per seed) -> gate.
+"""The retraining pipeline for Kubeflow Pipelines: select -> label -> train (one TrainJob per seed) -> gate.
+
+The label step exists only with a teacher (scripts/auto_label.py). Without one the selected frames get the labels of the
+dataset, which is a demonstration: the gate refuses such a candidate.
 
 Needs kfp and kfp-kubernetes 2.18.3, which do not install into the ``apcl`` environment (protobuf < 7), so only
 scripts/run_retraining.py imports this module. The steps themselves are in scripts/retraining_step.py. The pipeline ends
@@ -18,20 +21,31 @@ HOST = "host.minikube.internal"  # MLflow and the object store run on the laptop
 USER = 10001  # of the image
 
 
-def build(image: str, seeds: Sequence[int]) -> Callable:
-    """The pipeline function for one image. The image is fixed here because Kubernetes objects need it as a constant."""
+def build(image: str, seeds: Sequence[int], teacher_run: str | None = None) -> Callable:
+    """The pipeline function for one image. The image is fixed here because Kubernetes objects need it as a constant, and
+    the teacher (its MLflow run) because it decides which steps there are."""
     command = ["python", "scripts/retraining_step.py"]
 
     @dsl.container_component
     def select(
-        pipeline: str, dt: str, reference_run: str, current_run: str, label_source: str, allow_dataset_gt: str,
-        baseline_runs: str, model: str, epochs: int, run_id: dsl.OutputPath(str), sha256: dsl.OutputPath(str),
+        pipeline: str, dt: str, reference_run: str, current_run: str, baseline_runs: str, model: str, epochs: int,
+        run_id: dsl.OutputPath(str), sha256: dsl.OutputPath(str),
     ):
         return dsl.ContainerSpec(image=image, command=command, args=[
             "select", "--pipeline", pipeline, "--dt", dt, "--reference-run", reference_run,
-            "--current-run", current_run, "--label-source", label_source, "--allow-dataset-gt", allow_dataset_gt,
+            "--current-run", current_run, "--label-source", "auto" if teacher_run else "dataset_gt",
             "--baseline-runs", baseline_runs, "--seeds", ",".join(map(str, seeds)), "--model", model,
             "--epochs", epochs, "--matches", f"/matches/{MATCHES_FILE}", "--run-id-out", run_id, "--sha256-out", sha256,
+        ])  # fmt: skip
+
+    @dsl.container_component
+    def label(
+        pipeline: str, teacher: str, queue_run: str, queue_sha256: str, run_id: dsl.OutputPath(str),
+        sha256: dsl.OutputPath(str),
+    ):
+        return dsl.ContainerSpec(image=image, command=command, args=[
+            "label", "--pipeline", pipeline, "--teacher-run", teacher, "--queue-run", queue_run,
+            "--queue-sha256", queue_sha256, "--run-id-out", run_id, "--sha256-out", sha256,
         ])  # fmt: skip
 
     @dsl.container_component
@@ -69,23 +83,29 @@ def build(image: str, seeds: Sequence[int]) -> Callable:
 
     @dsl.pipeline(name=PIPELINE)
     def retraining(
-        pipeline: str, dt: str, reference_run: str, current_run: str, label_source: str, allow_dataset_gt: str,
-        baseline_runs: str, model: str, experiment: str, epochs: int, deadline_s: int,
+        pipeline: str, dt: str, reference_run: str, current_run: str, baseline_runs: str, model: str, experiment: str,
+        epochs: int, deadline_s: int,
     ):
         chosen = prepare(select(
             pipeline=pipeline, dt=dt, reference_run=reference_run, current_run=current_run,
-            label_source=label_source, allow_dataset_gt=allow_dataset_gt, baseline_runs=baseline_runs, model=model,
-            epochs=epochs,
+            baseline_runs=baseline_runs, model=model, epochs=epochs,
         ), "1", "1536Mi", dataset=True)  # fmt: skip
         chosen.set_env_variable("MINIO_ENDPOINT", f"http://{HOST}:9000")
         kubernetes.use_secret_as_env(chosen, S3_SECRET, {"secret_key": "APCL_S3_TRAINER_SECRET_KEY"})
         kubernetes.use_config_map_as_volume(chosen, MATCHES_CONFIG_MAP, mount_path="/matches")
 
+        frames = chosen
+        if teacher_run:  # on the CPU: the GPU belongs to the trainings, and a few hundred frames take minutes
+            frames = prepare(label(
+                pipeline=pipeline, teacher=teacher_run, queue_run=chosen.outputs["run_id"],
+                queue_sha256=chosen.outputs["sha256"],
+            ), "2", "3Gi", dataset=True)  # fmt: skip
+
         trained = []
         for seed in seeds:
             task = prepare(train(
                 pipeline=pipeline, model=model, experiment=experiment, epochs=epochs, seed=seed, deadline_s=deadline_s,
-                flywheel_run=chosen.outputs["run_id"], flywheel_sha256=chosen.outputs["sha256"],
+                flywheel_run=frames.outputs["run_id"], flywheel_sha256=frames.outputs["sha256"],
             ), "250m", "512Mi").set_display_name(f"train seed {seed}")  # fmt: skip
             if trained:
                 task.after(trained[-1])  # one GPU

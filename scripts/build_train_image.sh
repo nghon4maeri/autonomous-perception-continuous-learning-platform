@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 
 inputs=(src datasets/adapters configs/detection configs/training
         scripts/train_detection.py scripts/select_hard_cases.py scripts/gate_candidate.py scripts/retraining_step.py
+        scripts/auto_label.py scripts/label_queue.py scripts/train_teacher.py
         requirements/train-cu121.txt requirements/pipeline.txt configs/docker/train.Dockerfile configs/docker/train.Dockerfile.dockerignore)
 commit=$(git rev-parse HEAD)
 suffix=""

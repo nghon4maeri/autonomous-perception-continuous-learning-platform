@@ -187,6 +187,14 @@ def test_select_and_gate_steps_do_not_load_pytorch():
     subprocess.run([sys.executable, "-c", code], cwd=REPO, check=True, timeout=60)
 
 
+def test_label_step_finds_its_packages_in_the_image():
+    block = "import sys; sys.modules.update(dict.fromkeys(['confluent_kafka', 'onnxruntime', 'label_studio_sdk']));"
+    subprocess.run([sys.executable, "-c", block + "import scripts.auto_label"], cwd=REPO, check=True, timeout=60)
+    allowed = (REPO / "configs/docker/train.Dockerfile.dockerignore").read_text().splitlines()
+    for name in ("auto_label", "label_queue", "train_teacher", "train_detection", "select_hard_cases"):
+        assert f"!scripts/{name}.py" in allowed
+
+
 def test_latency_measurement_finds_its_packages_in_the_image():
     code = "import sys; sys.modules.update(dict.fromkeys(['onnxruntime', 'confluent_kafka']));"
     code += "import src.perception.detection.inference_publisher"

@@ -10,7 +10,7 @@ import scripts.retraining_step as rs
 import scripts.run_retraining as rr
 
 ARGS = ["--image", "apcl/train:abc", "--dt", "2026-12-24", "--reference-run", "a", "--current-run", "b",
-        "--label-source", "dataset_gt", "--baseline-runs", "r1", "r2"]
+        "--teacher-run", "t1", "--baseline-runs", "r1", "r2"]
 
 
 @pytest.fixture
@@ -196,6 +196,15 @@ def test_every_seed_needs_its_baseline():
     for extra in (["--seeds", "42"], ["--seeds", "42", "42"]):
         with pytest.raises(SystemExit):
             rr.parse_args([*ARGS, *extra])
+
+
+def test_labels_come_from_a_teacher_or_from_the_dataset_never_both_or_neither():
+    without = [a for a in ARGS if a not in ("--teacher-run", "t1")]
+    assert rr.parse_args(ARGS).teacher_run == "t1"
+    assert rr.parse_args([*without, "--allow-dataset-gt"]).teacher_run is None
+    for argv in (without, [*ARGS, "--allow-dataset-gt"], [*without, "--teacher-run", ""]):
+        with pytest.raises(SystemExit):
+            rr.parse_args(argv)
 
 
 def test_names_match_the_pipeline_definition():

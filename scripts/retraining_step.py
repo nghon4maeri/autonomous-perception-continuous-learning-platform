@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """One step of the retraining pipeline, run in the training image by Kubeflow Pipelines
-(src/platform/training/kubeflow_pipeline.py): select, train or gate.
+(src/platform/training/kubeflow_pipeline.py): select, label, train or gate.
 
 A step hands MLflow run ids to the next one through small files whose paths KFP chooses (--*-out). Everything larger is
 an MLflow artifact. Any error ends the step with a traceback in its log, and KFP then skips the steps behind it.
@@ -108,18 +108,28 @@ def check_baselines(runs: list[str], seeds: list[str], model: str, epochs: str) 
 def select(args: argparse.Namespace) -> None:
     from scripts import select_hard_cases
 
-    if args.label_source != "dataset_gt":
-        raise ValueError("the training follows at once, so the labels must exist already: only dataset_gt")
     check_baselines(args.baseline_runs.split(","), args.seeds.split(","), args.model, str(args.epochs))
     argv = ["--dt", args.dt, "--reference-run", args.reference_run, "--current-run", args.current_run,
             "--matches", str(args.matches), "--label-source", args.label_source]
-    if args.allow_dataset_gt == "true":
+    if args.label_source == "dataset_gt":  # allowed by the caller of scripts/run_retraining.py
         argv.append("--allow-dataset-gt")
     run_id, sha256 = select_hard_cases.run(select_hard_cases.parse_args(argv))
     tag_pipeline(run_id, args.pipeline)
     write(args.run_id_out, run_id)
     write(args.sha256_out, sha256)
     print(RESULT + json.dumps({"step": "select", "run_id": run_id, "sha256": sha256}))
+
+
+def label(args: argparse.Namespace) -> None:
+    from scripts import auto_label
+
+    run_id, sha256 = auto_label.run(auto_label.parse_args([
+        "--run", args.queue_run, "--sha256", args.queue_sha256, "--teacher-run", args.teacher_run,
+    ]))  # fmt: skip
+    tag_pipeline(run_id, args.pipeline)
+    write(args.run_id_out, run_id)
+    write(args.sha256_out, sha256)
+    print(RESULT + json.dumps({"step": "label", "run_id": run_id, "sha256": sha256}))
 
 
 def train(args: argparse.Namespace) -> None:
@@ -157,13 +167,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p = steps.add_parser("select")
     p.set_defaults(func=select)
-    for name in ("--dt", "--reference-run", "--current-run", "--label-source", "--model"):
+    for name in ("--dt", "--reference-run", "--current-run", "--model"):
         p.add_argument(name, required=True)
+    p.add_argument("--label-source", required=True, choices=("auto", "dataset_gt"), help="auto: the label step follows")
     p.add_argument("--baseline-runs", required=True, help="comma-separated MLflow run ids, checked before the training")
     p.add_argument("--seeds", required=True, help="comma-separated seeds of the candidates")
     p.add_argument("--epochs", required=True, type=int)
-    p.add_argument("--allow-dataset-gt", required=True, choices=("true", "false"))
     p.add_argument("--matches", required=True, type=Path)
+    p.add_argument("--run-id-out", required=True, type=Path)
+    p.add_argument("--sha256-out", required=True, type=Path)
+
+    p = steps.add_parser("label")
+    p.set_defaults(func=label)
+    for name in ("--teacher-run", "--queue-run", "--queue-sha256"):
+        p.add_argument(name, required=True)
     p.add_argument("--run-id-out", required=True, type=Path)
     p.add_argument("--sha256-out", required=True, type=Path)
 

@@ -6,7 +6,7 @@
     uv run --isolated --no-project --python 3.12 --with kfp==2.18.3 --with kfp-kubernetes==2.18.3 \\
         python scripts/run_retraining.py --image "$image" --dt 2026-12-24 \\
         --reference-run <run prefix> --current-run <run prefix> \\
-        --baseline-runs <MLflow run seed 42> <MLflow run seed 43> --label-source dataset_gt --allow-dataset-gt
+        --baseline-runs <MLflow run seed 42> <MLflow run seed 43> --teacher-run <MLflow run of the teacher>
 
 Needs KFP and the GPU queue (scripts/k8s_install_kfp.sh, scripts/k8s_install_training.sh), a free GPU, and the object
 store reachable from the cluster. The dataset is served to the node only while this script runs, so a pipeline that is
@@ -60,7 +60,7 @@ KFP_NAMESPACE = "kubeflow"
 OVERLAY = REPO_ROOT / "configs" / "kubernetes" / "overlays" / "laptop-s3-pipeline"
 MATCHES = REPO_ROOT / "datasets" / "metadata" / "kitti_tracking_object_overlap.json"
 PHASE_EVERY = 5  # samples between two looks at the workflow
-OTHER_STEPS_S = 1800  # select, gate and pod starts, on top of the trainings
+OTHER_STEPS_S = 2400  # select, label, gate and pod starts, on top of the trainings
 RESULT = "result: "  # printed by scripts/retraining_step.py
 RUN_NAME = "pipelines.kubeflow.org/run_name"  # annotation that KFP puts on the workflow
 TERMINATE = ("--type=merge", "-p", '{"spec":{"shutdown":"Terminate"}}')
@@ -94,13 +94,12 @@ def submit(args: argparse.Namespace, name: str) -> str:
 
     arguments = {
         "pipeline": name, "dt": args.dt, "reference_run": args.reference_run, "current_run": args.current_run,
-        "label_source": args.label_source, "allow_dataset_gt": str(args.allow_dataset_gt).lower(),
         "baseline_runs": ",".join(args.baseline_runs), "model": args.model, "experiment": args.experiment,
         "epochs": args.epochs, "deadline_s": args.deadline_s,
     }  # fmt: skip
     with kfp_api() as host:
         run = Client(host=host).create_run_from_pipeline_func(
-            build(args.image, args.seeds), arguments=arguments, run_name=name, experiment_name=PIPELINE,
+            build(args.image, args.seeds, args.teacher_run), arguments=arguments, run_name=name, experiment_name=PIPELINE,
             enable_caching=False,
         )
     return run.run_id
@@ -198,9 +197,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--dt", required=True, help="day of the logs, YYYY-MM-DD")
     ap.add_argument("--reference-run", required=True, help="request id prefix of the normal window")
     ap.add_argument("--current-run", required=True, help="request id prefix of the window to search")
-    ap.add_argument("--label-source", required=True, choices=["dataset_gt"],
-                    help="the only labels that exist without a review; reviewed frames: scripts/run_trainjob.py")
-    ap.add_argument("--allow-dataset-gt", action="store_true", help="demonstration: use the labels of the dataset")
+    labels = ap.add_mutually_exclusive_group(required=True)  # frames that a person has labelled: scripts/run_trainjob.py
+    labels.add_argument("--teacher-run", help="MLflow run of scripts/train_teacher.py; this model labels the frames")
+    labels.add_argument("--allow-dataset-gt", action="store_true",
+                        help="demonstration: use the labels of the dataset; the gate refuses the result")
     ap.add_argument("--baseline-runs", nargs="+", required=True, help="MLflow training runs, one per seed")
     ap.add_argument("--seeds", nargs="+", type=int, default=[42, 43])
     ap.add_argument("--model", default="yolo11n")
@@ -210,6 +210,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--deadline-s", type=int, default=5400, help="limit of one training")
     ap.add_argument("--min-available-mib", type=int, default=1024)
     args = ap.parse_args(argv)
+    if args.teacher_run is not None and not args.teacher_run.strip():  # e.g. an unset shell variable
+        ap.error("--teacher-run is empty")
     if len(set(args.seeds)) != len(args.seeds) or len(args.baseline_runs) != len(args.seeds):
         ap.error("one baseline run per seed is needed, and every seed once")
     return args

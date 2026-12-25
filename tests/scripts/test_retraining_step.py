@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import scripts.retraining_step as rs
-from scripts import gate_candidate, select_hard_cases, train_detection
+from scripts import auto_label, gate_candidate, select_hard_cases, train_detection
 from src.platform.training.trainjob import QUEUE, QUEUE_LABEL
 
 TRAIN = ["train", "--pipeline", "retrain-1", "--image", "apcl/train:abc", "--model", "yolo11n", "--experiment", "apcl/x",
@@ -104,29 +104,42 @@ def test_run_of_a_trainjob_must_be_unique_and_finished(tmp_path, monkeypatch, st
             rs.run_of("job", "apcl/x")
 
 
-@pytest.mark.parametrize("allowed", ["true", "false"])
-def test_select_hands_on_run_and_hash(tmp_path, monkeypatch, allowed):
+@pytest.mark.parametrize("source", ["auto", "dataset_gt"])
+def test_select_hands_on_run_and_hash(tmp_path, monkeypatch, source):
     seen, tagged, checked = [], [], []
     monkeypatch.setattr(rs, "check_baselines", lambda *a: checked.append(a))
     monkeypatch.setattr(select_hard_cases, "run", lambda args: seen.append(args) or ("r1", "cd"))
     monkeypatch.setattr(rs, "tag_pipeline", lambda *a: tagged.append(a))
     rs.main(["select", "--pipeline", "p", "--dt", "2026-12-24", "--reference-run", "a", "--current-run", "b",
-             "--label-source", "dataset_gt", "--allow-dataset-gt", allowed, "--matches", "/matches/m.json",
+             "--label-source", source, "--matches", "/matches/m.json",
              "--baseline-runs", "a,b", "--seeds", "42,43", "--model", "yolo11n", "--epochs", "50",
              "--run-id-out", str(tmp_path / "run"), "--sha256-out", str(tmp_path / "sha")])
     assert (tmp_path / "run").read_text() == "r1" and (tmp_path / "sha").read_text() == "cd"
-    assert seen[0].allow_dataset_gt is (allowed == "true") and seen[0].current_run == "b"
+    assert seen[0].allow_dataset_gt is (source == "dataset_gt") and seen[0].label_source == source
     assert tagged == [("r1", "p")]
     assert checked == [(["a", "b"], ["42", "43"], "yolo11n", "50")]
 
 
-@pytest.mark.parametrize("source", ["auto", "human"])
-def test_select_refuses_labels_that_do_not_exist_yet(tmp_path, source):
-    with pytest.raises(ValueError, match="only dataset_gt"):
-        rs.main(["select", "--pipeline", "p", "--dt", "2026-12-24", "--reference-run", "a", "--current-run", "b",
-                 "--label-source", source, "--allow-dataset-gt", "false", "--matches", "/matches/m.json",
-                 "--baseline-runs", "a,b", "--seeds", "42,43", "--model", "yolo11n", "--epochs", "50",
+def test_label_hands_on_the_labelled_manifest(tmp_path, monkeypatch, capsys):
+    seen, tagged = [], []
+    monkeypatch.setattr(auto_label, "run", lambda args: seen.append(args) or ("r2", "ef"))
+    monkeypatch.setattr(rs, "tag_pipeline", lambda *a: tagged.append(a))
+    rs.main(["label", "--pipeline", "p", "--teacher-run", "t1", "--queue-run", "r1", "--queue-sha256", "cd",
+             "--run-id-out", str(tmp_path / "run"), "--sha256-out", str(tmp_path / "sha")])
+    assert (tmp_path / "run").read_text() == "r2" and (tmp_path / "sha").read_text() == "ef"
+    assert (seen[0].run, seen[0].sha256, seen[0].teacher_run) == ("r1", "cd", "t1") and tagged == [("r2", "p")]
+    assert '"step": "label"' in capsys.readouterr().out
+
+
+def test_a_refused_teacher_ends_the_pipeline(tmp_path, monkeypatch):
+    def refuse(args):
+        raise ValueError("teacher run t1 is too weak to label")
+
+    monkeypatch.setattr(auto_label, "run", refuse)
+    with pytest.raises(ValueError, match="too weak"):
+        rs.main(["label", "--pipeline", "p", "--teacher-run", "t1", "--queue-run", "r1", "--queue-sha256", "cd",
                  "--run-id-out", str(tmp_path / "run"), "--sha256-out", str(tmp_path / "sha")])
+    assert not (tmp_path / "run").exists()  # so KFP starts no training
 
 
 @pytest.mark.parametrize("seeds, model, epochs, word", [

@@ -108,18 +108,27 @@ def label_frames(args: argparse.Namespace, folder: Path) -> tuple[str, str]:
     return run.info.run_id, sha256
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--run", required=True, help="MLflow run of the selection")
     ap.add_argument("--sha256", required=True, help="hash of its manifest")
     ap.add_argument("--teacher-run", required=True, help="MLflow run of the teacher")
     ap.add_argument("--kitti-root", default=None)
     ap.add_argument("--tracking-root", default=None)
-    args = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def run(args: argparse.Namespace) -> tuple[str, str]:
+    """-> (MLflow run id, sha256 of the manifest)"""
     mlflow.set_tracking_uri(resolve_tracking_uri())
+    with tempfile.TemporaryDirectory() as tmp:
+        return label_frames(args, Path(tmp))
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            run_id, sha256 = label_frames(args, Path(tmp))
+        run_id, sha256 = run(args)
     except (DriveLeakageError, MlflowException, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

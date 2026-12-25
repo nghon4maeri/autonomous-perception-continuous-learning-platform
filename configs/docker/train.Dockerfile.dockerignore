@@ -8,5 +8,8 @@
 !configs/training/*.yaml
 !scripts/train_detection.py
 !scripts/select_hard_cases.py
+!scripts/auto_label.py
+!scripts/label_queue.py
+!scripts/train_teacher.py
 !scripts/gate_candidate.py
 !scripts/retraining_step.py
