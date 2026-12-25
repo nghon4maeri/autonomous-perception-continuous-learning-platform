@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Try the camera + LiDAR tracker on KITTI tracking sequences in which the vehicle (nearly) stands still.
+
+This is a check of the code, not a benchmark: there is no 3D detector yet, so positions and camera boxes come from the
+labels plus random noise, and there is no vehicle position, so only sequences without driving can be used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from datasets.adapters.kitti.adapter import KITTITrackingAdapter  # noqa: E402
+from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
+from datasets.adapters.schema import BoundingBox3D  # noqa: E402
+from src.common.types import CoordinateFrame, Detection  # noqa: E402
+from src.fusion.calibration.camera import Camera  # noqa: E402
+from src.fusion.tracker import Detection3D, FusionTracker  # noqa: E402
+
+SEQUENCES = {"train": ["0002", "0012", "0016"], "val": ["0019"]}
+CLASSES = ("Car", "Pedestrian", "Cyclist")
+RATE_HZ, LIDAR_NOISE_M, CAMERA_NOISE_PX, NEAR_M = 10, 0.2, 5.0, 1.0
+
+
+def load(adapter: KITTITrackingAdapter, sequence: str) -> list[tuple[Camera, list]]:
+    """Per frame the camera, and (annotation, center in the ego frame) of every object."""
+    frames = []
+    for frame in adapter.iter_frames(sequence):
+        camera = Camera.from_frame(next(iter(frame.cameras.values())))
+        objects = [a for a in frame.annotations if a.bbox_3d is not None and a.class_name in CLASSES]
+        centers = [camera.to_ego @ [a.bbox_3d.center_x, a.bbox_3d.center_y, a.bbox_3d.center_z, 1] for a in objects]
+        frames.append((camera, [(a, c[:3]) for a, c in zip(objects, centers, strict=True)]))
+    return frames
+
+
+def run(frames: list, with_camera: bool) -> str:
+    rng, tracker, pose = np.random.default_rng(0), FusionTracker(), np.eye(4)
+    errors, names, rows = [], defaultdict(list), 0
+    for i, (camera, objects) in enumerate(frames):
+        noise, shift = rng.normal(0, LIDAR_NOISE_M, (len(objects), 2)), rng.normal(0, CAMERA_NOISE_PX, len(objects))
+        found = [
+            Detection3D(a.class_name, 1.0, BoundingBox3D(c[0] + n[0], c[1] + n[1], c[2], 1, 1, 1, 0, CoordinateFrame.EGO))
+            for (a, c), n in zip(objects, noise, strict=True)
+        ]
+        tracks = tracker.add_lidar(i / RATE_HZ, found, pose)
+        if with_camera:
+            boxes = [
+                Detection(a.class_id, a.class_name, 1.0, (a.bbox_2d.x_min + s, a.bbox_2d.y_min, a.bbox_2d.x_max + s, a.bbox_2d.y_max))
+                for (a, _), s in zip(objects, shift, strict=True)
+            ]
+            tracks = tracker.add_camera(i / RATE_HZ, boxes, camera, pose)
+        for a, c in objects:
+            rows += 1
+            near = [(np.hypot(*(t.position - c[:2])), t.track_id) for t in tracks if t.class_name == a.class_name]
+            if near and min(near)[0] < NEAR_M:
+                errors.append(min(near)[0])
+                names[a.tracking_id].append(min(near)[1])
+    changes = sum(a != b for seen in names.values() for a, b in zip(seen, seen[1:], strict=False))
+    rms = np.sqrt(np.mean(np.square(errors)))
+    return f"found {len(errors)}/{rows}, error {rms:.3f} m, names changed {changes} times"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--kitti-root", type=Path, default=None, help="default: from APCL_DATA_ROOT")
+    root = resolve_dataset_root("kitti_tracking", ap.parse_args().kitti_root)
+    print(f"labels + noise; error of the noise alone: {LIDAR_NOISE_M * 2**0.5:.3f} m")
+    offsets = []
+    for split, sequences in SEQUENCES.items():
+        adapter = KITTITrackingAdapter(root=root, split=split, profile="local-gpu")
+        for sequence in sequences:
+            frames = load(adapter, sequence)
+            for camera, objects in frames:
+                for a, c in objects:
+                    pixel, _, inside = camera.project(c)
+                    if inside[0]:
+                        b = a.bbox_2d
+                        offsets.append(pixel[0] - [(b.x_min + b.x_max) / 2, (b.y_min + b.y_max) / 2])
+            for with_camera in (False, True):
+                print(f"{split} {sequence} {'LiDAR + camera' if with_camera else 'LiDAR only    '}: {run(frames, with_camera)}")
+    print("projected 3D center minus middle of the 2D box, median pixels (u, v):", np.round(np.median(offsets, axis=0), 1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
