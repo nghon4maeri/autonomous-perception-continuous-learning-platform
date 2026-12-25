@@ -20,9 +20,13 @@ from datasets.adapters.schema import BoundingBox3D
 from src.common.types import CoordinateFrame, Detection, FusedTrack
 from src.fusion.calibration.camera import Camera, check_pose
 from src.fusion.ekf.filter import EKF, MIN_RANGE_M, distance
+from src.fusion.ekf.modes import TwoModeFilter
 
 # 99 % of the right measurements lie within these (chi-square with 2 and with 1 degrees of freedom)
 GATE_POSITION, GATE_BEARING = 9.21, 6.63
+# An object that starts to brake or turn may be this many times further from what both motion modes together expect, if
+# the mode for that expects it. More would let a parked car take the place of its neighbour.
+MANEUVER_FACTOR = 2.0
 BORDER_PX = 2
 EGO_FRAMES = {CoordinateFrame.EGO, CoordinateFrame.BASE_LINK}
 
@@ -44,13 +48,16 @@ class Detection3D:
 
 @dataclass(frozen=True)
 class FusionConfig:
-    """Starting values, not tuned on data."""
+    """Starting values. Only the motion (the four values after speed_std) was fitted: references/parts/fusion.md."""
 
     lidar_std_m: float = 0.2
     camera_std_px: float = 5.0  # of the middle of a camera box, plus a share of its width: the middle of the
     camera_std_width: float = 0.1  # box is not exactly the middle of the object, above all when it is near
     speed_std: float = 10.0  # m/s, of an object seen for the first time
-    accel_density: float = 4.0  # m^2/s^3
+    steady_accel_density: float = 0.3  # m^2/s^3, of an object that keeps its velocity
+    maneuver_accel_density: float = 30.0  # of one that brakes or turns hard
+    steady_s: float = 5.0  # mean time an object stays in each of the two modes
+    maneuver_s: float = 1.0
     min_lidar_hits: int = 3  # before an object is reported
     max_age_s: float = 0.5  # without any measurement
     max_position_std_m: float = 3.0  # an object seen by the camera only becomes this uncertain, then it is dropped
@@ -59,13 +66,15 @@ class FusionConfig:
         for name, value in vars(self).items():
             if not (math.isfinite(value) and value > 0):
                 raise ValueError(f"{name} must be a positive number, got {value!r}")
+        if self.steady_accel_density >= self.maneuver_accel_density:
+            raise ValueError("steady_accel_density must be smaller than maneuver_accel_density")
 
 
 @dataclass(eq=False)
 class _Track:
     id: str
     class_name: str
-    filter: EKF
+    filter: TwoModeFilter
     hits: int
     seen: float
 
@@ -83,13 +92,17 @@ class FusionTracker:
         self._advance(timestamp)
         r = np.eye(2) * self.config.lidar_std_m**2
         places = [(pose @ [o.box.center_x, o.box.center_y, o.box.center_z, 1.0])[:2] for o in objects]
-        used = self._match(objects, lambda t, i: t.filter.position_innovation(places[i], r), GATE_POSITION, timestamp)
+        used = self._match(objects, lambda f, i: f.position_innovation(places[i], r), GATE_POSITION, timestamp)
         for track in used.values():
             track.hits += 1
         for i, obj in enumerate(objects):
             if i not in used:
-                ekf = EKF(places[i], r, self.config.speed_std, self.config.accel_density)
-                self._tracks.append(_Track(str(self._next_id), obj.class_name, ekf, 1, timestamp))
+                c = self.config
+                steady, maneuver = (
+                    EKF(places[i], r, c.speed_std, density) for density in (c.steady_accel_density, c.maneuver_accel_density)
+                )
+                motion = TwoModeFilter(steady, maneuver, c.steady_s, c.maneuver_s)
+                self._tracks.append(_Track(str(self._next_id), obj.class_name, motion, 1, timestamp))
                 self._next_id += 1
         return self.tracks()
 
@@ -108,10 +121,10 @@ class FusionTracker:
             bearings.append(math.atan2(ray[1], ray[0]))
             stds.append(camera.angle_std(math.hypot(self.config.camera_std_px, self.config.camera_std_width * (x1 - x0))))
 
-        def innovation(track: _Track, i: int):
-            if np.hypot(*(track.filter.x[:2] - sensor)) < MIN_RANGE_M:
+        def innovation(state: EKF, i: int):
+            if np.hypot(*(state.x[:2] - sensor)) < MIN_RANGE_M:
                 return None
-            return track.filter.bearing_innovation(bearings[i], stds[i], sensor)
+            return state.bearing_innovation(bearings[i], stds[i], sensor)
 
         self._match(boxes, innovation, GATE_BEARING, timestamp, camera=True)
         return self.tracks()
@@ -155,23 +168,30 @@ class FusionTracker:
         """
         if not self._tracks or not found:
             return {}
-        far = 1e6  # more than any sum of allowed distances
-        cost = np.full((len(self._tracks), len(found)), far)
+        # Leaving an object or a measurement out costs as much as the worst pair. With a higher price a new object could
+        # push a parked car off its own measurement, only because that makes one more pair.
+        limit = MANEUVER_FACTOR * gate
+        cost = np.full((len(self._tracks), len(found)), limit)
         values = {}
         for row, track in enumerate(self._tracks):
+            whole = track.filter.combined()
             for i, obj in enumerate(found):
-                value = innovation(track, i) if obj.class_name == track.class_name else None
-                if value is not None and (d := distance(value)) <= gate:
-                    cost[row, i], values[row, i] = d, value
+                if obj.class_name != track.class_name:
+                    continue
+                value, modes = innovation(whole, i), [innovation(mode, i) for mode in track.filter.modes]
+                if value is None or any(m is None for m in modes):
+                    continue
+                d = distance(value)
+                if d <= gate or (d < limit and min(map(distance, modes)) <= gate):
+                    cost[row, i], values[row, i] = d, modes
         if camera:
-            possible = cost < far
+            possible = cost < limit
             clear = (possible.sum(axis=1, keepdims=True) == 1) & (possible.sum(axis=0) == 1)
             clear[[t.hits < self.config.min_lidar_hits for t in self._tracks]] = False
-            cost[~clear] = far
-            values = {key: value for key, value in values.items() if clear[key]}
+            cost[~clear] = limit
         used = {}
         for row, i in zip(*linear_sum_assignment(cost), strict=True):
-            if (row, i) in values:
+            if cost[row, i] < limit:
                 track = self._tracks[row]
                 track.filter.update(values[row, i])
                 track.seen = timestamp
