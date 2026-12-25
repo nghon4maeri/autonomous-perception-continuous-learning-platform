@@ -1,0 +1,3 @@
+# CPU torch for CI (runners have no GPU). Same release as constraints-cu121.txt.
+torch==2.5.1+cpu
+torchvision==0.20.1+cpu

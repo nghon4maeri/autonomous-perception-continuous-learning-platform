@@ -280,7 +280,10 @@ def test_missing_pod_log_does_not_hide_the_verdict(monkeypatch):
 
 
 @pytest.fixture
-def data_root(tmp_path):
+def data_root(tmp_path, monkeypatch):
+    # dataset_mount saves ``docker logs`` on the way out: these tests need no Docker, and must not
+    # touch the one of this machine
+    monkeypatch.setattr(run_trainjob.subprocess, "run", lambda *a, **_: None)
     root = tmp_path / "data"
     for sub in ("weights", "kitti/object/ImageSets", "kitti/tracking/training/image_02", "kitti/tracking_eval", "private"):
         (root / sub).mkdir(parents=True)

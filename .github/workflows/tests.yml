@@ -1,0 +1,50 @@
+# Ruff and the test suite on CPU. No data set, GPU or running service: tests that need one skip
+# and say why (-rs). Dependencies: requirements/ci-cpu.txt (`make lock-ci`).
+name: tests
+on:
+  push:
+    branches: [main, feat/research-dev-engineer]  # the other feature branches point at the same commits
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ruff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: ruff (version and hashes of the lock file)
+        run: |
+          awk '/^ruff==/{f=1} f && /^ +#/{exit} f' requirements/ci-cpu.txt > "$RUNNER_TEMP/ruff.txt"
+          pip install --require-hashes --no-deps -r "$RUNNER_TEMP/ruff.txt"
+          ruff check src datasets tests scripts
+
+  pytest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/ci-cpu.txt
+      - name: Install the locked dependencies
+        run: |
+          pip install --require-hashes -r requirements/ci-cpu.txt
+          # A git dependency cannot be hash-locked: pinned to its commit in pyproject.toml.
+          pip install --no-deps --no-build-isolation "$(grep -o 'trackeval @ git+[^"]*' pyproject.toml)"
+      - name: pytest
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests -rs -o addopts="--tb=short -q" --durations=15

@@ -10,9 +10,10 @@ export APCL_UID ?= $(shell id -u)
 export APCL_GID ?= $(shell id -g)
 export APCL_MLRUNS_DIR ?= $(CURDIR)/mlruns
 TORCH_INDEX := https://download.pytorch.org/whl/cu121
+TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-locked lock lock-train test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
+.PHONY: help install install-locked lock lock-ci lock-train test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
 
 help:  ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -30,6 +31,16 @@ lock:  ## Regenerate requirements/dev-cu121.txt (hash-locked, needs uv)
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
 		--index-strategy unsafe-best-match --emit-index-url -o requirements/dev-cu121.txt
+
+lock-ci:  ## Regenerate requirements/ci-cpu.txt (CPU torch for GitHub Actions; versions follow dev-cu121.txt)
+	sed -nE '/^(torch|torchvision|triton|nvidia-)/!s/^([A-Za-z0-9._-]+==[^ ;]+).*/\1/p' requirements/dev-cu121.txt \
+		> requirements/ci-versions.tmp
+	uv pip compile pyproject.toml requirements/ci.in --extra dev --extra track --extra serve --extra monitor \
+		-c requirements/ci-versions.tmp -c requirements/constraints-cpu.txt \
+		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
+		--index-url https://pypi.org/simple --extra-index-url $(TORCH_CPU_INDEX) \
+		--index-strategy unsafe-best-match --emit-index-url -o requirements/ci-cpu.txt
+	rm requirements/ci-versions.tmp
 
 lock-train:  ## Regenerate the two lock files of the training image from the versions in dev-cu121.txt
 	uv pip compile requirements/train.in -c requirements/dev-cu121.txt \

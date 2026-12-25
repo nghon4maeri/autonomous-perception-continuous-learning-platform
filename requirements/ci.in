@@ -1,0 +1,2 @@
+# Tools only CI needs (make lock-ci). uv: tests/platform/test_kubeflow_pipeline.py runs the KFP SDK with it.
+uv==0.14.0
