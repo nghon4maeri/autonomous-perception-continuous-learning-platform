@@ -3,6 +3,7 @@ webhook is configured."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -60,9 +61,13 @@ def test_rejects_invalid_json_and_oversized_bodies(server):
     with pytest.raises(urllib.error.HTTPError) as exc:
         _post(url + "/alert", b"not json")
     assert exc.value.code == 400
-    with pytest.raises(urllib.error.HTTPError) as exc:
-        _post(url + "/alert", b"[" + b"1," * (rx.MAX_BODY // 2) + b"1]")
-    assert exc.value.code == 413
+    conn = http.client.HTTPConnection(url.removeprefix("http://"), timeout=5)
+    conn.putrequest("POST", "/alert")
+    conn.putheader("Content-Type", "application/json")
+    conn.putheader("Content-Length", str(rx.MAX_BODY + 1))
+    conn.endheaders()
+    assert conn.getresponse().status == 413  # from the header alone: a body still being sent would break the pipe
+    conn.close()
     assert not out.exists() or out.read_text() == ""
 
 
