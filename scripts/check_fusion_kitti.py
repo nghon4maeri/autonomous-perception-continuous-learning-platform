@@ -24,6 +24,7 @@ from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 from datasets.adapters.schema import BoundingBox3D  # noqa: E402
 from src.common.types import CoordinateFrame, Detection  # noqa: E402
 from src.fusion.calibration.camera import Camera  # noqa: E402
+from src.fusion.ekf.smoother import smooth  # noqa: E402
 from src.fusion.tracker import Detection3D, FusionTracker  # noqa: E402
 
 SEQUENCES = {"train": ["0002", "0012", "0016"], "val": ["0019"]}
@@ -70,6 +71,21 @@ def run(frames: list, with_camera: bool) -> str:
     return f"found {len(errors)}/{rows}, error {rms:.3f} m, names changed {changes} times"
 
 
+def run_smoother(frames: list) -> str:
+    """Error of the smoothed paths, with the objects told apart by the labels. The tracker has to do that itself, so
+    compare this with the error of the noise, not with that of the tracker."""
+    paths = defaultdict(dict)
+    for i, (_, objects) in enumerate(frames):
+        for a, c in objects:
+            paths[a.tracking_id][i] = c[:2]
+    rng, errors = np.random.default_rng(0), []
+    for path in paths.values():
+        steps, truth = np.array(list(path)), np.array(list(path.values()))
+        states, _ = smooth(steps / RATE_HZ, truth + rng.normal(0, LIDAR_NOISE_M, truth.shape), np.eye(2) * LIDAR_NOISE_M**2)
+        errors.append(((states[:, :2] - truth) ** 2).sum(axis=1))
+    return f"error {np.sqrt(np.concatenate(errors).mean()):.3f} m"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kitti-root", type=Path, default=None, help="default: from APCL_DATA_ROOT")
@@ -86,6 +102,7 @@ def main() -> int:
                     if inside[0]:
                         b = a.bbox_2d
                         offsets.append(pixel[0] - [(b.x_min + b.x_max) / 2, (b.y_min + b.y_max) / 2])
+            print(f"{split} {sequence} smoothed      : {run_smoother(frames)}")
             for with_camera in (False, True):
                 print(f"{split} {sequence} {'LiDAR + camera' if with_camera else 'LiDAR only    '}: {run(frames, with_camera)}")
     print("projected 3D center minus middle of the 2D box, median pixels (u, v):", np.round(np.median(offsets, axis=0), 1))
