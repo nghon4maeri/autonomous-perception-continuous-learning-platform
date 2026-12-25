@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 INPUT, OUTPUT, WORK = Path("/kaggle/input"), Path("/kaggle/working"), Path("/tmp/apcl")
-STAGGER_S = 30  # two trainings that start at once would both create the MLflow experiment
+STAGGER_S = 30  # keeps the start of two trainings apart: less load at once, logs easier to read
 
 
 def attached(root: Path) -> Iterator[Path]:

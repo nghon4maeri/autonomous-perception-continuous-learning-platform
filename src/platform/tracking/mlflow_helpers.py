@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import mlflow
+from mlflow.exceptions import MlflowException
 from mlflow.tracking import MlflowClient
 
 logger = logging.getLogger(__name__)
@@ -250,10 +251,14 @@ def start_apcl_run(
     client = MlflowClient()
     experiment = client.get_experiment_by_name(experiment_name)
     if experiment is None:
-        client.create_experiment(
-            experiment_name, artifact_location=_artifact_location(experiment_name)
-        )
-        logger.info("Created MLflow experiment: %s", experiment_name)
+        try:
+            client.create_experiment(
+                experiment_name, artifact_location=_artifact_location(experiment_name)
+            )
+            logger.info("Created MLflow experiment: %s", experiment_name)
+        except MlflowException as e:  # another process created it since the look-up above
+            if e.error_code != "RESOURCE_ALREADY_EXISTS":
+                raise
 
     with mlflow.start_run(
         experiment_id=client.get_experiment_by_name(experiment_name).experiment_id,

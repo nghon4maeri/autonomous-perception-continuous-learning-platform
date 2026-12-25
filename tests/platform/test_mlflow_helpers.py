@@ -234,6 +234,46 @@ def test_start_apcl_run_refuses_repo_sqlite(monkeypatch):
         pass  # pragma: no cover
 
 
+def _start_smoke_run(name):
+    from src.platform.tracking.mlflow_helpers import start_apcl_run
+
+    return start_apcl_run(name, "r", track="C", dataset="kitti", split="val", source="fixture")
+
+
+def test_run_uses_the_experiment_another_process_created_meanwhile(tmp_path, monkeypatch):
+    from mlflow.tracking import MlflowClient
+
+    uri, name = f"sqlite:///{tmp_path / 'm.db'}", "apcl/track-c/smoke-x"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    monkeypatch.setenv("APCL_MLFLOW_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    look_up, calls = MlflowClient.get_experiment_by_name, []
+
+    def other_process_is_faster(self, wanted):
+        calls.append(wanted)
+        if len(calls) > 1:
+            return look_up(self, wanted)
+        self.create_experiment(wanted, artifact_location=str(tmp_path / "artifacts"))
+        return None  # looked up just before the other process created it
+
+    monkeypatch.setattr(MlflowClient, "get_experiment_by_name", other_process_is_faster)
+    with _start_smoke_run(name) as run:
+        pass
+    assert run.info.experiment_id == look_up(MlflowClient(uri), name).experiment_id
+
+
+def test_other_errors_while_creating_the_experiment_are_not_hidden(tmp_path, monkeypatch):
+    from mlflow.exceptions import MlflowException
+    from mlflow.tracking import MlflowClient
+
+    def refuse(self, *args, **kwargs):
+        raise MlflowException("disk full")
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'm.db'}")
+    monkeypatch.setattr(MlflowClient, "create_experiment", refuse)
+    with pytest.raises(MlflowException, match="disk full"), _start_smoke_run("apcl/track-c/smoke-x"):
+        pass  # pragma: no cover
+
+
 @pytest.mark.parametrize(
     "template",
     [
