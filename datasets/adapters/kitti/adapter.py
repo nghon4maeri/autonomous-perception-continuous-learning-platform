@@ -84,6 +84,9 @@ def _kitti_bbox_3d(
 ) -> BoundingBox3D | None:
     """3D box in the rectified camera frame, or None for 2D-only rows.
 
+    KITTI gives the middle of the bottom of the box; ``BoundingBox3D`` wants its
+    center, half a height further up (Y points down).
+
     KITTI ``DontCare`` rows mark ignore regions in the image and carry sentinel
     3D values (dims -1 or -1000, location -1000 or -1). Any row with a
     non-positive dimension has no real 3D box either. Returning None keeps the
@@ -93,7 +96,7 @@ def _kitti_bbox_3d(
     if class_name == "DontCare" or min(h, w, length) <= 0:
         return None
     return BoundingBox3D(
-        center_x=x, center_y=y, center_z=z,
+        center_x=x, center_y=y - h / 2, center_z=z,
         length=length, width=w, height=h, yaw=yaw,
         coordinate_frame=CoordinateFrame.CAMERA,
     )

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from datasets.adapters.kitti.adapter import KITTIDetectionAdapter, KITTITrackingAdapter
 
 DONTCARE_OBJ = "DontCare -1 -1 -10 503.89 169.71 590.61 190.13 -1 -1 -1 -1000 -1000 -1000 -10\n"
@@ -44,3 +46,11 @@ def test_tracking_dontcare_has_no_3d_box(tmp_path: Path) -> None:
     assert dontcare.bbox_3d is None
     assert dontcare.tracking_id == "-1"
     assert van.bbox_3d is not None and van.tracking_id == "0"
+
+
+def test_3d_box_is_given_by_its_center_not_by_its_bottom(tmp_path: Path) -> None:
+    label = tmp_path / "000003.txt"
+    label.write_text(CAR_OBJ)
+    (car,) = KITTIDetectionAdapter._parse_labels(None, label)  # type: ignore[arg-type]
+    assert car.bbox_3d.center_y == pytest.approx(1.71 - 1.65 / 2)  # Y points down
+    assert (car.bbox_3d.center_x, car.bbox_3d.center_z) == (-0.65, 46.70)
