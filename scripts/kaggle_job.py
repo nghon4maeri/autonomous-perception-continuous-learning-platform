@@ -128,6 +128,16 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
     return out
 
 
+def dataset_state(dataset: str) -> str:
+    """Empty while Kaggle does not know the dataset, which is also so for some seconds after it was created."""
+    try:
+        return kaggle("datasets", "status", dataset).strip().lower()
+    except RuntimeError as e:
+        if "403" in str(e) or "404" in str(e):
+            return ""
+        raise
+
+
 def push(name: str) -> str:
     """Publish the bundle as a dataset and start the notebook. -> its address"""
     out, owner = folder_of(name), user()
@@ -135,11 +145,20 @@ def push(name: str) -> str:
     (out / "bundle" / "dataset-metadata.json").write_text(json.dumps({
         "title": f"APCL {name} bundle", "id": dataset, "licenses": [{"name": "other"}], "description": NOTE,
     }))
-    kaggle("datasets", "create", "-p", str(out / "bundle"), "--public", "--dir-mode", "tar", "--keep-tabular")
-    while "ready" not in (state := kaggle("datasets", "status", dataset)):
-        if "error" in state.lower():
-            raise RuntimeError(f"{dataset}: {state.strip()}")
+    created = out / "dataset_created"  # an earlier push of this same bundle may have stopped after this step
+    if not created.exists():
+        if dataset_state(dataset):
+            raise RuntimeError(f"{dataset} exists and holds another bundle; build again with another --name")
+        kaggle("datasets", "create", "-p", str(out / "bundle"), "--public", "--dir-mode", "tar", "--keep-tabular")
+        created.touch()
+    for _ in range(60):
+        if "ready" in (state := dataset_state(dataset)):
+            break
+        if "error" in state:
+            raise RuntimeError(f"{dataset}: {state}")
         time.sleep(10)
+    else:
+        raise RuntimeError(f"{dataset} is not ready after 10 minutes: {state or 'not visible'}")
     (out / "notebook" / "kernel-metadata.json").write_text(json.dumps({
         "id": notebook, "title": f"APCL {name}", "code_file": "kaggle_entry.py", "language": "python", "kernel_type": "script",
         "is_private": "false", "enable_gpu": "true", "enable_internet": "true", "machine_shape": "NvidiaTeslaT4",

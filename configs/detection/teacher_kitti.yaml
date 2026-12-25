@@ -1,9 +1,10 @@
 # Training config of the labelling teacher (scripts/train_teacher.py). It has to be accurate, not fast: larger pictures than
-# the deployed detector (960 instead of 640), because small and distant objects are the ones that are missed.
+# the deployed detector (1280 instead of 640), because small and distant objects are the ones that are missed. Teachers trained
+# at 960 stayed below the recall floor for pedestrians and cyclists on the held-out drives of configs/training/teacher.yaml.
 # No `model` key: the same settings serve yolo11m and yolo11l.
 epochs: 40
-imgsz: 960
-batch: 8
+imgsz: 1280
+batch: 4  # 8 at 960 already took 11.6 of the 15 GB of a T4
 cache: ram
 
 lr0: 0.01

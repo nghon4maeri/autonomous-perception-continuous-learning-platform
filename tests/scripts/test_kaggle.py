@@ -122,20 +122,6 @@ def test_uncommitted_code_is_not_published(kitti, monkeypatch):
         job.build("t", [["a"]], [], [], kitti)
 
 
-def test_everything_is_published_as_public(kitti, monkeypatch):
-    calls = []
-    answers = {"config": "- username: someone\n", "datasets": "ready"}
-    monkeypatch.setattr(job, "kaggle", lambda *a: calls.append(a) or answers.get(a[0], "started"))
-    for folder in ("bundle", "notebook"):
-        (job.folder_of("t") / folder).mkdir(parents=True)
-    assert job.push("t") == "started"
-    created = next(c for c in calls if c[:2] == ("datasets", "create"))
-    assert "--public" in created
-    meta = json.loads((job.folder_of("t") / "notebook/kernel-metadata.json").read_text())
-    assert meta["id"] == "someone/apcl-t" and meta["is_private"] == "false" and meta["enable_gpu"] == "true"
-    assert meta["dataset_sources"][0] == "someone/apcl-t-bundle"
-
-
 def test_not_logged_in_is_an_error(monkeypatch):
     monkeypatch.setattr(job, "kaggle", lambda *a: "- username: None\n")
     with pytest.raises(RuntimeError, match="not logged in"):
@@ -191,3 +177,54 @@ def test_output_is_complete_after_every_command_and_reaches_the_server(tmp_path,
     runs, failed = job.fetch("t")
     assert len(runs) == 2 and failed == ["gpu 0: a.py 43: exit code 1"]
     assert all((tmp_path / "art" / r / "artifacts/best.pt").is_file() for r in runs.values())
+
+
+@pytest.fixture
+def pushed(tmp_path, monkeypatch):
+    """push() against a fake Kaggle: call it with the answers of `datasets status` (the last one repeats) -> all CLI calls"""
+    for folder in ("bundle", "notebook"):
+        (tmp_path / folder).mkdir()
+    monkeypatch.setattr(job, "folder_of", lambda n: tmp_path)
+    monkeypatch.setattr(job.time, "sleep", lambda s: None)
+    calls = []
+
+    def push(*states):
+        def kaggle(*args):
+            calls.append(args)
+            if args[:2] != ("datasets", "status"):
+                return "- username: someone\n"
+            asked = sum(c[:2] == ("datasets", "status") for c in calls)
+            state = states[min(asked, len(states)) - 1]
+            if state.isdigit():
+                raise RuntimeError(f"kaggle datasets status: {state} Client Error")
+            return state
+
+        calls.clear()
+        monkeypatch.setattr(job, "kaggle", kaggle)
+        job.push("t")
+        return calls
+
+    return push
+
+
+def test_push_is_public_and_waits_for_the_dataset(tmp_path, pushed):
+    calls = pushed("403", "403", "pending", "ready")
+    created = [c for c in calls if c[:2] == ("datasets", "create")]
+    assert len(created) == 1 and "--public" in created[0] and calls[-1][:2] == ("kernels", "push")
+    meta = json.loads((tmp_path / "notebook/kernel-metadata.json").read_text())
+    assert meta["id"] == "someone/apcl-t" and meta["is_private"] == "false" and meta["enable_gpu"] == "true"
+    assert meta["dataset_sources"][0] == "someone/apcl-t-bundle"
+    # the same bundle again: not created twice
+    again = pushed("ready")
+    assert not [c for c in again if c[:2] == ("datasets", "create")] and again[-1][:2] == ("kernels", "push")
+
+
+@pytest.mark.parametrize("states, message", [
+    (["ready"], "another bundle"),  # built again under a name that is in use: Kaggle would train the old bundle
+    (["404", "error"], "error"),
+    (["403"], "not visible"),
+    (["500"], "500"),
+])
+def test_push_starts_no_notebook_without_its_own_dataset(pushed, states, message):
+    with pytest.raises(RuntimeError, match=message):
+        pushed(*states)
