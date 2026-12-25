@@ -86,6 +86,9 @@ class FusedTrack:
     ``coordinate_frame``, which must be a fixed frame (ODOM or MAP): a
     constant-velocity state cannot live in the moving base_link frame.
     covariance (4, 4) over [x, y, vx, vy]; symmetric positive definite.
+    heading [rad] from the X axis towards the Y axis of that frame, and
+    size (length, width, height) [m] with the length along the heading;
+    None if they are not known.
     """
 
     track_id: str
@@ -95,8 +98,16 @@ class FusedTrack:
     covariance: np.ndarray
     last_update_timestamp: float
     coordinate_frame: CoordinateFrame = CoordinateFrame.ODOM
+    heading: float | None = None
+    size: tuple[float, float, float] | None = None
 
     def __post_init__(self) -> None:
+        if self.heading is not None and not np.isfinite(self.heading):
+            raise ValueError(f"heading must be finite, got {self.heading!r}")
+        if self.size is not None and not (
+            len(self.size) == 3 and np.isfinite(self.size).all() and min(self.size) > 0
+        ):
+            raise ValueError(f"size must be three positive numbers, got {self.size!r}")
         pos = np.asarray(self.position, dtype=float)
         vel = np.asarray(self.velocity, dtype=float)
         cov = np.asarray(self.covariance, dtype=float)

@@ -21,6 +21,7 @@ from src.common.types import CoordinateFrame, Detection, FusedTrack
 from src.fusion.calibration.camera import Camera, check_pose
 from src.fusion.ekf.filter import EKF, MIN_RANGE_M, distance
 from src.fusion.ekf.modes import TwoModeFilter
+from src.fusion.ekf.shape import ShapeFilter
 
 # 99 % of the right measurements lie within these (chi-square with 2 and with 1 degrees of freedom)
 GATE_POSITION, GATE_BEARING = 9.21, 6.63
@@ -42,13 +43,20 @@ class Detection3D:
     def __post_init__(self) -> None:
         if self.box.coordinate_frame not in EGO_FRAMES:
             raise ValueError(f"the box must be in the ego frame, got {self.box.coordinate_frame!r}")
-        if not all(math.isfinite(v) for v in (self.box.center_x, self.box.center_y, self.box.center_z)):
-            raise ValueError("the center of the box is not finite")
+        b = self.box
+        if not all(math.isfinite(v) for v in (b.center_x, b.center_y, b.center_z, b.yaw)):
+            raise ValueError("the center or the yaw of the box is not finite")
+        if not all(math.isfinite(v) and v > 0 for v in (b.length, b.width, b.height)):
+            raise ValueError("the size of the box is not positive")
+
+    @property
+    def size(self) -> tuple[float, float, float]:
+        return self.box.length, self.box.width, self.box.height
 
 
 @dataclass(frozen=True)
 class FusionConfig:
-    """Starting values. Only the motion (the four values after speed_std) was fitted: references/parts/fusion.md."""
+    """Starting values. Only the motion (accelerations, their times, turn_density) was fitted: references/parts/fusion.md."""
 
     lidar_std_m: float = 0.2
     camera_std_px: float = 5.0  # of the middle of a camera box, plus a share of its width: the middle of the
@@ -58,6 +66,10 @@ class FusionConfig:
     maneuver_accel_density: float = 30.0  # of one that brakes or turns hard
     steady_s: float = 5.0  # mean time an object stays in each of the two modes
     maneuver_s: float = 1.0
+    heading_std: float = 0.1  # rad, of a LiDAR box
+    size_std_m: float = 0.2
+    turn_rate_std: float = 0.5  # rad/s, of an object seen for the first time
+    turn_density: float = 0.2  # rad^2/s^3
     min_lidar_hits: int = 3  # before an object is reported
     max_age_s: float = 0.5  # without any measurement
     max_position_std_m: float = 3.0  # an object seen by the camera only becomes this uncertain, then it is dropped
@@ -75,6 +87,7 @@ class _Track:
     id: str
     class_name: str
     filter: TwoModeFilter
+    shape: ShapeFilter
     hits: int
     seen: float
 
@@ -93,8 +106,11 @@ class FusionTracker:
         r = np.eye(2) * self.config.lidar_std_m**2
         places = [(pose @ [o.box.center_x, o.box.center_y, o.box.center_z, 1.0])[:2] for o in objects]
         used = self._match(objects, lambda f, i: f.position_innovation(places[i], r), GATE_POSITION, timestamp)
-        for track in used.values():
+        turns = [pose[:2, :2] @ [math.cos(o.box.yaw), math.sin(o.box.yaw)] for o in objects]
+        headings = [math.atan2(t[1], t[0]) for t in turns]
+        for i, track in used.items():
             track.hits += 1
+            track.shape.update(headings[i], objects[i].size)
         for i, obj in enumerate(objects):
             if i not in used:
                 c = self.config
@@ -102,7 +118,8 @@ class FusionTracker:
                     EKF(places[i], r, c.speed_std, density) for density in (c.steady_accel_density, c.maneuver_accel_density)
                 )
                 motion = TwoModeFilter(steady, maneuver, c.steady_s, c.maneuver_s)
-                self._tracks.append(_Track(str(self._next_id), obj.class_name, motion, 1, timestamp))
+                shape = ShapeFilter(headings[i], obj.size, c.heading_std, c.size_std_m, c.turn_rate_std, c.turn_density)
+                self._tracks.append(_Track(str(self._next_id), obj.class_name, motion, shape, 1, timestamp))
                 self._next_id += 1
         return self.tracks()
 
@@ -136,7 +153,10 @@ class FusionTracker:
         ``last_update_timestamp`` is when a sensor last saw this object, which may be earlier: do not extrapolate from it.
         """
         return [
-            FusedTrack(t.id, t.class_name, t.filter.x[:2].copy(), t.filter.x[2:].copy(), t.filter.p.copy(), t.seen, self.frame)
+            FusedTrack(
+                t.id, t.class_name, t.filter.x[:2].copy(), t.filter.x[2:].copy(), t.filter.p.copy(), t.seen, self.frame,
+                t.shape.heading, tuple(t.shape.size.tolist()),
+            )
             for t in self._tracks
             if t.hits >= self.config.min_lidar_hits
         ]
@@ -150,6 +170,7 @@ class FusionTracker:
         self._tracks = [t for t in self._tracks if timestamp - t.seen <= self.config.max_age_s]
         for t in self._tracks:
             t.filter.predict(dt)
+            t.shape.predict(dt)
         # Not for new objects: their speed is unknown, so they are always this uncertain before the second scan.
         limit = self.config.max_position_std_m**2
         self._tracks = [

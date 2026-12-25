@@ -1,7 +1,7 @@
 """How dangerous each fused object is for the ego vehicle, if both keep their velocity.
 
-The ego vehicle is a rectangle that points along its heading, an object is a circle (tracks have no size or heading
-yet). Only the motion of the object relative to the ego vehicle matters.
+The ego vehicle is a rectangle that points along its heading, an object is a circle (the size and heading of the
+track are not used yet). Only the motion of the object relative to the ego vehicle matters.
 
 Frames: the ego state and the tracks are in the same fixed frame (odom or map, X forward and Y left at the start).
 Both must be for the same moment: the time of the tracker's last ``add_lidar`` or ``add_camera`` call.

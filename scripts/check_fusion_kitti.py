@@ -24,22 +24,25 @@ from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 from datasets.adapters.schema import BoundingBox3D  # noqa: E402
 from src.common.types import CoordinateFrame, Detection  # noqa: E402
 from src.fusion.calibration.camera import Camera  # noqa: E402
+from src.fusion.ekf.filter import wrap  # noqa: E402
+from src.fusion.ekf.shape import ShapeFilter  # noqa: E402
 from src.fusion.ekf.smoother import smooth  # noqa: E402
-from src.fusion.tracker import Detection3D, FusionTracker  # noqa: E402
+from src.fusion.tracker import Detection3D, FusionConfig, FusionTracker  # noqa: E402
 
 SEQUENCES = {"train": ["0002", "0012", "0016"], "val": ["0019"]}
 CLASSES = ("Car", "Pedestrian", "Cyclist")
 RATE_HZ, LIDAR_NOISE_M, CAMERA_NOISE_PX, NEAR_M = 10, 0.2, 5.0, 1.0
+HEADING_NOISE, REVERSED = 0.1, 0.1  # rad, and the share of boxes with front and back mixed up
 
 
 def load(adapter: KITTITrackingAdapter, sequence: str) -> list[tuple[Camera, list]]:
-    """Per frame the camera, and (annotation, center in the ego frame) of every object."""
+    """Per frame the camera, and (annotation, [x, y, z, yaw] in the ego frame) of every object."""
     frames, calib = [], adapter.get_calibration(sequence)
     for frame in adapter.iter_frames(sequence):
         camera = Camera.from_frame(next(iter(frame.cameras.values())))
         objects = [a for a in frame.annotations if a.bbox_3d is not None and a.class_name in CLASSES]
         boxes = [kitti_box_to_ego(a.bbox_3d, calib) for a in objects]
-        centers = [np.array([b.center_x, b.center_y, b.center_z]) for b in boxes]
+        centers = [np.array([b.center_x, b.center_y, b.center_z, b.yaw]) for b in boxes]
         frames.append((camera, list(zip(objects, centers, strict=True))))
     return frames
 
@@ -86,6 +89,35 @@ def run_smoother(frames: list) -> str:
     return f"error {np.sqrt(np.concatenate(errors).mean()):.3f} m"
 
 
+def run_heading(frames: list) -> str:
+    """Heading filter with the objects told apart by the labels: error of the axis, and how often it is reversed."""
+    rng, c, filters = np.random.default_rng(0), FusionConfig(), {}
+    errors, noise, unknown = [], [], 0
+    for i, (_, objects) in enumerate(frames):
+        for a, center in objects:
+            z = center[3] + rng.normal(0, HEADING_NOISE) + np.pi * (rng.random() < REVERSED)
+            size = (4.0, 2.0, 1.5)  # not checked here
+            if a.tracking_id in filters:
+                f, last = filters[a.tracking_id]
+                f.predict((i - last) / RATE_HZ)
+                f.update(z, size)
+            else:
+                f = ShapeFilter(z, size, c.heading_std, c.size_std_m, c.turn_rate_std, c.turn_density)
+            filters[a.tracking_id] = f, i
+            if f.heading is None:
+                unknown += 1
+                continue
+            errors.append(wrap(f.heading - center[3]))
+            noise.append(wrap(z - center[3]))
+
+    def text(values: list) -> str:
+        reverse = np.abs(values) > np.pi / 2
+        axis = np.where(reverse, np.abs(values) - np.pi, values)
+        return f"{np.sqrt(np.mean(axis**2)):.3f} rad, reversed {100 * reverse.mean():.1f} %"
+
+    return f"{text(errors)} (measured {text(noise)}), unknown {100 * unknown / (unknown + len(errors)):.1f} %"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kitti-root", type=Path, default=None, help="default: from APCL_DATA_ROOT")
@@ -98,11 +130,12 @@ def main() -> int:
             frames = load(adapter, sequence)
             for camera, objects in frames:
                 for a, c in objects:
-                    pixel, _, inside = camera.project(c)
+                    pixel, _, inside = camera.project(c[:3])
                     if inside[0]:
                         b = a.bbox_2d
                         offsets.append(pixel[0] - [(b.x_min + b.x_max) / 2, (b.y_min + b.y_max) / 2])
             print(f"{split} {sequence} smoothed      : {run_smoother(frames)}")
+            print(f"{split} {sequence} heading       : {run_heading(frames)}")
             for with_camera in (False, True):
                 print(f"{split} {sequence} {'LiDAR + camera' if with_camera else 'LiDAR only    '}: {run(frames, with_camera)}")
     print("projected 3D center minus middle of the 2D box, median pixels (u, v):", np.round(np.median(offsets, axis=0), 1))
