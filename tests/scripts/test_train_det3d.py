@@ -1,0 +1,134 @@
+"""scripts/train_det3d.py without OpenPCDet, CUDA or point clouds."""
+
+from types import SimpleNamespace
+
+import mlflow
+import pytest
+import yaml
+
+from scripts import train_det3d as det3d
+
+
+def _toolkit(monkeypatch, release, cuda=True, nvcc="/usr/local/cuda/bin/nvcc"):
+    monkeypatch.setattr(det3d.torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(det3d.torch.cuda, "get_device_name", lambda i: "T4")
+    monkeypatch.setattr(det3d.torch.version, "cuda", "12.1")
+    monkeypatch.setattr(det3d.shutil, "which", lambda *a, **k: nvcc)
+    out = f"nvcc: NVIDIA (R) Cuda compiler driver\nCuda compilation tools, release {release}, V{release}.1"
+    monkeypatch.setattr(det3d.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out))
+
+
+def test_compiler_must_match_the_cuda_of_torch(monkeypatch):
+    _toolkit(monkeypatch, "12.5")
+    assert det3d.check_toolkit() == "12.5"
+    for kwargs, message in ({"release": "11.8"}, "does not match"), ({"release": "12.1", "nvcc": None}, "no nvcc"), (
+            {"release": "12.1", "cuda": False}, "need a GPU"):  # fmt: skip
+        _toolkit(monkeypatch, **kwargs)
+        with pytest.raises(RuntimeError, match=message):
+            det3d.check_toolkit()
+
+
+def _upstream(root):
+    """The files of OpenPCDet that the script reads or replaces."""
+    (root / "data/kitti/ImageSets").mkdir(parents=True)
+    (root / "data/kitti/ImageSets/test.txt").write_text("999999\n")
+    model = root / "tools" / det3d.MODEL_YAML
+    model.parent.mkdir(parents=True)
+    model.write_text(yaml.safe_dump({
+        "DATA_CONFIG": {"DATA_AUGMENTOR": {"AUG_CONFIG_LIST": [{"NAME": "gt_sampling", "USE_ROAD_PLANE": True}]}},
+        "OPTIMIZATION": {"BATCH_SIZE_PER_GPU": 4, "NUM_EPOCHS": 80},
+    }))  # fmt: skip
+
+
+def test_openpcdet_gets_our_lists_and_no_road_planes(tmp_path):
+    root, kitti = tmp_path / "OpenPCDet", tmp_path / "kitti"
+    _upstream(root)
+    with pytest.raises(FileNotFoundError, match="point clouds"):
+        det3d.lay_out(root, kitti, {"train": ["000000"]})
+    (kitti / "training/velodyne").mkdir(parents=True)
+    det3d.lay_out(root, kitti, {"train": ["000000", "000003"], "val": ["000001"]})
+    assert sorted(p.name for p in (root / "data/kitti/ImageSets").iterdir()) == ["train.txt", "val.txt"]
+    assert (root / "data/kitti/ImageSets/train.txt").read_text() == "000000\n000003\n"
+    assert (root / "data/kitti/training/velodyne").is_dir()
+    config = det3d.write_config(root / "tools")
+    assert yaml.safe_load(config.read_text())["DATA_CONFIG"]["DATA_AUGMENTOR"]["AUG_CONFIG_LIST"][0]["USE_ROAD_PLANE"] is False
+    (root / "tools" / det3d.MODEL_YAML).write_text(config.read_text())
+    with pytest.raises(det3d.openpcdet.PatchError, match="road planes"):
+        det3d.write_config(root / "tools")
+
+
+def test_metrics_are_ap40_in_3d_and_bev_only():
+    values = {f"{c}_{m}/{d}_R40": 1.5 for c in det3d.CLASSES for m in ("3d", "bev", "image", "aos")
+              for d in ("easy", "moderate", "hard")}  # fmt: skip
+    metrics = det3d.metrics_of(values)
+    assert len(metrics) == 18 and metrics["AP40_bev_Cyclist_hard"] == 1.5
+
+
+def _prepare(tmp_path, monkeypatch, fails=False):
+    """The steps of OpenPCDet replaced by the files they leave. -> the commands, filled while the script runs"""
+    kitti = tmp_path / "data/kitti/object"
+    (kitti / "training/velodyne").mkdir(parents=True)
+    (kitti / "ImageSets").mkdir()
+    (kitti / "ImageSets/train.txt").write_text("".join(f"{i:06d}\n" for i in range(100)))
+    (kitti / "ImageSets/val.txt").write_text("".join(f"{i:06d}\n" for i in range(100, 170)))
+    monkeypatch.setenv("APCL_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'mlflow.db'}")
+    monkeypatch.setenv("APCL_MLFLOW_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    monkeypatch.setattr(det3d, "check_toolkit", lambda: "12.1")
+    monkeypatch.setattr(det3d, "clone", _upstream)
+    monkeypatch.setattr(det3d.openpcdet, "apply", lambda root: None)
+    commands = []
+
+    def run(command, cwd, root, hours=None):
+        commands.append(command)
+        if command[0] == "train.py":
+            epochs = command[command.index("--epochs") + 1]
+            output = root / "output/kitti_models/pointpillar_apcl/apcl"
+            (output / "ckpt").mkdir(parents=True)
+            for epoch in {9, 10, int(epochs)} if fails else {int(epochs)}:
+                (output / "ckpt" / f"checkpoint_epoch_{epoch}.pth").write_bytes(b"w")
+            result = output / f"eval/eval_with_train/epoch_{epochs}/val/result.pkl"
+            result.parent.mkdir(parents=True)
+            result.write_bytes(b"r")
+            assert hours == 9.5
+            if fails:
+                raise det3d.subprocess.TimeoutExpired("train.py", 1)
+        return 1.0
+
+    monkeypatch.setattr(det3d, "run", run)
+    monkeypatch.setattr(det3d, "evaluate", lambda root, result: {"AP40_3d_Car_moderate": 0.0})
+    return commands
+
+
+def test_stopped_training_keeps_its_last_checkpoints(tmp_path, monkeypatch):
+    _prepare(tmp_path, monkeypatch, fails=True)
+    with pytest.raises(det3d.subprocess.TimeoutExpired):
+        det3d.main(["--work-dir", str(tmp_path / "work"), "--epochs", "8"])
+    client = mlflow.tracking.MlflowClient(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    (found,) = client.search_runs([client.get_experiment_by_name(det3d.EXPERIMENT).experiment_id])
+    assert found.info.status == "FAILED"
+    # the last two by number: as text, epoch 8 would come after epoch 10
+    assert [a.path for a in client.list_artifacts(found.info.run_id, "weights")] == [
+        "weights/checkpoint_epoch_10.pth", "weights/checkpoint_epoch_9.pth"]
+    assert "result.pkl" in {a.path for a in client.list_artifacts(found.info.run_id)}
+
+
+@pytest.mark.parametrize("smoke", [True, False])
+def test_run_is_logged_with_what_the_rules_require(tmp_path, monkeypatch, smoke):
+    commands = _prepare(tmp_path, monkeypatch)
+    args = ["--work-dir", str(tmp_path / "work")] + (["--smoke"] if smoke else [])
+    assert det3d.main(args) == 0
+
+    client = mlflow.tracking.MlflowClient(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    experiment = client.get_experiment_by_name(det3d.SMOKE_EXPERIMENT if smoke else det3d.EXPERIMENT)
+    (found,) = client.search_runs([experiment.experiment_id])
+    params, tags = found.data.params, found.data.tags
+    assert found.info.status == "FINISHED"
+    assert {"split_hash", "seed", "hardware", "dataset_id", "profile", "model_config_hash"} <= set(params)
+    assert (tags["track"], tags["dataset"], tags["split"], tags["source"]) == ("A", "kitti", "train", "fixture" if smoke else "real")
+    assert (params["train_frames"], params["val_frames"], params["epochs"]) == (("64", "64", "1") if smoke else ("100", "70", "80"))
+    assert found.data.metrics["AP40_3d_Car_moderate"] == 0.0
+    assert {a.path for a in client.list_artifacts(found.info.run_id)} == {
+        "evaluation.json", "pointpillar_apcl.yaml", "result.pkl", "weights"}
+    assert [c[0] for c in commands] == ["build_ops.py", "-c", "-m", "train.py"]
+    assert ("not a result" in tags["eval_protocol"]) is smoke

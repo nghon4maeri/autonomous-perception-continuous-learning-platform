@@ -49,6 +49,8 @@ def link_kitti(root: Path, bundle: Path, data: Path) -> None:
     (target / "training").mkdir(parents=True)
     for name in ("image_2", "label_2", "calib"):
         (target / "training" / name).symlink_to(detection / "training" / name)
+    if (detection / "training" / "velodyne").is_dir():  # only the 3D detector reads the point clouds
+        (target / "training" / "velodyne").symlink_to(detection / "training" / "velodyne")
     (target / "devkit").mkdir()
     (target / "devkit" / "mapping").symlink_to(find(root, "devkit_object/mapping") / "devkit_object" / "mapping")
     (target / "ImageSets").symlink_to(bundle / "inputs" / "ImageSets")
@@ -72,6 +74,37 @@ def verify(data: Path, expected: Mapping[str, str]) -> None:
     print(f"{len(expected)} KITTI files are identical to the local copy", flush=True)
 
 
+def check_velodyne(data: Path, inputs: Path, output: Path, scans: int) -> str:
+    """The point clouds have no local copy to compare with. Their number, names and size (16 bytes a point) are checked,
+    and their hashes are written to the output; with that file among the inputs (--input) a later run compares them.
+    -> the sha256 of that file"""
+    folder = data / "kitti" / "object" / "training" / "velodyne"
+    names = sorted(p.name for p in folder.glob("*.bin"))
+    if names != [f"{i:06d}.bin" for i in range(scans)]:
+        raise SystemExit(f"expected the point clouds 000000.bin to {scans - 1:06d}.bin, found {len(names)} files in {folder}")
+
+    def read(name: str) -> tuple[int, str]:
+        content = (folder / name).read_bytes()
+        return len(content), hashlib.sha256(content).hexdigest()
+
+    with ThreadPoolExecutor(8) as pool:
+        found = dict(zip(names, pool.map(read, names), strict=True))
+    if broken := [n for n, (size, _) in found.items() if not size or size % 16]:
+        raise SystemExit(f"{len(broken)} point clouds are empty or cut off, e.g. {broken[:3]}")
+    hashes = {n: sha256 for n, (_, sha256) in found.items()}
+    manifest = json.dumps(hashes, indent=0)
+    (output / "velodyne_sha256.json").write_text(manifest)
+    known = inputs / "velodyne_sha256.json"
+    if known.exists():
+        expected = json.loads(known.read_text())
+        if differ := sorted(n for n in {*expected, *hashes} if expected.get(n) != hashes.get(n)):
+            raise SystemExit(f"{len(differ)} point clouds differ from the earlier run, e.g. {differ[:3]}")
+        print(f"{len(hashes)} point clouds are identical to those of the earlier run", flush=True)
+    else:
+        print(f"{len(hashes)} point clouds have a valid size; nothing to compare them with yet", flush=True)
+    return hashlib.sha256(manifest.encode()).hexdigest()
+
+
 def get_weights(folder: Path, weights: Mapping[str, Mapping[str, str]]) -> None:
     folder.mkdir(parents=True)
     for name, w in weights.items():
@@ -80,8 +113,9 @@ def get_weights(folder: Path, weights: Mapping[str, Mapping[str, str]]) -> None:
             raise SystemExit(f"{name}.pt is not the expected file")
 
 
-def install(app: Path, venv: Path) -> Path:
-    """The versions of the training image. MLflow is the full package here: the small one cannot create a store."""
+def install(app: Path, venv: Path, lock: str = "train-cu121.txt") -> Path:
+    """The versions of the training image, or of another lock file that has the full MLflow. The full package is needed
+    here: the small one cannot create a store."""
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
     uv = [sys.executable, "-m", "uv"]
     subprocess.run([*uv, "venv", "-q", "--python", "3.12", str(venv)], check=True)
@@ -89,7 +123,9 @@ def install(app: Path, venv: Path) -> Path:
     pip = [*uv, "pip", "install", "-q", "--python", str(python)]
     # The strategy the file was made with: torch comes from the index of PyTorch, everything else from PyPI.
     subprocess.run([*pip, "--index-strategy", "unsafe-best-match", "--require-hashes", "-r",
-                    str(requirements / "train-cu121.txt")], check=True)
+                    str(requirements / lock)], check=True)
+    if lock != "train-cu121.txt":
+        return python
     version = subprocess.run([str(python), "-c", "import mlflow; print(mlflow.__version__)"],
                              check=True, capture_output=True, text=True).stdout.strip()
     subprocess.run([*pip, f"mlflow=={version}", "jsonschema"], check=True)
@@ -157,8 +193,11 @@ def main() -> int:
     link_kitti(INPUT, bundle, data)
     verify(data, json.loads((bundle / "inputs" / "kitti_sha256.json").read_text()))
     get_weights(WORK / "weights", job["weights"])
-    python = install(app, WORK / "venv")
+    manifest = check_velodyne(data, WORK / "inputs", OUTPUT, job["velodyne"]) if "velodyne" in job else None
+    python = install(app, WORK / "venv", job.get("requirements", "train-cu121.txt"))
     env = environment(app, data, store, job["commit"])
+    if manifest:
+        env["APCL_VELODYNE_MANIFEST_SHA256"] = manifest
     subprocess.run([str(python), "-c", "import mlflow; mlflow.search_experiments()"], cwd=app, env=env, check=True)  # tables
     done = threading.Event()
     threading.Thread(target=report_progress, args=(logs, done), daemon=True).start()

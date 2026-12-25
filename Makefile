@@ -13,7 +13,7 @@ TORCH_INDEX := https://download.pytorch.org/whl/cu121
 TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-locked lock lock-ci lock-train test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
+.PHONY: help install install-locked lock lock-ci lock-train lock-det3d test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
 
 help:  ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -50,6 +50,11 @@ lock-train:  ## Regenerate the two lock files of the training image from the ver
 	uv pip compile requirements/pipeline.in -c requirements/dev-cu121.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-strategy unsafe-best-match -o requirements/pipeline.txt
+
+lock-det3d:  ## Regenerate the lock file of the 3D detector's environment (only resolves, installs nothing)
+	uv pip compile requirements/det3d.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+		--only-binary :all: --generate-hashes --index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
+		--index-strategy unsafe-best-match --emit-index-url -o requirements/det3d-cu121.txt
 
 test:  ## Full test suite
 	$(PYTHON) -m pytest tests/

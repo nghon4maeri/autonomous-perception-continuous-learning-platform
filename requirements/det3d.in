@@ -1,0 +1,16 @@
+# The environment of the 3D detector on Kaggle (scripts/train_det3d.py); separate from train.in because OpenPCDet needs
+# numpy 1. Regenerate det3d-cu121.txt with `make lock-det3d`.
+torch==2.5.1+cu121
+torchvision==0.20.1+cu121
+numpy==1.26.4
+spconv-cu121==2.3.8
+numba
+numba-cuda[cu12]
+easydict
+pyyaml
+scikit-image
+scipy
+tensorboardX
+tqdm
+mlflow==3.18.2
+jsonschema

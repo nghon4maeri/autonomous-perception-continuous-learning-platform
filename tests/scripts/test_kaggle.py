@@ -228,3 +228,86 @@ def test_push_is_public_and_waits_for_the_dataset(tmp_path, pushed):
 def test_push_starts_no_notebook_without_its_own_dataset(pushed, states, message):
     with pytest.raises(RuntimeError, match=message):
         pushed(*states)
+
+
+DET3D = "scripts/train_det3d.py --work-dir {work} --smoke"
+
+
+def test_det3d_job_has_its_own_environment_hashes_calib_and_needs_no_weights(kitti, monkeypatch):
+    monkeypatch.setattr(job, "CODE", ("src/common", "requirements/train-cu121.txt"))
+    earlier = kitti / "velodyne_sha256.json"
+    earlier.write_text("{}")
+    out = job.build("d", [[DET3D], []], [earlier], [], kitti / "data/weights")
+    content = json.loads((out / "bundle/job.json").read_text())
+    assert content["requirements"] == "det3d-cu121.txt" and content["velodyne"] == 7481 and content["weights"] == {}
+    assert "kitti/object/training/calib/000001.txt" in json.loads((out / "bundle/inputs/kitti_sha256.json").read_text())
+    assert (out / "bundle/inputs/velodyne_sha256.json").exists()
+
+
+def test_det3d_does_not_share_a_job_with_the_image_trainings(kitti):
+    with pytest.raises(ValueError, match="job of its own"):
+        job.build("m", [[DET3D], [TRAIN]], [], [], kitti)
+
+
+def test_det3d_job_publishes_its_script_and_lock_file():
+    assert {job.DET3D, f"requirements/{job.DET3D_REQUIREMENTS}"} <= set(job.CODE)
+    assert all((job.REPO_ROOT / p).exists() for p in job.CODE)
+
+
+def test_2d_job_without_weights_is_refused(kitti, monkeypatch):
+    monkeypatch.setattr(job, "git", lambda *a: "")
+    with pytest.raises(ValueError, match="--weights"):
+        job.build("t", [["scripts/train_teacher.py"]], [], [], kitti / "data/weights")
+
+
+def test_weights_are_optional_on_the_command_line(monkeypatch):
+    seen = []
+    monkeypatch.setattr(job, "build", lambda *a: seen.append(a) or "out")
+    assert job.main(["build", "--name", "d", "--gpu0", DET3D, "--weights-dir", "x"]) == 0
+    assert seen[0][3] == []
+
+
+def test_point_clouds_are_linked_when_the_dataset_has_them(mounted, tmp_path):
+    scan = entry.find(mounted, "training/image_2") / "training" / "velodyne" / "000000.bin"
+    scan.parent.mkdir()
+    scan.write_bytes(b"\0" * 16)
+    entry.link_kitti(mounted, entry.find(mounted, "job.json"), tmp_path / "data")
+    assert (tmp_path / "data/kitti/object/training/velodyne/000000.bin").is_file()
+
+
+def test_point_clouds_are_counted_recorded_and_compared_with_an_earlier_run(tmp_path):
+    scans = tmp_path / "data/kitti/object/training/velodyne"
+    inputs, output = tmp_path / "inputs", tmp_path / "output"
+    for folder in (scans, inputs, output):
+        folder.mkdir(parents=True)
+    for i in range(2):
+        (scans / f"{i:06d}.bin").write_bytes(bytes([i]) * 32)
+
+    def check(n=2):
+        return entry.check_velodyne(tmp_path / "data", inputs, output, n)
+
+    digest = check()
+    manifest = (output / "velodyne_sha256.json").read_bytes()
+    assert digest == hashlib.sha256(manifest).hexdigest()
+    assert json.loads(manifest)["000001.bin"] == hashlib.sha256(b"\1" * 32).hexdigest()
+    (inputs / "velodyne_sha256.json").write_bytes(manifest)
+    assert check() == digest
+    (scans / "000001.bin").write_bytes(b"\2" * 32)
+    with pytest.raises(SystemExit, match="1 point clouds differ"):
+        check()
+    (scans / "000001.bin").write_bytes(b"\2" * 30)
+    with pytest.raises(SystemExit, match="cut off"):
+        check()
+    with pytest.raises(SystemExit, match="found 2"):
+        check(3)
+
+
+def test_det3d_environment_is_its_lock_file_alone(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(entry.subprocess, "run", lambda c, **k: calls.append(c) or SimpleNamespace(stdout=""))
+    entry.install(tmp_path, tmp_path / "venv", job.DET3D_REQUIREMENTS)
+    assert "--require-hashes" in calls[-1] and calls[-1][-1].endswith("det3d-cu121.txt")
+    text = (job.REPO_ROOT / "requirements" / job.DET3D_REQUIREMENTS).read_text()
+    assert text.split("--index-strategy ")[1].split()[0] == calls[-1][calls[-1].index("--index-strategy") + 1]
+    assert {"numpy==1.26.4", "torch==2.5.1+cu121", "mlflow==3.18.2", "spconv-cu121==2.3.8"} <= {
+        line.split(" ")[0] for line in text.splitlines()}

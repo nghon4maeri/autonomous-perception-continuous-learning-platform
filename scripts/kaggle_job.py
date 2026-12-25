@@ -35,7 +35,8 @@ if str(REPO_ROOT) not in sys.path:
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 
 CODE = ("src", "datasets/adapters", "configs/detection", "configs/training", "schemas/kafka", "scripts/train_detection.py",
-        "scripts/train_teacher.py", "requirements/train-cu121.txt")
+        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt")
+DET3D, DET3D_REQUIREMENTS, DET3D_SCANS = "scripts/train_det3d.py", "det3d-cu121.txt", 7481  # its own environment and data
 KITTI = ("garymk/kitti-3d-object-detection-dataset", "leducnhuan/kitti-tracking")  # object benchmark with devkit, tracking
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/{}.pt"
 MAX_HOURS = 11
@@ -67,10 +68,10 @@ def user() -> str:
     raise RuntimeError("the Kaggle CLI is not logged in")
 
 
-def kitti_hashes(frames: list[str]) -> dict[str, str]:
+def kitti_hashes(frames: list[str], calib: bool = False) -> dict[str, str]:
     """Path below the data root -> sha256, for the whole object training set and the given tracking frames."""
     detection, tracking = resolve_dataset_root("kitti"), resolve_dataset_root("kitti_tracking")
-    files = {f"kitti/object/{p.relative_to(detection)}": p for folder in ("training/image_2", "training/label_2", "devkit/mapping")
+    files = {f"kitti/object/{p.relative_to(detection)}": p for folder in ("training/image_2", "training/label_2", "devkit/mapping", *(["training/calib"] if calib else []))
              for p in sorted((detection / folder).glob("*.*"))
              if folder != "devkit/mapping" or p.name in ("train_mapping.txt", "train_rand.txt")}
     files |= {f"kitti/tracking/{f}": tracking / f for f in frames}
@@ -104,6 +105,12 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
     if changed := git("status", "--porcelain", "--", *CODE, "scripts/kaggle_entry.py"):
         raise ValueError(f"commit these files first, the notebook must run a known version:\n{changed}")
     commands = [[check_command(c) for c in q] for q in queues if q]
+    scripts = {c[0] == DET3D for q in commands for c in q}
+    if len(scripts) > 1:
+        raise ValueError(f"{DET3D} needs its own environment: give it a job of its own")
+    det3d = scripts == {True}
+    if not weights and not det3d:
+        raise ValueError("name the --weights the 2D trainings start from")
     out = folder_of(name)
     if out.exists():
         raise ValueError(f"{out} exists; use another --name")
@@ -119,10 +126,12 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
         shutil.copy(resolve_dataset_root("kitti") / "ImageSets" / f"{split}.txt", bundle / "inputs" / "ImageSets")
     for p in inputs:
         shutil.copy(p, bundle / "inputs")
-    (bundle / "inputs" / "kitti_sha256.json").write_text(json.dumps(kitti_hashes(frames_of(inputs)), indent=0))
+    (bundle / "inputs" / "kitti_sha256.json").write_text(json.dumps(kitti_hashes(frames_of(inputs), calib=det3d), indent=0))
     job = {"commit": git("rev-parse", "HEAD"), "queues": commands,
            "weights": {w: {"url": WEIGHTS_URL.format(w), "sha256": hashlib.sha256((weights_dir / f"{w}.pt").read_bytes()).hexdigest()}
                        for w in weights}}
+    if det3d:  # the point clouds have no local copy: the notebook counts them and records their hashes
+        job |= {"requirements": DET3D_REQUIREMENTS, "velodyne": DET3D_SCANS}
     (bundle / "job.json").write_text(json.dumps(job, indent=1))
     shutil.copy(REPO_ROOT / "scripts" / "kaggle_entry.py", notebook)
     return out
@@ -191,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gpu0", action="append", default=[], metavar="COMMAND", help="script with its arguments; repeat to queue more")
     p.add_argument("--gpu1", action="append", default=[], metavar="COMMAND")
     p.add_argument("--input", nargs="*", default=[], type=Path, help="files for {inputs}, e.g. a flywheel manifest")
-    p.add_argument("--weights", nargs="+", required=True, help="Ultralytics models, e.g. yolo11m")
+    p.add_argument("--weights", nargs="*", default=[], help="Ultralytics models, e.g. yolo11m; not needed for the 3D detector")
     p.add_argument("--weights-dir", type=Path, default=None, help="local copies, for their hash (default: $APCL_DATA_ROOT/weights)")
     args = ap.parse_args(argv)
     try:
