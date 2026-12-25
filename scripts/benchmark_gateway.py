@@ -38,6 +38,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from src.platform.serving.auth import authorize  # noqa: E402
+
 EXPERIMENT = "apcl/track-c/kitti-gateway-latency"
 _RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
 
@@ -81,7 +83,7 @@ def http_post(url: str, sequence_id: str, timeout: float = 10.0) -> Callable[[Pa
         req = urllib.request.Request(f"{base}/v1/detect?{q}", data=path.read_bytes(),
                                      method="POST", headers={"Content-Type": "image/png"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(authorize(req), timeout=timeout) as resp:
                 return int(resp.status), json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             return int(exc.code), {}

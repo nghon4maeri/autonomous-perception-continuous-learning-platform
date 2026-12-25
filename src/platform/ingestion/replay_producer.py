@@ -63,6 +63,7 @@ from datasets.adapters.schema import CoordinateFrame, SensorFrame
 from datasets.adapters.uri import uri_to_local_path
 from datasets.adapters.validation import validate_sensor_frame
 
+from ..serving.auth import authorize
 from .kafka_producer import TOPICS
 from .schemas import MessageSchemaError, build_camera_message, build_lidar_message, validate_message
 
@@ -349,7 +350,7 @@ class GatewayClient:
             },
         )
         try:
-            with self._open(req, timeout=self.timeout) as resp:
+            with self._open(authorize(req), timeout=self.timeout) as resp:
                 ok = 200 <= int(resp.status) < 300
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.warning("gateway POST failed for %s/%s: %s", sequence_id, frame_id, exc)

@@ -73,3 +73,18 @@ def test_cli_rejects_bad_run_id(tmp_path, bad):
     rc = _load().main(["--images", str(tmp_path), "--onnx", str(tmp_path / "m.onnx"),
                        "--detector-run-id", bad, "--mlflow-uri", "sqlite:///x.db"])
     assert rc == 2
+
+
+def test_http_post_sends_the_configured_token(tmp_path, monkeypatch):
+    mod = _load()
+    monkeypatch.delenv("APCL_GATEWAY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("APCL_GATEWAY_TOKEN", "a-test-token-0123456789")
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(req.get_header("Authorization"))
+        raise OSError("not sent")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", urlopen)
+    assert mod.http_post("http://gw", "s")(_images(tmp_path, 1)[0], "f") == (0, {})
+    assert seen == ["Bearer a-test-token-0123456789"]

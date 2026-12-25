@@ -11,6 +11,10 @@ Endpoints
   (or ``{request_id, error}``). Frame ids are a per-connection counter.
 - ``GET /healthz``, ``GET /metrics`` (Prometheus, ``src/platform/observability/metrics.py``).
 
+With ``token`` every other path needs ``Authorization: Bearer <token>`` (401, WebSocket handshake
+refused); with ``rate_limiter`` each client gets 429 + ``Retry-After`` when over its limit (each
+WebSocket message counts). Both are in ``src/platform/serving/auth.py``.
+
 Logging
 --------------------
 Every request enqueues one ``apcl.inference.logs`` message (and, on success, one
@@ -57,6 +61,7 @@ from src.platform.ingestion.schemas import (
     build_inference_message,
 )
 from src.platform.observability.metrics import InferenceMetrics
+from src.platform.serving.auth import Guard, RateLimiter, client_key
 
 logger = logging.getLogger(__name__)
 
@@ -191,8 +196,14 @@ def create_app(
     image_store: ImageStore | None = None,
     sample_rate: float = 0.0,
     start_worker: bool = False,
+    token: str | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
-    """Build the gateway app. ``start_worker`` runs ``log_queue`` for the app's lifetime."""
+    """Build the gateway app. ``start_worker`` runs ``log_queue`` for the app's lifetime.
+
+    ``token=None`` means no authentication: whoever opens the port decides if that is safe
+    (``scripts/serve_gateway.py`` allows it on a loopback address only).
+    """
     if not 0.0 <= sample_rate <= 1.0:
         raise ValueError(f"sample_rate must be in [0, 1], got {sample_rate}")
 
@@ -207,6 +218,7 @@ def create_app(
                 log_queue.stop()
 
     app = FastAPI(title="APCL gateway", lifespan=lifespan)
+    app.add_middleware(Guard, token=token, limiter=rate_limiter)
 
     def _uploader(data: bytes, rid: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
         def finalize(payload: dict[str, Any]) -> dict[str, Any]:
@@ -301,6 +313,12 @@ def create_app(
         try:
             while True:
                 data = await ws.receive_bytes()
+                wait = rate_limiter.acquire(client_key(ws.scope)) if rate_limiter else 0
+                if wait:
+                    await ws.send_json(
+                        {"request_id": None, "error": "rate limited", "retry_after": wait}
+                    )
+                    continue
                 if len(data) > MAX_IMAGE_BYTES:
                     await ws.send_json({"request_id": None, "error": "image too large"})
                     continue

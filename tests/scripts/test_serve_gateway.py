@@ -59,3 +59,46 @@ def test_build_app_end_to_end_with_fake_session():
 def test_cli_requires_existing_onnx(tmp_path, capsys):
     assert _load().main(["--onnx", str(tmp_path / "missing.onnx")]) == 2
     assert "not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [["--host", "0.0.0.0"], ["--forwarded-allow-ips", "10.0.0.1"]])
+def test_cli_refuses_to_be_reachable_without_a_token(extra, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("APCL_GATEWAY_TOKEN", raising=False)
+    monkeypatch.delenv("APCL_GATEWAY_TOKEN_FILE", raising=False)
+    onnx = tmp_path / "m.onnx"
+    onnx.write_bytes(b"x")
+    assert _load().main(["--onnx", str(onnx), *extra]) == 2
+    assert "APCL_GATEWAY_TOKEN" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("host", "token", "proxies"),
+    [("127.0.0.1", None, None), ("localhost", None, None),
+     ("0.0.0.0", "a-test-token-0123456789", "10.0.0.1")],
+)
+def test_cli_starts_and_trusts_forwarded_headers_only_when_told(
+    host, token, proxies, tmp_path, monkeypatch
+):
+    import uvicorn
+
+    mod = _load()
+    monkeypatch.delenv("APCL_GATEWAY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("APCL_GATEWAY_TOKEN", token or "")
+    built, ran = {}, {}
+
+    class Publisher:
+        _sess = type("S", (), {"get_providers": lambda self: []})()
+
+        def _ensure_session(self):
+            pass
+
+    monkeypatch.setattr(mod, "build_app", lambda **kw: (built.update(kw) or "app", Publisher()))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.update(kw))
+    onnx = tmp_path / "m.onnx"
+    onnx.write_bytes(b"x")
+    argv = ["--onnx", str(onnx), "--host", host]
+    if proxies:
+        argv += ["--forwarded-allow-ips", proxies]
+    assert mod.main(argv) == 0
+    assert built["token"] == token and built["rate_limiter"].rate == 100
+    assert ran["proxy_headers"] is bool(proxies) and ran["forwarded_allow_ips"] == proxies

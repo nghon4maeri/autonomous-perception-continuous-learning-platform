@@ -224,3 +224,19 @@ def test_request_id_dedup_across_runs_and_redelivery(rp, tmp_path):
     assert res.rows == 1 and res.duplicates == 1
     mon.process_batch([_rec(1, _log(rid_a)), _rec(2, _log(rid_b))])  # redelivery + run B
     assert sorted(read_logs(store)["request_id"]) == sorted([rid_a, rid_b])
+
+
+def test_gateway_client_sends_the_configured_token(rp, tmp_path, monkeypatch):
+    monkeypatch.delenv("APCL_GATEWAY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("APCL_GATEWAY_TOKEN", "a-test-token-0123456789")
+    img = tmp_path / "a.png"
+    img.write_bytes(b"x")
+    seen = []
+
+    def opener(req, timeout):
+        seen.append(req.get_header("Authorization"))
+        return _Resp(200)
+
+    client = rp.GatewayClient("http://gw:8080", opener=opener)
+    client.post_frame(sequence_id="s", frame_id="f", camera_id="c", timestamp=0.0, image_path=img)
+    assert seen == ["Bearer a-test-token-0123456789"]
