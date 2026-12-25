@@ -1,0 +1,12 @@
+# What the gateway image needs (configs/docker/gateway.Dockerfile). Versions come from ci-cpu.txt; `make lock-gateway`.
+confluent-kafka
+fastapi
+jsonschema
+numpy
+onnxruntime
+opencv-python-headless==4.11.0.86  # the version of opencv-python in ci-cpu.txt, without the window code
+prometheus-client
+pydantic
+websockets  # uvicorn answers 404 on /v1/ws without it
+pyyaml
+uvicorn

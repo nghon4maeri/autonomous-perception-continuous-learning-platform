@@ -125,17 +125,15 @@ class InferencePublisher:
             if not self._declared_checked:
                 self._check_declared_shape()
             return
-        try:
-            import onnxruntime as ort
-            import torch
-        except ImportError as exc:
-            raise ImportError("onnxruntime and torch are required") from exc
+        import onnxruntime as ort
 
-        cuda_available = torch.cuda.is_available()
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if cuda_available else ["CPUExecutionProvider"]
+        installed = ort.get_available_providers()
+        providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in installed]
+        if "CUDAExecutionProvider" in providers:
+            ort.preload_dlls()  # finds the CUDA libraries that pip installed
         self._sess = ort.InferenceSession(str(self.onnx_path), providers=providers)
         self._input_name = self._sess.get_inputs()[0].name
-        logger.info("ONNX session loaded: %s (providers: %s)", self.onnx_path, providers)
+        logger.info("ONNX session loaded: %s (providers: %s)", self.onnx_path, self._sess.get_providers())
         self._check_declared_shape()
 
     def load_image(self, frame: SensorFrame) -> np.ndarray | None:

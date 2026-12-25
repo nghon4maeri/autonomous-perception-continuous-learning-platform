@@ -32,7 +32,7 @@ dependencies = [
     # ONNX export path (src/perception/detection/exporter.py: opset 17 + simplify)
     "onnx>=1.17",
     "onnxsim>=0.4",
-    "onnxruntime>=1.20",
+    "onnxruntime>=1.21",
 ]
 
 [project.optional-dependencies]
@@ -52,9 +52,10 @@ eval = [
 ]
 # Model serving (Plan 7). onnxruntime-gpu replaces onnxruntime only on CUDA hosts.
 serve = [
-    "onnxruntime>=1.20",
+    "onnxruntime>=1.21",
     "fastapi>=0.115",
     "uvicorn>=0.32",
+    "websockets>=13",  # /v1/ws; uvicorn does not bring it
     "prometheus-client>=0.21",
 ]
 # Drift monitoring (Plan 7d). Evidently changes import paths between major versions → pinned.

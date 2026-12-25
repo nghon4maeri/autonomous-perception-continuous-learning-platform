@@ -1,0 +1,18 @@
+# Only what the image needs may enter the build: the image is public.
+*
+!requirements/gateway.txt
+!configs/docker/opencv_without_ffmpeg.py
+!src/common/*.py
+!src/*.py
+!src/perception/*.py
+!src/perception/detection/__init__.py
+!src/perception/detection/data_adapter.py
+!src/perception/detection/inference_publisher.py
+!src/platform/*.py
+!src/platform/ingestion/*.py
+!src/platform/observability/*.py
+!src/platform/serving/*.py
+!datasets/adapters/*.py
+!datasets/adapters/kitti/*.py
+!schemas/kafka/*.json
+!scripts/serve_gateway.py
