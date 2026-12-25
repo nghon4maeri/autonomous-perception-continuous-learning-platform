@@ -66,13 +66,13 @@ def _latency(p99, experiment=gc.LATENCY_EXPERIMENT, tags=None, **params):
 def test_measured_latency_is_judged_per_seed(env):
     baseline, candidate = _runs(env)  # candidates: seed 43, seed 42
     fast = _latency(12.0, tags={"evaluated_run": candidate[1]})
-    _latency(50.5, tags={"evaluated_run": candidate[0]})
+    _latency(20.5, tags={"evaluated_run": candidate[0]})
     result = gc.decide(baseline, candidate, env)
     assert result["reasons"] == [
-        "seed 43: p99 latency 50.50 ms is not within the budget of 50.0 ms", "CARLA scenario: not_run"]
+        "seed 43: p99 latency 20.50 ms is not within the budget of 20.0 ms", "CARLA scenario: not_run"]
     assert result["latency"]["seeds"]["42"] == {"run": fast, "p99_ms": 12.0}
     metrics = mlflow.get_run(result["run_id"]).data.metrics
-    assert (metrics["latency_p99_ms_seed42"], metrics["latency_p99_ms_seed43"]) == (12.0, 50.5)
+    assert (metrics["latency_p99_ms_seed42"], metrics["latency_p99_ms_seed43"]) == (12.0, 20.5)
 
 
 def test_newest_usable_latency_counts(env):

@@ -41,9 +41,9 @@ from src.platform.training import gate  # noqa: E402
 EXPERIMENT = "apcl/track-c/kitti-retraining"
 EVAL_EXPERIMENT = "apcl/track-a/kitti-detection-eval"
 LATENCY_EXPERIMENT = "apcl/track-a/kitti-latency"
-# Budget of one frame, encoded image to boxes, on this GPU (owner, 2026-12-25). It finds a model that is far too slow for
-# the camera, not one that is a little slower than the baseline.
-P99_BUDGET_MS = 50.0
+# Budget of one frame, encoded image to boxes, on this GPU (owner, 2026-12-25). YOLO11n needs 11 ms on the laptop and 14 ms
+# in the training pod, so a model that is only a little slower still passes.
+P99_BUDGET_MS = 20.0
 LATENCY_GPU = "NVIDIA GeForce RTX 4060 Laptop GPU"
 
 
