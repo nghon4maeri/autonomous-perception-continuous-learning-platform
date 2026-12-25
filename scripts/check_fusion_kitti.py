@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from datasets.adapters.kitti.adapter import KITTITrackingAdapter  # noqa: E402
+from datasets.adapters.kitti.boxes import kitti_box_to_ego  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 from datasets.adapters.schema import BoundingBox3D  # noqa: E402
 from src.common.types import CoordinateFrame, Detection  # noqa: E402
@@ -32,12 +33,13 @@ RATE_HZ, LIDAR_NOISE_M, CAMERA_NOISE_PX, NEAR_M = 10, 0.2, 5.0, 1.0
 
 def load(adapter: KITTITrackingAdapter, sequence: str) -> list[tuple[Camera, list]]:
     """Per frame the camera, and (annotation, center in the ego frame) of every object."""
-    frames = []
+    frames, calib = [], adapter.get_calibration(sequence)
     for frame in adapter.iter_frames(sequence):
         camera = Camera.from_frame(next(iter(frame.cameras.values())))
         objects = [a for a in frame.annotations if a.bbox_3d is not None and a.class_name in CLASSES]
-        centers = [camera.to_ego @ [a.bbox_3d.center_x, a.bbox_3d.center_y, a.bbox_3d.center_z, 1] for a in objects]
-        frames.append((camera, [(a, c[:3]) for a, c in zip(objects, centers, strict=True)]))
+        boxes = [kitti_box_to_ego(a.bbox_3d, calib) for a in objects]
+        centers = [np.array([b.center_x, b.center_y, b.center_z]) for b in boxes]
+        frames.append((camera, list(zip(objects, centers, strict=True))))
     return frames
 
 
