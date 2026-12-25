@@ -181,6 +181,19 @@ def test_training_script_starts_without_packages_the_image_lacks():
     subprocess.run([sys.executable, "-c", code], cwd=REPO, check=True, timeout=60)
 
 
+def test_select_and_gate_steps_do_not_load_pytorch():
+    """They run in small pods; PyTorch alone takes about 330 MiB."""
+    code = "import sys, scripts.gate_candidate, scripts.select_hard_cases; assert 'torch' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], cwd=REPO, check=True, timeout=60)
+
+
+def test_latency_measurement_finds_its_packages_in_the_image():
+    code = "import sys; sys.modules.update(dict.fromkeys(['onnxruntime', 'confluent_kafka']));"
+    code += "import src.perception.detection.inference_publisher"
+    subprocess.run([sys.executable, "-c", code], cwd=REPO, check=True, timeout=60)
+    assert "jsonschema" in (REPO / "requirements" / "pipeline.in").read_text().splitlines()
+
+
 def test_ddp_workers_may_only_talk_to_each_other():
     runtime = _doc("runtime-ddp.yaml", "TrainingRuntime")
     policy = _doc("runtime-ddp.yaml", "AuthorizationPolicy")["spec"]

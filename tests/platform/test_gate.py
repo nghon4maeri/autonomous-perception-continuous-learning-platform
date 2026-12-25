@@ -34,7 +34,7 @@ def _judge(pairs):
 
 def test_clear_gain_on_two_seeds_is_eligible():
     assert _judge(_pairs()) == []
-    assert gate.release_failures(12.0, 15.04, "passed") == []
+    assert gate.release_failures({"42": 12.0, "43": 50.0}, 50.0, "passed") == []
 
 
 def test_equal_models_are_refused_for_gain_and_interval():
@@ -140,9 +140,14 @@ def test_frame_without_a_drive_is_an_error():
 
 
 @pytest.mark.parametrize("p99, carla, word", [
-    (None, "passed", "not measured"), (15.05, "passed", "over the budget"), (0.0, "passed", "over the budget"),
-    (float("nan"), "passed", "over the budget"), (12.0, "not_run", "not_run"), (12.0, "failed", "failed"),
+    (None, "passed", "not measured"), (50.01, "passed", "not within the budget"), (0.0, "passed", "not within the budget"),
+    (float("nan"), "passed", "not within the budget"), (12.0, "not_run", "not_run"), (12.0, "failed", "failed"),
 ])
 def test_release_conditions(p99, carla, word):
-    reasons = gate.release_failures(p99, 15.04, carla)
+    reasons = gate.release_failures({"42": 12.0, "43": p99}, 50.0, carla)
     assert len(reasons) == 1 and word in reasons[0]
+    assert carla != "passed" or reasons[0].startswith("seed 43")
+
+
+def test_no_latency_at_all_is_refused():
+    assert gate.release_failures({}, 50.0, "passed") == ["latency not measured"]

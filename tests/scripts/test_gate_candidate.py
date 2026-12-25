@@ -16,7 +16,7 @@ def env(tmp_path, monkeypatch):
     uri = f"sqlite:///{tmp_path / 'm.db'}"
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
     mlflow.set_tracking_uri(uri)
-    for name in (gc.EXPERIMENT, gc.EVAL_EXPERIMENT, "apcl/track-a/kitti-trainjob"):
+    for name in (gc.EXPERIMENT, gc.EVAL_EXPERIMENT, gc.LATENCY_EXPERIMENT, "apcl/track-a/kitti-trainjob"):
         mlflow.create_experiment(name, artifact_location=(tmp_path / "art" / name.replace("/", "_")).as_uri())
     monkeypatch.setattr(gc, "load_object_drive_map", lambda *a: DRIVES)
     interval = gate.gain_interval
@@ -43,13 +43,55 @@ def _runs(tmp_path, base=0.5, cand=0.8):
 def test_better_model_is_still_rejected_without_latency_and_carla(env):
     result = gc.decide(*_runs(env), env)
     assert result["decision"] == "rejected"
-    assert result["reasons"] == ["latency not measured", "CARLA scenario: not_run"]
+    assert result["reasons"] == [
+        "seed 42: latency not measured", "seed 43: latency not measured", "CARLA scenario: not_run"]
     run = mlflow.get_run(result["run_id"])
     assert run.data.tags["decision"] == "rejected" and run.data.tags["split"] == "val"
     assert "promotion" not in run.data.tags
     assert run.data.metrics["gain_pp_ci_low"] > 0 and run.data.params["seeds"] == "42,43"
     saved = json.loads(mlflow.artifacts.load_text(f"{run.info.artifact_uri}/gate.json"))
     assert saved["reasons"] == result["reasons"] and [p["seed"] for p in saved["pairs"]] == ["42", "43"]
+
+
+def _latency(p99, experiment=gc.LATENCY_EXPERIMENT, tags=None, **params):
+    """``_model`` gives every training run the value "x" for val_split_hash and train_imgsz."""
+    exp = mlflow.get_experiment_by_name(experiment)
+    usable = {"latency_protocol": gc.LATENCY_PROTOCOL, "latency_gpu": gc.LATENCY_GPU, "latency_imgsz": "x", "split_hash": "x"}
+    with mlflow.start_run(experiment_id=exp.experiment_id, tags={"source": "real"} | (tags or {})) as run:
+        mlflow.log_params(usable | params)
+        mlflow.log_metric("latency_p99_ms", p99)
+    return run.info.run_id
+
+
+def test_measured_latency_is_judged_per_seed(env):
+    baseline, candidate = _runs(env)  # candidates: seed 43, seed 42
+    fast = _latency(12.0, tags={"evaluated_run": candidate[1]})
+    _latency(50.5, tags={"evaluated_run": candidate[0]})
+    result = gc.decide(baseline, candidate, env)
+    assert result["reasons"] == [
+        "seed 43: p99 latency 50.50 ms is not within the budget of 50.0 ms", "CARLA scenario: not_run"]
+    assert result["latency"]["seeds"]["42"] == {"run": fast, "p99_ms": 12.0}
+    metrics = mlflow.get_run(result["run_id"]).data.metrics
+    assert (metrics["latency_p99_ms_seed42"], metrics["latency_p99_ms_seed43"]) == (12.0, 50.5)
+
+
+def test_newest_usable_latency_counts(env):
+    training = _latency(  # measured at the end of the training
+        11.0, "apcl/track-a/kitti-trainjob", split_hash="train split", val_split_hash="x", train_imgsz="x")
+    assert gc.latency_of(training) == (training, 11.0)
+    link = {"evaluated_run": training}
+    _latency(60.0, tags=link)
+    newest = _latency(12.0, tags=link)
+    _latency(1.0, tags=link | {"archived": "true"})
+    _latency(1.0, tags=link, latency_protocol="forward pass only")
+    _latency(1.0, tags=link, latency_gpu="A100")
+    _latency(1.0, tags=link, latency_imgsz="320")
+    _latency(1.0, tags=link, split_hash="other images")
+    _latency(1.0, tags=link | {"source": "fixture"})
+    _latency(1.0, tags={"evaluated_run": "another run"})
+    failed = _latency(1.0, tags=link)
+    mlflow.MlflowClient().set_terminated(failed, "FAILED")
+    assert gc.latency_of(training) == (newest, 12.0)
 
 
 def test_equal_model_is_rejected_for_quality(env):

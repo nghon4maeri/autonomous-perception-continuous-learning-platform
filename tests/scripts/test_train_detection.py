@@ -84,6 +84,8 @@ def test_trains_both_models_sequentially_with_hashes_and_weights(tmp_path, kitti
     assert c["extra_params"] == {"epochs": 3}
     assert Path(c["config_path"]).name == "yolov8n_kitti.yaml"
     assert Path(c["dataset_yaml"]).is_file()
+    val = (kitti / "ImageSets" / "val.txt").read_text().split()
+    assert [p.stem for p in c["latency_images"]] == val and all(p.is_file() for p in c["latency_images"])
     out = capsys.readouterr().out
     assert "run_id=rid-yolov8n" in out and "val_mAP50=0.5000" in out and "duration=3s" in out
 

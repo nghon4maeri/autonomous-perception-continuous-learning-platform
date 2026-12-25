@@ -122,6 +122,25 @@ def test_per_image_validation_results_are_logged(env):
     assert ValStats.load(Path(path)).images.tolist() == ["000003", "000007"]
 
 
+@pytest.mark.parametrize("error", [None, RuntimeError("CUDA out of memory")])
+def test_latency_of_the_best_weights_is_measured_and_cannot_lose_the_training(env, monkeypatch, error):
+    tmp_path, cfg = env
+    calls = []
+
+    def fake(weights, images, imgsz):
+        calls.append((weights.name, images, imgsz, mlflow.active_run().info.run_id))
+        if error:
+            raise error
+
+    monkeypatch.setattr(trainer_mod.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(trainer_mod.torch.cuda, "get_device_name", lambda _i: "gpu")
+    monkeypatch.setattr(trainer_mod, "log_latency", fake)
+    images = [tmp_path / "a.png"]
+    run = _run(_train(tmp_path, cfg, latency_images=images))
+    assert run.info.status == "FINISHED"
+    assert calls == [("best.pt", images, int(run.data.params["train_imgsz"]), run.info.run_id)]
+
+
 def test_config_model_mismatch_rejected(env):
     tmp_path, cfg = env
     with pytest.raises(ValueError, match="yolo11n"):

@@ -163,6 +163,12 @@ def split_hashes(kitti_root: Path, profile: str) -> tuple[str, str, dict[str, in
     return hashes["train"], hashes["val"], counts
 
 
+def val_images(kitti_root: Path) -> list[Path]:
+    """The images of the official val split."""
+    frames = KITTIDetectionAdapter(root=kitti_root, split="val", profile="local-gpu").list_sequences()
+    return [kitti_root / "training" / "image_2" / f"{frame}.png" for frame in frames]
+
+
 def dataset_stats(yolo_out: Path) -> dict[str, dict[str, int]]:
     """Per split: labels, resolvable images (symlinks followed), broken image links."""
     stats: dict[str, dict[str, int]] = {}
@@ -377,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
                 weights=weights[m],
                 tags=tags,
                 data_params=data_params,
+                latency_images=val_images(kitti_root),
             )
         except Exception as exc:  # noqa: BLE001 - report, continue to next model
             log.exception("training %s failed", m)

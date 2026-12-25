@@ -131,13 +131,14 @@ def quality_failures(pairs: Sequence[tuple[Scored, Scored]], interval: Interval 
     return out
 
 
-def release_failures(p99_ms: float | None, budget_ms: float, carla: str) -> list[str]:
-    """``carla``: ``passed``, ``failed`` or ``not_run``."""
-    out = []
-    if p99_ms is None:
-        out.append("latency not measured")
-    elif not 0 < p99_ms <= budget_ms:
-        out.append(f"p99 latency {p99_ms} ms is over the budget of {budget_ms} ms")
+def release_failures(p99_ms: Mapping[str, float | None], budget_ms: float, carla: str) -> list[str]:
+    """``p99_ms``: per seed, None when not measured. ``carla``: ``passed``, ``failed`` or ``not_run``."""
+    out = [] if p99_ms else ["latency not measured"]
+    for seed, p99 in p99_ms.items():
+        if p99 is None:
+            out.append(f"seed {seed}: latency not measured")
+        elif not 0 < p99 <= budget_ms:
+            out.append(f"seed {seed}: p99 latency {p99:.2f} ms is not within the budget of {budget_ms} ms")
     if carla != "passed":
         out.append(f"CARLA scenario: {carla}")
     return out

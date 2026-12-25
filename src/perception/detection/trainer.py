@@ -27,7 +27,7 @@ import os
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +40,7 @@ import yaml
 
 from src.common.val_stats import ARTIFACT as VAL_STATS_ARTIFACT
 from src.common.val_stats import ValStatsRecorder
+from src.perception.detection.latency import log_latency
 from src.platform.tracking.mlflow_helpers import (
     _hardware_string,
     hash_config_file,
@@ -256,8 +257,10 @@ class YOLOTrainer:
         weights: str | Path | None = None,
         tags: dict[str, str] | None = None,
         data_params: dict[str, str] | None = None,
+        latency_images: Sequence[Path] | None = None,
     ) -> TrainResult:
-        """``data_params``: extra MLflow params that identify the training data (label hashes)."""
+        """``data_params``: extra MLflow params that identify the training data (label hashes).
+        ``latency_images``: measure the time per frame of the best weights on these images (needs CUDA)."""
         # Fail fast, before any MLflow run exists.
         validate_source(source, experiment_name)
         if source == "real" and not val_split_hash:
@@ -385,6 +388,11 @@ class YOLOTrainer:
                 )
             mlflow.log_artifact(str(best_weights))
             log_val_stats(recorder)
+            if latency_images and cuda_available:
+                try:
+                    log_latency(best_weights, latency_images, cfg["imgsz"])
+                except Exception:  # noqa: BLE001 - keep the finished training; the promotion gate refuses it until measured
+                    logger.exception("latency not measured; run scripts/measure_latency.py --run %s", run.info.run_id)
 
             return TrainResult(
                 run_id=run.info.run_id,

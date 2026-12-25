@@ -31,25 +31,11 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from src.common.latency import latency_stats  # noqa: E402
+
 EXPERIMENT = "apcl/track-a/kitti-latency"
 WARMUP = 10
 RUNS = 100
-
-
-def latency_stats(samples_ms: list[float]) -> dict[str, float]:
-    """Mean, p50 and p99 (linear interpolation) of per-pass latencies in milliseconds."""
-    if len(samples_ms) < 2:
-        raise ValueError("need at least 2 timed passes")
-    arr = np.asarray(samples_ms, dtype=float)
-    if not np.all(np.isfinite(arr)) or np.any(arr < 0):
-        raise ValueError("latency samples must be finite and non-negative")
-    return {
-        "mean_ms": float(arr.mean()),
-        "p50_ms": float(np.percentile(arr, 50)),
-        "p99_ms": float(np.percentile(arr, 99)),
-        "min_ms": float(arr.min()),
-        "max_ms": float(arr.max()),
-    }
 
 
 def time_passes(

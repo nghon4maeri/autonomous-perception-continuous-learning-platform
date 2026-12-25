@@ -7,7 +7,8 @@
 The runs are training runs of scripts/train_detection.py. The rules are in src/platform/training/gate.py. "rejected" is
 a normal result (exit code 0). "eligible" changes nothing by itself: promoting a model is a decision of the owner.
 
-Latency and CARLA have no automatic measurement here yet, so both count as missing and no candidate can become eligible.
+The latency comes from the end of the training or from scripts/measure_latency.py. CARLA has no automatic run yet, so it
+counts as missing and no candidate can become eligible.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from mlflow.entities import Run  # noqa: E402
 
 from datasets.adapters.kitti.drives import load_object_drive_map  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
+from src.common.latency import PROTOCOL as LATENCY_PROTOCOL  # noqa: E402
 from src.common.val_stats import ARTIFACT, ValStats  # noqa: E402
 from src.platform.tracking.mlflow_helpers import (  # noqa: E402
     log_required_params,
@@ -38,7 +40,11 @@ from src.platform.training import gate  # noqa: E402
 
 EXPERIMENT = "apcl/track-c/kitti-retraining"
 EVAL_EXPERIMENT = "apcl/track-a/kitti-detection-eval"
-P99_BUDGET_MS = 15.04  # 1.2 x the p99 of the served baseline (MLflow run 45170d1b2b844eb6b2d360f26c133ce3)
+LATENCY_EXPERIMENT = "apcl/track-a/kitti-latency"
+# Budget of one frame, encoded image to boxes, on this GPU (owner, 2026-12-25). It finds a model that is far too slow for
+# the camera, not one that is a little slower than the baseline.
+P99_BUDGET_MS = 50.0
+LATENCY_GPU = "NVIDIA GeForce RTX 4060 Laptop GPU"
 
 
 def _has_stats(run_id: str) -> bool:
@@ -91,6 +97,29 @@ def load_scored(run_id: str) -> gate.Scored:
     )
 
 
+def latency_of(run_id: str) -> tuple[str, float] | None:
+    """(run that measured it, p99 in ms) of the newest measurement of a training run on the reference GPU."""
+    training = mlflow.get_run(run_id)
+    later = mlflow.search_runs(
+        experiment_names=[LATENCY_EXPERIMENT], filter_string=f"tags.evaluated_run = '{run_id}'",
+        order_by=["attributes.start_time DESC"], output_format="list",
+    )
+    for run in (*later, training):
+        params, metrics = run.data.params, run.data.metrics
+        if (
+            run.info.status == "FINISHED"
+            and run.data.tags.get("archived") != "true"
+            and run.data.tags.get("source") == "real"
+            and (run is training or params.get("split_hash") == training.data.params.get("val_split_hash"))
+            and params.get("latency_imgsz") == training.data.params.get("train_imgsz")
+            and params.get("latency_protocol") == LATENCY_PROTOCOL
+            and params.get("latency_gpu") == LATENCY_GPU
+            and "latency_p99_ms" in metrics
+        ):
+            return run.info.run_id, metrics["latency_p99_ms"]
+    return None
+
+
 def pair_by_seed(baselines: list[gate.Scored], candidates: list[gate.Scored]) -> list[tuple[gate.Scored, gate.Scored]]:
     def by_seed(models: list[gate.Scored]) -> dict[str, gate.Scored]:
         out = {m.params["seed"]: m for m in models}
@@ -110,7 +139,9 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
     mapping = kitti_root / "devkit" / "mapping"
     drives = load_object_drive_map(mapping / "train_mapping.txt", mapping / "train_rand.txt")
     interval = gate.gain_interval(pairs, drives) if gate.same_images(pairs) else None
-    reasons = gate.quality_failures(pairs, interval) + gate.release_failures(None, P99_BUDGET_MS, "not_run")
+    latency = {c.params["seed"]: latency_of(c.run_id) for _, c in pairs}
+    p99_ms = {seed: found[1] if found else None for seed, found in latency.items()}
+    reasons = gate.quality_failures(pairs, interval) + gate.release_failures(p99_ms, P99_BUDGET_MS, "not_run")
     result = {
         "decision": "rejected" if reasons else "eligible",
         "reasons": reasons,
@@ -120,6 +151,10 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
              "baseline_scored_by": b.scored_by or b.run_id, "candidate_scored_by": c.scored_by or c.run_id}
             for b, c in pairs
         ],
+        "latency": {
+            "budget_p99_ms": P99_BUDGET_MS, "protocol": LATENCY_PROTOCOL, "gpu": LATENCY_GPU,
+            "seeds": {s: {"run": found[0], "p99_ms": found[1]} if found else None for s, found in latency.items()},
+        },
         "interval_pp": dataclasses.asdict(interval) if interval else None,
         "split": "KITTI object val (3DOP)",
         "protocol": pairs[0][1].params.get("eval_protocol"),
@@ -137,6 +172,7 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
         mlflow.log_metrics({
             **{f"gain_pp_seed{p['seed']}": p["gain_pp"] for p in result["pairs"]},
             **({"gain_pp_ci_low": interval.low, "gain_pp_ci_high": interval.high} if interval else {}),
+            **{f"latency_p99_ms_seed{s}": p99 for s, p99 in p99_ms.items() if p99 is not None},
             "reasons": len(reasons),
         })
         mlflow.log_dict(result, "gate.json")
