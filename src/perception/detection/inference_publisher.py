@@ -71,7 +71,7 @@ class InferencePublisher:
 
     onnx_path: str | Path
     producer: SensorProducer
-    imgsz: int = 640
+    imgsz: int | tuple[int, int] = 640  # square, or (height, width)
     conf: float = _CONF_THRESHOLD
     model: str = "yolov8n"
     model_version: str = "unversioned"

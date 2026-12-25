@@ -16,6 +16,7 @@ import mlflow
 import numpy as np
 import torch
 
+from src.common.image import Size
 from src.common.latency import PROTOCOL, RUNS, WARMUP, latency_stats
 
 
@@ -34,7 +35,7 @@ class TorchSession:
         return [predictions.float().cpu().numpy()]  # the copy waits for the GPU
 
 
-def time_frames(session: Any, images: Sequence[Path], imgsz: int, warmup: int = WARMUP, runs: int = RUNS) -> list[float]:
+def time_frames(session: Any, images: Sequence[Path], imgsz: Size, warmup: int = WARMUP, runs: int = RUNS) -> list[float]:
     """Milliseconds of each timed pass. The passes are spread evenly over ``images``."""
     import cv2
 

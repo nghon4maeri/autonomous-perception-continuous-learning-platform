@@ -31,6 +31,13 @@ def test_letterbox_pads_with_gray():
     assert out[pad_y + 1, pad_x + 1, 0] == 0
 
 
+def test_letterbox_to_a_wide_canvas():
+    pytest.importorskip("cv2")
+    out, scale, (pad_x, pad_y) = letterbox(np.zeros((375, 1242, 3), dtype=np.uint8), (224, 640))
+    assert out.shape == (224, 640, 3) and scale == pytest.approx(640 / 1242)
+    assert (pad_x, pad_y) == (0, 15) and out[14, 0, 0] == PAD_VALUE and out[15, 0, 0] == 0
+
+
 def test_publisher_reuses_common_letterbox():
     from src.perception.detection import inference_publisher
 
