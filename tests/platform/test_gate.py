@@ -97,7 +97,7 @@ def test_per_image_results_must_belong_to_the_logged_score():
 @pytest.mark.parametrize("source", ["dataset_gt", "auto", None])
 def test_labels_nobody_reviewed_are_refused(source):
     pairs = [(b, dataclasses.replace(c, label_source=source)) for b, c in _pairs()]
-    assert _judge(pairs) == [f"label_source {source}: only labels reviewed by a person count"]
+    assert _judge(pairs) == [f"label_source {source}: only labels of a person or a checked teacher count"]
 
 
 @pytest.mark.parametrize("name", ["train_epochs", "val_labels_sha256", "flywheel_manifest_sha256"])

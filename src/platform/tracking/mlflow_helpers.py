@@ -122,7 +122,10 @@ def _hardware_string() -> str:
 
     GPU/RAM may be overridden with $APCL_GPU_NAME / $APCL_RAM_GB. RAM otherwise comes from
     /proc/meminfo. If it cannot be read, the documented reference string is returned.
+    $APCL_HARDWARE replaces the whole text on another machine (scripts/kaggle_entry.py).
     """
+    if elsewhere := os.getenv("APCL_HARDWARE"):
+        return elsewhere
     ram = os.getenv("APCL_RAM_GB") or _ram_gb_label()
     if ram is None:
         return _FALLBACK_HARDWARE

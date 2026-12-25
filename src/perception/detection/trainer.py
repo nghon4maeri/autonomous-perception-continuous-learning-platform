@@ -258,9 +258,11 @@ class YOLOTrainer:
         tags: dict[str, str] | None = None,
         data_params: dict[str, str] | None = None,
         latency_images: Sequence[Path] | None = None,
+        eval_protocol: str = EVAL_PROTOCOL,
     ) -> TrainResult:
         """``data_params``: extra MLflow params that identify the training data (label hashes).
-        ``latency_images``: measure the time per frame of the best weights on these images (needs CUDA)."""
+        ``latency_images``: measure the time per frame of the best weights on these images (needs CUDA).
+        ``eval_protocol``: what the logged scores were measured on, when it is not the official val split."""
         # Fail fast, before any MLflow run exists.
         validate_source(source, experiment_name)
         if source == "real" and not val_split_hash:
@@ -330,7 +332,7 @@ class YOLOTrainer:
                 "weights": Path(weights_arg).name,
                 **({"weights_sha256": weights_sha256} if weights_sha256 else {}),
                 "git_commit": _git_commit(),
-                "eval_protocol": EVAL_PROTOCOL,
+                "eval_protocol": eval_protocol,
                 **({"val_split_hash": val_split_hash} if val_split_hash else {}),
                 "device": str(device),
                 "cuda": cuda_available,
@@ -371,7 +373,7 @@ class YOLOTrainer:
             mlflow.log_metric("train_duration_s", duration_s)
             mlflow.log_dict(
                 self._eval_results(
-                    results, self.model_name, val_split_hash, split_hash, seed, metrics
+                    results, self.model_name, val_split_hash, split_hash, seed, metrics, eval_protocol
                 ),
                 "eval_results.json",
             )
@@ -420,7 +422,7 @@ class YOLOTrainer:
     @staticmethod
     def _eval_results(
         results: Any, model_name: str, val_split_hash: str | None, train_split_hash: str,
-        seed: int, metrics: dict[str, float],
+        seed: int, metrics: dict[str, float], eval_protocol: str = EVAL_PROTOCOL,
     ) -> dict[str, Any]:
         per_class: dict[str, dict[str, float]] = {}
         box = getattr(results, "box", None)
@@ -438,7 +440,7 @@ class YOLOTrainer:
             "split": "val",
             "split_hash": val_split_hash,
             "train_split_hash": train_split_hash,
-            "protocol": EVAL_PROTOCOL,
+            "protocol": eval_protocol,
             "seed": seed,
             "metrics": metrics,
             "per_class": per_class,

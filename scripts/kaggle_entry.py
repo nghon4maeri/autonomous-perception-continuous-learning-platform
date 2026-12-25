@@ -1,0 +1,182 @@
+"""What a Kaggle notebook of this project runs. scripts/kaggle_job.py pushes it; it needs only the standard library.
+
+Attached datasets: the bundle of the job (``job.json``, ``code/``, ``inputs/``) and public copies of KITTI. Every KITTI file
+that a training reads is compared with the sha256 in the job first, so a copy that differs stops the notebook.
+MLflow writes to a local SQLite store, because the tracking server is not reachable from here. The output is written again
+after every command, so a later failure or the time limit does not cost the finished runs: ``mlflow.tar``, ``logs/`` and
+``result.json`` with the exit codes. ``kaggle_job.py fetch`` copies the runs to the server.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+INPUT, OUTPUT, WORK = Path("/kaggle/input"), Path("/kaggle/working"), Path("/tmp/apcl")
+STAGGER_S = 30  # two trainings that start at once would both create the MLflow experiment
+
+
+def attached(root: Path) -> Iterator[Path]:
+    """Folders where Kaggle mounts datasets: <root>/<name> or <root>/datasets/<owner>/<name>, and one level below."""
+    for pattern in ("*", "*/*", "datasets/*/*", "datasets/*/*/*"):
+        yield from (p for p in sorted(root.glob(pattern)) if p.is_dir())
+
+
+def find(root: Path, relative: str) -> Path:
+    for folder in attached(root):
+        if (folder / relative).exists():
+            return folder
+    raise FileNotFoundError(f"no attached dataset has {relative}")
+
+
+def link_kitti(root: Path, bundle: Path, data: Path) -> None:
+    """The layout that the adapters expect, as links to the attached datasets."""
+    detection, tracking = find(root, "training/image_2"), find(root, "training/image_02")
+    target = data / "kitti" / "object"
+    (target / "training").mkdir(parents=True)
+    for name in ("image_2", "label_2", "calib"):
+        (target / "training" / name).symlink_to(detection / "training" / name)
+    (target / "devkit").mkdir()
+    (target / "devkit" / "mapping").symlink_to(find(root, "devkit_object/mapping") / "devkit_object" / "mapping")
+    (target / "ImageSets").symlink_to(bundle / "inputs" / "ImageSets")
+    (data / "kitti" / "tracking").symlink_to(tracking)
+
+
+def verify(data: Path, expected: Mapping[str, str]) -> None:
+    """``expected``: path below ``data`` -> sha256."""
+
+    def wrong(item: tuple[str, str]) -> str | None:
+        path, sha256 = item
+        try:
+            return None if hashlib.sha256((data / path).read_bytes()).hexdigest() == sha256 else path
+        except OSError:
+            return path
+
+    with ThreadPoolExecutor(8) as pool:
+        bad = [p for p in pool.map(wrong, expected.items()) if p]
+    if bad:
+        raise SystemExit(f"{len(bad)} of {len(expected)} KITTI files are missing or differ, e.g. {bad[:3]}")
+    print(f"{len(expected)} KITTI files are identical to the local copy", flush=True)
+
+
+def get_weights(folder: Path, weights: Mapping[str, Mapping[str, str]]) -> None:
+    folder.mkdir(parents=True)
+    for name, w in weights.items():
+        urllib.request.urlretrieve(w["url"], folder / f"{name}.pt")
+        if hashlib.sha256((folder / f"{name}.pt").read_bytes()).hexdigest() != w["sha256"]:
+            raise SystemExit(f"{name}.pt is not the expected file")
+
+
+def install(app: Path, venv: Path) -> Path:
+    """The versions of the training image. MLflow is the full package here: the small one cannot create a store."""
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
+    uv = [sys.executable, "-m", "uv"]
+    subprocess.run([*uv, "venv", "-q", "--python", "3.12", str(venv)], check=True)
+    python, requirements = venv / "bin" / "python", app / "requirements"
+    pip = [*uv, "pip", "install", "-q", "--python", str(python)]
+    # The strategy the file was made with: torch comes from the index of PyTorch, everything else from PyPI.
+    subprocess.run([*pip, "--index-strategy", "unsafe-best-match", "--require-hashes", "-r",
+                    str(requirements / "train-cu121.txt")], check=True)
+    version = subprocess.run([str(python), "-c", "import mlflow; print(mlflow.__version__)"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run([*pip, f"mlflow=={version}", "jsonschema"], check=True)
+    return python
+
+
+def environment(app: Path, data: Path, store: Path, commit: str) -> dict[str, str]:
+    ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**30
+    return {
+        **os.environ, "PYTHONPATH": str(app), "PYTHONUNBUFFERED": "1", "APCL_DATA_ROOT": str(data), "APCL_GIT_COMMIT": commit,
+        "APCL_HARDWARE": f"Kaggle notebook, {os.cpu_count()} vCPU, {ram}GB RAM",
+        "MLFLOW_TRACKING_URI": f"sqlite:///{store / 'mlflow.db'}", "APCL_MLFLOW_ARTIFACT_ROOT": str(store / "artifacts"),
+        "YOLO_CONFIG_DIR": str(WORK / "ultralytics"), "MPLCONFIGDIR": str(WORK / "matplotlib"),
+        "MPLBACKEND": "Agg",  # a notebook may set its own, which the new environment does not have
+    }  # fmt: skip
+
+
+def save(store: Path, output: Path, results: list[dict]) -> None:
+    """The state of now. The database is copied by SQLite, because the training on the other GPU may be writing to it."""
+    snapshot = output / "mlflow.db"
+    with contextlib.closing(sqlite3.connect(store / "mlflow.db")) as db, contextlib.closing(sqlite3.connect(snapshot)) as copy:
+        db.backup(copy)
+    with tarfile.open(output / "mlflow.tar.part", "w") as tar:
+        tar.add(snapshot, "mlflow/mlflow.db")
+        if (store / "artifacts").is_dir():
+            tar.add(store / "artifacts", "mlflow/artifacts")
+    snapshot.unlink()
+    (output / "mlflow.tar.part").replace(output / "mlflow.tar")
+    (output / "result.json").write_text(json.dumps(results, indent=1))
+
+
+def run_queue(
+    gpu: int, commands: list[list[str]], python: Path, app: Path, env: dict[str, str], logs: Path,
+    finished: Callable[[dict], None],
+) -> None:
+    """One GPU, one command after the other. A failed command does not stop the next one."""
+    time.sleep(gpu * STAGGER_S)
+    for i, command in enumerate(commands):
+        with (logs / f"gpu{gpu}-{i}.log").open("w") as log:
+            words = [w.format(work=WORK / f"gpu{gpu}-{i}", weights=WORK / "weights", inputs=app.parent / "inputs") for w in command]
+            print(f"gpu {gpu}: {' '.join(command)}", flush=True)
+            started = time.monotonic()
+            code = subprocess.run([str(python), *words], cwd=app, env={**env, "CUDA_VISIBLE_DEVICES": str(gpu)},
+                                  stdout=log, stderr=subprocess.STDOUT).returncode
+        print(f"gpu {gpu}: exit code {code} after {time.monotonic() - started:.0f} s", flush=True)
+        finished({"gpu": gpu, "command": command, "exit_code": code})
+
+
+def report_progress(logs: Path, done: threading.Event) -> None:
+    while not done.wait(120):
+        for log in sorted(logs.glob("*.log"))[-2:]:
+            lines = log.read_text(errors="replace").replace("\r", "\n").strip().splitlines()
+            print(f"[{log.stem}] {lines[-1][-200:] if lines else ''}", flush=True)
+
+
+def main() -> int:
+    bundle = find(INPUT, "job.json")
+    job = json.loads((bundle / "job.json").read_text())
+    app, data, store, logs = WORK / "app", WORK / "data", WORK / "mlflow", OUTPUT / "logs"
+    for folder in (WORK, store, logs):
+        folder.mkdir(parents=True)
+    shutil.copytree(bundle / "code", app)
+    shutil.copytree(bundle / "inputs", WORK / "inputs")
+    subprocess.run(["nvidia-smi", "-L"], check=True)
+    link_kitti(INPUT, bundle, data)
+    verify(data, json.loads((bundle / "inputs" / "kitti_sha256.json").read_text()))
+    get_weights(WORK / "weights", job["weights"])
+    python = install(app, WORK / "venv")
+    env = environment(app, data, store, job["commit"])
+    subprocess.run([str(python), "-c", "import mlflow; mlflow.search_experiments()"], cwd=app, env=env, check=True)  # tables
+    done = threading.Event()
+    threading.Thread(target=report_progress, args=(logs, done), daemon=True).start()
+    results: list[dict] = []
+    lock = threading.Lock()
+
+    def finished(result: dict) -> None:
+        with lock:
+            results.append(result)
+            save(store, OUTPUT, results)
+
+    with ThreadPoolExecutor(len(job["queues"])) as pool:
+        futures = [pool.submit(run_queue, g, q, python, app, env, logs, finished) for g, q in enumerate(job["queues"])]
+        for f in futures:
+            f.result()
+    done.set()
+    return 0  # a failed command is in result.json: `fetch` reports it, and Kaggle keeps the output of the others
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

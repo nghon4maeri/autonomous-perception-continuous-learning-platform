@@ -88,7 +88,7 @@ def test_review_becomes_a_manifest_that_the_training_accepts(env, capsys):
 
 def test_frames_nobody_has_reviewed_cannot_be_trained_on(env):
     queue = _queue()
-    with pytest.raises(td.UsageError, match="nobody has reviewed"):
+    with pytest.raises(td.UsageError, match="no labels yet"):
         td.load_flywheel(queue[1], queue[3], mlflow.get_tracking_uri(), env / "data/kitti/object")
 
 

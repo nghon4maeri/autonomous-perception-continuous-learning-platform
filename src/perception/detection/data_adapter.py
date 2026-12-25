@@ -88,7 +88,7 @@ TRACKING_PREFIX = "tracking_"  # file names of the frames that are not in the of
 
 @dataclass(frozen=True)
 class ReviewedLabels:
-    """What a person has drawn on a picture of ``size`` (width, height). No boxes means: no objects."""
+    """What a person or a teacher model has drawn on a picture of ``size`` (width, height). No boxes means: no objects."""
 
     size: tuple[int, int]
     boxes: Sequence[Annotation]
@@ -157,14 +157,16 @@ class KITTIYOLOAdapter:
         """
         for split in ("train", "val"):
             self._build_split(split)
-        yaml_path = self._write_dataset_yaml()
+        yaml_path = self.write_dataset_yaml()
         logger.info("YOLO dataset ready: %s", yaml_path)
         return yaml_path
 
     def _build_split(self, split: str) -> None:
         adapter = KITTIDetectionAdapter(root=self.kitti_root, split=split, profile=self.profile)
-        sequences = adapter.list_sequences_capped()
+        self.write_frames(adapter, adapter.list_sequences_capped(), split)
 
+    def write_frames(self, adapter: KITTIDetectionAdapter, frame_ids: Iterable[str], split: str) -> None:
+        """Pictures and labels of these frames as ``split`` of the YOLO dataset."""
         img_dir = self.output_dir / "images" / split
         lbl_dir = self.output_dir / "labels" / split
         img_dir.mkdir(parents=True, exist_ok=True)
@@ -172,7 +174,7 @@ class KITTIYOLOAdapter:
 
         missing = 0
         written = 0
-        for seq_id in sequences:
+        for seq_id in frame_ids:
             for frame in adapter.iter_frames(seq_id):
                 if "cam2" not in frame.cameras:  # the label needs the image size
                     missing += 1
@@ -182,7 +184,7 @@ class KITTIYOLOAdapter:
 
         logger.info("Split %s: %d frames written, %d images missing", split, written, missing)
 
-    def _write_dataset_yaml(self) -> Path:
+    def write_dataset_yaml(self) -> Path:
         content = {
             "path": str(self.output_dir.resolve()),
             "train": "images/train",

@@ -48,9 +48,13 @@ from src.perception.detection.data_adapter import (  # noqa: E402
 from src.perception.detection.trainer import YOLOTrainer  # noqa: E402
 from src.platform.tracking.mlflow_helpers import require_experiment_prefix  # noqa: E402
 from src.platform.training.flywheel import (  # noqa: E402
+    MANIFEST_ARTIFACT,
+    MATCHES_ARTIFACT,
+    OWN_BOXES,
     TRAINABLE,
     GuardData,
     fetch_manifest,
+    load_manifest,
     verify_manifest,
 )
 
@@ -93,6 +97,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--tag", action="append", default=[], metavar="KEY=VALUE", help="extra MLflow run tag")
     ap.add_argument("--flywheel-run", default=None, help="MLflow run with a manifest of extra training frames")
     ap.add_argument("--flywheel-sha256", default=None, help="hash of that manifest (required with --flywheel-run)")
+    ap.add_argument("--flywheel-dir", default=None, type=Path,
+                    help="folder with the artifacts of --flywheel-run, where the MLflow server cannot be reached")
     ap.add_argument("--mlflow-uri", default=None, help="default: $MLFLOW_TRACKING_URI")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
@@ -233,23 +239,27 @@ class Flywheel:
     sha256: str
     label_source: str
     frames: tuple[tuple[str, str], ...]  # KITTI tracking (sequence, frame)
-    reviewed: dict[tuple[str, str], ReviewedLabels] | None = None  # label_source=human: the labels to train on
+    reviewed: dict[tuple[str, str], ReviewedLabels] | None = None  # of a person or a teacher: the labels to train on
 
 
-def load_flywheel(run_id: str, sha256: str, mlflow_uri: str, kitti_root: Path) -> Flywheel:
+def load_flywheel(run_id: str, sha256: str, mlflow_uri: str, kitti_root: Path, folder: Path | None = None) -> Flywheel:
     """The manifest that a selection or a review has logged. The leakage checks are repeated against the dataset copy that
-    is trained on."""
+    is trained on. ``folder`` holds the two artifacts of the run when its MLflow server cannot be reached."""
     mlflow.set_tracking_uri(mlflow_uri)
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            manifest, matches = fetch_manifest(run_id, sha256, Path(tmp))
+            if folder:
+                manifest, matches = load_manifest(folder / MANIFEST_ARTIFACT, sha256), folder / MATCHES_ARTIFACT
+            else:
+                manifest, matches = fetch_manifest(run_id, sha256, Path(tmp))
             source = manifest["label_source"]
             if source not in TRAINABLE:
-                raise ValueError(f"label_source={source}: nobody has reviewed these frames (scripts/label_queue.py)")
+                raise ValueError(f"label_source={source}: these frames have no labels yet "
+                                 "(scripts/auto_label.py or scripts/label_queue.py)")
             refs = verify_manifest(manifest, GuardData.load(kitti_root, matches))
             frames = tuple((r.sequence or "", r.frame) for r in refs)
             reviewed = None
-            if source == "human":
+            if source in OWN_BOXES:
                 reviewed = {key: reviewed_labels(f) for key, f in zip(frames, manifest["frames"], strict=True)}
         except (ValueError, DriveLeakageError, FileNotFoundError) as e:
             raise UsageError(f"flywheel manifest refused: {e}") from None
@@ -321,11 +331,12 @@ def main(argv: list[str] | None = None) -> int:
         configs = {m: resolve_config(m, args.config, len(args.models)) for m in args.models}
         weights = {m: resolve_weights(m, args.weights_dir) for m in args.models}
 
-        if bool(args.flywheel_run) != bool(args.flywheel_sha256):
-            raise UsageError("--flywheel-run and --flywheel-sha256 belong together")
+        if bool(args.flywheel_run) != bool(args.flywheel_sha256) or (args.flywheel_dir and not args.flywheel_run):
+            raise UsageError("--flywheel-run and --flywheel-sha256 belong together, --flywheel-dir needs both")
         flywheel = None
         if args.flywheel_run:
-            flywheel = load_flywheel(args.flywheel_run, args.flywheel_sha256, mlflow_uri, kitti_root)
+            flywheel = load_flywheel(args.flywheel_run, args.flywheel_sha256, mlflow_uri, kitti_root,
+                                     args.flywheel_dir)
 
         train_hash, val_hash, counts = split_hashes(kitti_root, args.profile)
         print(f"split_hash train={train_hash} ({counts['train']} frames)  "

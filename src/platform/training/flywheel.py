@@ -38,8 +38,9 @@ MANIFEST_VERSION = 1
 MANIFEST_ARTIFACT = "flywheel_manifest.json"  # names in the MLflow run of the selection
 MATCHES_ARTIFACT = "kitti_tracking_object_overlap.json"
 MAX_BRIGHTNESS_SPREAD = 0.02  # measured on 100 frames: 0.0004 for the right frames, 0.185 for other sequences
-LABEL_SOURCES = ("auto", "human", "dataset_gt")
-TRAINABLE = ("human", "dataset_gt")
+LABEL_SOURCES = ("auto", "human", "teacher", "dataset_gt")
+TRAINABLE = ("human", "teacher", "dataset_gt")
+OWN_BOXES = ("human", "teacher")  # their manifest carries the boxes, drawn by a person or by a teacher model
 
 
 def sha256_file(path: Path) -> str:
@@ -79,11 +80,13 @@ class GuardData:
 
 
 def check_label_source(label_source: str, allow_dataset_gt: bool) -> None:
-    """What a selection may claim. ``auto``: the frames wait for a reviewer, no training accepts them."""
+    """What a selection may claim. ``auto``: the frames wait for their labels, no training accepts them."""
     if label_source not in LABEL_SOURCES:
         raise ValueError(f"label_source must be one of {LABEL_SOURCES}, got {label_source!r}")
     if label_source == "human":
         raise ValueError("label_source=human is only given by a review (scripts/label_queue.py import)")
+    if label_source == "teacher":
+        raise ValueError("label_source=teacher is only given by a checked teacher (scripts/auto_label.py)")
     if label_source == "dataset_gt" and not allow_dataset_gt:
         raise ValueError("label_source=dataset_gt is for demonstrations only; it needs allow_dataset_gt=true")
 
@@ -163,11 +166,14 @@ def build_manifest(
 
 def build_reviewed_manifest(
     queue: Mapping[str, Any], queue_sha256: str, reviewed: Mapping[str, Sequence[Mapping[str, Any]]],
-    sizes: Mapping[str, tuple[int, int]], guard: GuardData,
+    sizes: Mapping[str, tuple[int, int]], guard: GuardData, *, teacher: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The frames of a queue that a person has labelled, with their boxes (label and pixel corners)."""
+    """The labelled frames of a queue with their boxes (label and pixel corners).
+
+    ``teacher`` describes the model that has made the boxes. Without it they are those of a person.
+    """
     if queue["label_source"] != "auto":
-        raise ValueError(f"these frames do not wait for a review (label_source={queue['label_source']})")
+        raise ValueError(f"these frames do not wait for labels (label_source={queue['label_source']})")
     frames = [
         {**f, "size": list(sizes[f["ref"]]), "boxes": [dict(b) for b in reviewed[f["ref"]]]}
         for f in queue["frames"] if f["ref"] in reviewed
@@ -175,15 +181,17 @@ def build_reviewed_manifest(
     if not frames:
         raise ValueError("no frame has been reviewed")
     manifest = {
-        **queue, "label_source": "human", "frames": frames, "queue_sha256": queue_sha256,
+        **queue, "label_source": "teacher" if teacher else "human", "frames": frames, "queue_sha256": queue_sha256,
         "not_reviewed": len(queue["frames"]) - len(frames),
     }  # fmt: skip
+    if teacher:
+        manifest["teacher"] = dict(teacher)
     manifest["drives"], _ = check_frames(verify_manifest(manifest, guard), guard)
     return manifest
 
 
 def _check_boxes(frame: Mapping[str, Any]) -> None:
-    """Reviewed boxes are pixels inside the picture. The training would silently cut or drop any other box."""
+    """Boxes are pixels inside the picture. The training would silently cut or drop any other box."""
     try:
         width, height = frame["size"]
         numbers = [width, height, *(b[k] for b in frame["boxes"] for k in ("x_min", "y_min", "x_max", "y_max"))]
@@ -191,9 +199,9 @@ def _check_boxes(frame: Mapping[str, Any]) -> None:
             0 <= b["x_min"] < b["x_max"] <= width and 0 <= b["y_min"] < b["y_max"] <= height for b in frame["boxes"]
         )
     except (KeyError, TypeError, ValueError) as e:
-        raise ValueError(f"{frame['ref']}: unusable reviewed boxes ({type(e).__name__} {e})") from None
+        raise ValueError(f"{frame['ref']}: unusable boxes ({type(e).__name__} {e})") from None
     if not ok:
-        raise ValueError(f"{frame['ref']}: a reviewed box is empty or outside the picture of {width}x{height}")
+        raise ValueError(f"{frame['ref']}: a box is empty or outside the picture of {width}x{height}")
 
 
 def verify_manifest(manifest: Mapping[str, Any], guard: GuardData) -> list[FrameRef]:
@@ -201,11 +209,13 @@ def verify_manifest(manifest: Mapping[str, Any], guard: GuardData) -> list[Frame
     if manifest["sources"] != dict(guard.sources):
         changed = sorted(k for k in guard.sources if manifest["sources"].get(k) != guard.sources[k])
         raise ValueError(f"the manifest was made with other dataset files: {', '.join(changed) or 'extra entries'}")
-    human = manifest["label_source"] == "human"
+    own_boxes = manifest["label_source"] in OWN_BOXES
+    if ("teacher" in manifest) != (manifest["label_source"] == "teacher"):
+        raise ValueError("a manifest names its teacher exactly when a teacher has made the boxes")
     for f in manifest["frames"]:
-        if {"boxes" in f, "size" in f} != {human}:
-            raise ValueError("reviewed frames, and only they, bring their own boxes")
-        if human:
+        if {"boxes" in f, "size" in f} != {own_boxes}:
+            raise ValueError("frames labelled by a person or a teacher, and only they, bring their own boxes")
+        if own_boxes:
             _check_boxes(f)
     refs = [FrameRef.parse(f["ref"]) for f in manifest["frames"]]
     if len(set(refs)) != len(refs):

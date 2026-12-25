@@ -161,7 +161,7 @@ def test_only_reviewed_frames_are_kept_with_the_boxes_of_the_reviewer():
 ])
 def test_training_checks_the_reviewed_boxes_again(frame):
     m = _reviewed({"tracking/training/0000/000007": [CAR]})
-    with pytest.raises(ValueError, match="reviewed box"):
+    with pytest.raises(ValueError, match="unusable boxes|a box is"):
         fw.verify_manifest(m | {"frames": [m["frames"][0] | frame]}, GUARD)
 
 

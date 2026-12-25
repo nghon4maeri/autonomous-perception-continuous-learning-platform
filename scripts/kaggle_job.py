@@ -1,0 +1,199 @@
+#!/usr/bin/env python
+"""Run trainings on the GPUs of Kaggle and bring the results back to MLflow. Everything that is uploaded is public.
+
+    python scripts/kaggle_job.py build --name teacher --weights yolo11m yolo11l \\
+        --gpu0 "scripts/train_teacher.py --model yolo11m --weights-dir {weights} --work-dir {work}" \\
+        --gpu1 "scripts/train_teacher.py --model yolo11l --weights-dir {weights} --work-dir {work}"
+    python scripts/kaggle_job.py push --name teacher       # look at runs/kaggle/teacher/ first: this publishes it
+    python scripts/kaggle_job.py status --name teacher
+    set -a; . ./.env; set +a
+    python scripts/kaggle_job.py fetch --name teacher      # copies the runs to the MLflow server, prints their new ids
+
+The bundle holds committed files only (``git archive``), a list of KITTI file hashes and the files given with --input. KITTI
+itself comes from public Kaggle datasets and is checked against these hashes in the notebook. Needs the Kaggle CLI, logged
+in. The latency budget is defined for the local GPU, so run scripts/measure_latency.py on the copied runs afterwards.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
+
+CODE = ("src", "datasets/adapters", "configs/detection", "configs/training", "schemas/kafka", "scripts/train_detection.py",
+        "scripts/train_teacher.py", "requirements/train-cu121.txt")
+KITTI = ("garymk/kitti-3d-object-detection-dataset", "leducnhuan/kitti-tracking")  # object benchmark with devkit, tracking
+WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/{}.pt"
+MAX_HOURS = 11
+NOTE = (
+    "Public training job of the APCL project: code, frame lists and file hashes. It contains no pictures. KITTI (CC BY-NC-SA 3.0, "
+    "www.cvlibs.net/datasets/kitti) and the Ultralytics weights (AGPL-3.0) come from their own public sources."
+)
+
+
+def folder_of(name: str) -> Path:
+    return REPO_ROOT / "runs" / "kaggle" / name
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def kaggle(*args: str) -> str:
+    done = subprocess.run(["kaggle", *args], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"kaggle {' '.join(args[:2])}: {(done.stderr or done.stdout).strip()[-500:]}")
+    return done.stdout
+
+
+def user() -> str:
+    for line in kaggle("config", "view").splitlines():
+        if line.startswith("- username: ") and not line.endswith(" None"):
+            return line.removeprefix("- username: ").strip()
+    raise RuntimeError("the Kaggle CLI is not logged in")
+
+
+def kitti_hashes(frames: list[str]) -> dict[str, str]:
+    """Path below the data root -> sha256, for the whole object training set and the given tracking frames."""
+    detection, tracking = resolve_dataset_root("kitti"), resolve_dataset_root("kitti_tracking")
+    files = {f"kitti/object/{p.relative_to(detection)}": p for folder in ("training/image_2", "training/label_2", "devkit/mapping")
+             for p in sorted((detection / folder).glob("*.*"))
+             if folder != "devkit/mapping" or p.name in ("train_mapping.txt", "train_rand.txt")}
+    files |= {f"kitti/tracking/{f}": tracking / f for f in frames}
+    with ThreadPoolExecutor(8) as pool:
+        return dict(zip(files, pool.map(lambda p: hashlib.sha256(p.read_bytes()).hexdigest(), files.values()), strict=True))
+
+
+def frames_of(inputs: list[Path]) -> list[str]:
+    """Tracking pictures named by a flywheel manifest among the inputs, and the label files of their sequences."""
+    manifests = [json.loads(p.read_text()) for p in inputs if p.name == "flywheel_manifest.json"]
+    refs = [f["ref"].split("/") for m in manifests for f in m["frames"]]
+    pictures = [f"{split}/image_02/{sequence}/{frame}.png" for _, split, sequence, frame in refs]
+    return pictures + sorted({f"{split}/label_02/{sequence}.txt" for _, split, sequence, _ in refs})
+
+
+def check_command(command: str) -> list[str]:
+    """The words of a command that may be published and that works next to another one."""
+    words = shlex.split(command)
+    if local := [w for w in words if "=/" in w or w.startswith(("/", "~")) or str(Path.home()) in w]:
+        raise ValueError(f"local paths would be published and do not exist on Kaggle: {local}; use {{weights}}, {{work}}, {{inputs}}")
+    if words[0].endswith("train_detection.py") and not any(
+        a == "--yolo-out" and b.startswith("{work}/") for a, b in zip(words, words[1:], strict=False)
+    ):
+        raise ValueError("train_detection.py needs --yolo-out {work}/yolo: by default both GPUs would rebuild the same folder")
+    for word in words:
+        word.format(work="", weights="", inputs="")  # KeyError or ValueError for other braces
+    return words
+
+
+def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[str], weights_dir: Path) -> Path:
+    if changed := git("status", "--porcelain", "--", *CODE, "scripts/kaggle_entry.py"):
+        raise ValueError(f"commit these files first, the notebook must run a known version:\n{changed}")
+    commands = [[check_command(c) for c in q] for q in queues if q]
+    out = folder_of(name)
+    if out.exists():
+        raise ValueError(f"{out} exists; use another --name")
+    bundle, notebook = out / "bundle", out / "notebook"
+    (bundle / "inputs" / "ImageSets").mkdir(parents=True)
+    notebook.mkdir()
+    archive = out / "code.tar"
+    subprocess.run(["git", "archive", "--output", str(archive), "HEAD", "--", *CODE], cwd=REPO_ROOT, check=True)
+    with tarfile.open(archive) as tar:
+        tar.extractall(bundle / "code", filter="data")
+    archive.unlink()
+    for split in ("train", "val"):
+        shutil.copy(resolve_dataset_root("kitti") / "ImageSets" / f"{split}.txt", bundle / "inputs" / "ImageSets")
+    for p in inputs:
+        shutil.copy(p, bundle / "inputs")
+    (bundle / "inputs" / "kitti_sha256.json").write_text(json.dumps(kitti_hashes(frames_of(inputs)), indent=0))
+    job = {"commit": git("rev-parse", "HEAD"), "queues": commands,
+           "weights": {w: {"url": WEIGHTS_URL.format(w), "sha256": hashlib.sha256((weights_dir / f"{w}.pt").read_bytes()).hexdigest()}
+                       for w in weights}}
+    (bundle / "job.json").write_text(json.dumps(job, indent=1))
+    shutil.copy(REPO_ROOT / "scripts" / "kaggle_entry.py", notebook)
+    return out
+
+
+def push(name: str) -> str:
+    """Publish the bundle as a dataset and start the notebook. -> its address"""
+    out, owner = folder_of(name), user()
+    dataset, notebook = f"{owner}/apcl-{name}-bundle", f"{owner}/apcl-{name}"
+    (out / "bundle" / "dataset-metadata.json").write_text(json.dumps({
+        "title": f"APCL {name} bundle", "id": dataset, "licenses": [{"name": "other"}], "description": NOTE,
+    }))
+    kaggle("datasets", "create", "-p", str(out / "bundle"), "--public", "--dir-mode", "tar", "--keep-tabular")
+    while "ready" not in (state := kaggle("datasets", "status", dataset)):
+        if "error" in state.lower():
+            raise RuntimeError(f"{dataset}: {state.strip()}")
+        time.sleep(10)
+    (out / "notebook" / "kernel-metadata.json").write_text(json.dumps({
+        "id": notebook, "title": f"APCL {name}", "code_file": "kaggle_entry.py", "language": "python", "kernel_type": "script",
+        "is_private": "false", "enable_gpu": "true", "enable_internet": "true", "machine_shape": "NvidiaTeslaT4",
+        "dataset_sources": [dataset, *KITTI], "competition_sources": [], "kernel_sources": [], "model_sources": [],
+    }))
+    return kaggle("kernels", "push", "-p", str(out / "notebook"), "--timeout", str(MAX_HOURS * 3600)).strip()
+
+
+def fetch(name: str) -> tuple[dict[str, str], list[str]]:
+    """-> ({run id on Kaggle: run id on the server}, commands that failed)"""
+    from src.platform.tracking.import_runs import import_runs
+    from src.platform.tracking.mlflow_helpers import resolve_tracking_uri
+
+    out = folder_of(name) / "output"
+    out.mkdir(parents=True, exist_ok=True)
+    kaggle("kernels", "output", f"{user()}/apcl-{name}", "-p", str(out), "--force")
+    with tarfile.open(out / "mlflow.tar") as tar:
+        tar.extractall(out, filter="data")
+    failed = [f"gpu {r['gpu']}: {' '.join(r['command'])}: exit code {r['exit_code']}"
+              for r in json.loads((out / "result.json").read_text()) if r["exit_code"]]
+    return import_runs(out / "mlflow", f"kaggle/apcl-{name}", resolve_tracking_uri()), failed
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    actions = ap.add_subparsers(dest="action", required=True)
+    for action in ("build", "push", "status", "fetch"):
+        actions.add_parser(action).add_argument("--name", required=True, help="short name of the job, e.g. teacher")
+    p = actions.choices["build"]
+    p.add_argument("--gpu0", action="append", default=[], metavar="COMMAND", help="script with its arguments; repeat to queue more")
+    p.add_argument("--gpu1", action="append", default=[], metavar="COMMAND")
+    p.add_argument("--input", nargs="*", default=[], type=Path, help="files for {inputs}, e.g. a flywheel manifest")
+    p.add_argument("--weights", nargs="+", required=True, help="Ultralytics models, e.g. yolo11m")
+    p.add_argument("--weights-dir", type=Path, default=None, help="local copies, for their hash (default: $APCL_DATA_ROOT/weights)")
+    args = ap.parse_args(argv)
+    try:
+        if args.action == "build":
+            weights_dir = args.weights_dir or resolve_dataset_root("kitti").parents[1] / "weights"
+            print(build(args.name, [args.gpu0, args.gpu1], args.input, args.weights, weights_dir))
+        elif args.action == "push":
+            print(push(args.name))
+        elif args.action == "status":
+            print(kaggle("kernels", "status", f"{user()}/apcl-{args.name}").strip())
+        else:
+            runs, failed = fetch(args.name)
+            print(json.dumps(runs, indent=1))
+            if failed:
+                print("\n".join(["these commands failed, see output/logs/:", *failed]), file=sys.stderr)
+                return 1
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

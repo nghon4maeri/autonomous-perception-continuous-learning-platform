@@ -19,6 +19,9 @@ from src.common.val_stats import ValStats
 from src.platform.tracking.mlflow_helpers import MIN_MAP50_GAIN_PP
 
 MIN_SEEDS = 2
+# Labels that did not exist before: drawn by a person, or by a teacher that passed its quality check. The gain itself is
+# always measured on the official val labels, which people have made.
+TRUSTED_LABELS = frozenset({"human", "teacher"})
 SAME_PARAMS = (  # a difference here would be mistaken for an effect of the new data
     "model", "weights_sha256", "dataset_id", "split_hash", "val_split_hash", "val_labels_sha256", "model_config_hash", "eval_protocol",
     "train_epochs", "train_batch", "train_imgsz", "train_conf", "train_iou", "train_max_det", "train_workers",
@@ -114,8 +117,8 @@ def gain_interval(
 def quality_failures(pairs: Sequence[tuple[Scored, Scored]], interval: Interval | None) -> list[str]:
     out = [reason for b, c in pairs for reason in comparability(b, c)]
     out += _across_pairs(pairs) if pairs else []
-    if sources := sorted({str(c.label_source) for _, c in pairs} - {"human"}):
-        out.append(f"label_source {', '.join(sources)}: only labels reviewed by a person count")
+    if sources := sorted({str(c.label_source) for _, c in pairs} - TRUSTED_LABELS):
+        out.append(f"label_source {', '.join(sources)}: only labels of a person or a checked teacher count")
     if len({c.params.get("seed") for _, c in pairs}) < MIN_SEEDS:
         out.append(f"needs {MIN_SEEDS} seeds, got {len(pairs)} pair(s)")
     for b, c in pairs:

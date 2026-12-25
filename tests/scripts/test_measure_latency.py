@@ -20,8 +20,8 @@ def training(tmp_path, monkeypatch):
     (tmp_path / "best.pt").write_bytes(b"weights")
     for name in ("apcl/track-a/kitti-detection", ml.EXPERIMENT):
         mlflow.create_experiment(name, artifact_location=(tmp_path / name).as_uri())
-    mlflow.set_experiment("apcl/track-a/kitti-detection")
-    with mlflow.start_run(tags={"source": "real"}) as run:
+    training_exp = mlflow.get_experiment_by_name("apcl/track-a/kitti-detection").experiment_id
+    with mlflow.start_run(experiment_id=training_exp, tags={"source": "real"}) as run:
         mlflow.log_params({"model": "yolo11n", "seed": "43", "dataset_id": "kitti", "val_split_hash": val_hash,
                            "train_imgsz": "640", "model_config_hash": "c"})
         mlflow.log_artifact(str(tmp_path / "best.pt"))

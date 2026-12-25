@@ -1,0 +1,16 @@
+# Teacher: a larger detector that labels the selected hard frames, without a person (scripts/train_teacher.py, scripts/auto_label.py).
+
+# Drives of the official KITTI object train split that the teacher never trains on. They choose its best epoch and its score
+# thresholds and measure how good its labels are. The official val split is not touched: the promotion gate needs it.
+# Chosen once: 329 of 3712 frames with all three classes.
+holdout_drives:
+  - 2011_09_26_drive_0104_sync
+  - 2011_09_26_drive_0019_sync
+  - 2011_09_28_drive_0016_sync
+  - 2011_09_28_drive_0038_sync
+  - 2011_09_28_drive_0047_sync
+
+# Lowest quality of its labels on these drives, for every class. A teacher below it labels nothing.
+# The same drives have chosen its epoch and thresholds, so the measured quality is a little optimistic.
+min_precision: 0.80
+min_recall: 0.70
