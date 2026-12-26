@@ -208,10 +208,10 @@ def train(inputs: Path, strategy: str, seed: int, weights_dir: str, work: Path, 
                      "bdd100k_labels_sha256": sha256((inputs / LABELS).read_bytes()), "train_labels_sha256": labels_sha256(yolo, "train"),
                      "bdd100k_eval_protocol": PROTOCOL},
     )
-    check_used(yolo / "labels" / "train.cache", counts["train"] + len(names))
     last = result.save_dir / "weights" / "last.pt"
     with mlflow.start_run(run_id=result.run_id), tempfile.TemporaryDirectory() as tmp:
-        mlflow.log_artifact(str(last))
+        mlflow.log_artifact(str(last))  # before the checks: they must not cost the finished training
+        check_used(yolo / "labels" / "train.cache", counts["train"] + len(names))
         for name, target, pictures in (("bdd100k", bdd / "dataset.yaml", len(keyframes["val"])), ("kitti", dataset_yaml, counts["val"])):
             metrics, recorder = score(last, target, todo["imgsz"], work)
             mlflow.log_metrics({f"last_{name}_{k}": v for k, v in metrics.items()})
