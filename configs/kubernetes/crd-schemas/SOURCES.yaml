@@ -30,6 +30,9 @@
 #   # Kubeflow Trainer (the install script pins and checks the upstream files):
 #   scripts/k8s_install_training.sh --render > "$d/training.yaml"
 #   python scripts/gen_crd_schemas.py --out configs/kubernetes/crd-schemas --kind TrainingRuntime "$d/training.yaml"
+#   # Argo CD (the install script pins and checks the upstream files):
+#   scripts/k8s_install_gitops.sh --render > "$d/gitops.yaml"
+#   python scripts/gen_crd_schemas.py --out configs/kubernetes/crd-schemas --kind Application --kind AppProject "$d/gitops.yaml"
 sources:
   kserve-crd:
     chart: oci://ghcr.io/kserve/charts/kserve-crd
@@ -60,7 +63,12 @@ sources:
   trainer:
     url: https://github.com/kubeflow/trainer (commit and tree hash in scripts/k8s_install_training.sh)
     version: v2.4.0
+  argo-cd:
+    url: https://github.com/argoproj/argo-cd (commit and sha256 in scripts/k8s_install_gitops.sh)
+    version: v3.6.7
 schemas:
+  argoproj.io/application_v1alpha1.json: 61d755e66837097799104c11a5e8df902a74f76093777dd055ad6183e59de3e8
+  argoproj.io/appproject_v1alpha1.json: a378a5d2580c358d4400b2b13390eb5079d9ac1eedae0e13024711389359324b
   trainer.kubeflow.org/trainingruntime_v1alpha1.json: b232d59d5e8b4d73730c59171716dd60c35cb7b91f478d44d2e409062ca34aa3
   kueue.x-k8s.io/clusterqueue_v1beta2.json: 86becf6c1fedb33c7419dddd2d8ea492959bf161c1c9aad3adc13b6da33950da
   kueue.x-k8s.io/localqueue_v1beta2.json: ace0d55a9488003790fd996a55daee5cf589db408a1cea14be2d87a1cf0221be

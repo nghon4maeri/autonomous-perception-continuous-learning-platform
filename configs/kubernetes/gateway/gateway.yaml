@@ -1,0 +1,73 @@
+# Gateway with ONNX Runtime on the CPU. The namespace, the volume with the models and the token are not here: they are
+# state, made once by scripts/k8s_install_gitops.sh, and Argo CD may not touch them.
+# Only a Deployment and a Service may be here: Argo CD leaves out any other kind without an error (gitops/argocd).
+# There is no Kafka in this cluster, so the gateway answers requests but its inference logs are dropped.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apcl-gateway
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  # A new pod must be ready before the old one goes, so an image or a model that does not start changes nothing.
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: apcl-gateway}
+  template:
+    metadata:
+      labels: {app: apcl-gateway}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: gateway
+          image: ghcr.io/nghon4maeri/apcl-gateway
+          # The folder is the MLflow run of the training, so changing the model is a commit too.
+          args:
+            - --onnx=/model/9eac38897eb6403390919510cb7e970b/best.onnx
+            - --model=yolo11n
+            - --model-version=9eac38897eb6403390919510cb7e970b
+          env:
+            - {name: APCL_GATEWAY_TOKEN_FILE, value: /run/token/token}
+            - {name: APCL_GATEWAY_THREADS, value: "2"}  # the CPU limit below; more threads are held back all the time
+          ports:
+            - {name: http, containerPort: 8080}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 500m, memory: 384Mi}
+            limits: {cpu: "2", memory: 512Mi}  # peak with 200 requests at once: 376 MiB
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+          volumeMounts:
+            - {name: model, mountPath: /model, readOnly: true}
+            - {name: token, mountPath: /run/token, readOnly: true}
+      volumes:
+        - name: model
+          persistentVolumeClaim: {claimName: apcl-gateway-model, readOnly: true}
+        - name: token
+          secret: {secretName: apcl-gateway-token, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: apcl-gateway
+spec:
+  selector: {app: apcl-gateway}
+  ports:
+    - {name: http, port: 80, targetPort: http}

@@ -6,10 +6,16 @@ Endpoints
   (PNG/JPEG). Header ``X-Request-Id`` is used as ``request_id`` if present, else a UUID is
   generated. 200 → ``{request_id, model, model_version, latency_ms, sequence_id, frame_id,
   detections}`` (``detections`` items as in ``apcl.inference.results``: ``bbox_2d`` absolute
-  pixels x1, y1, x2, y2, image plane). 400 empty/undecodable image, 413 too large, 500 model error.
+  pixels x1, y1, x2, y2, image plane). 400 empty/undecodable image, 413 too large, 500 model error,
+  503 + ``Retry-After`` when ``MAX_WAITING`` images or ``MAX_HELD_BYTES`` are here already, 408 when the image takes
+  longer than ``UPLOAD_S`` to arrive. A WebSocket gets ``{request_id, error: busy}``; the server closes it (1009)
+  when a message is larger than ``MAX_IMAGE_BYTES``.
 - ``WS /v1/ws?sequence_id=`` — each binary message is one image; each reply is the same JSON
   (or ``{request_id, error}``). Frame ids are a per-connection counter.
 - ``GET /healthz``, ``GET /metrics`` (Prometheus, ``src/platform/observability/metrics.py``).
+
+``parallel`` images are worked on at the same time (1, because the model uses all its threads for one image and every
+image in work needs memory); the others wait. ``latency_ms`` counts from the moment the image is here, waiting included.
 
 With ``token`` every other path needs ``Authorization: Bearer <token>`` (401, WebSocket handshake
 refused); with ``rate_limiter`` each client gets 429 + ``Retry-After`` when over its limit (each
@@ -39,19 +45,20 @@ KServe exists). The detector is called synchronously; the VLM path (task 3.15) w
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import logging
 import queue
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
+import anyio
 import numpy as np
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
-from starlette.concurrency import run_in_threadpool
 
 from src.common.image import image_stats
 from src.common.types import Detection
@@ -69,6 +76,9 @@ Predictor = Callable[[np.ndarray], Sequence[Detection]]
 ImageStore = Callable[[bytes, str], str]  # (image bytes, request_id) -> s3:// object_uri
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_WAITING = 32
+MAX_HELD_BYTES = 64 * 1024 * 1024  # of all images here together, without what the server buffers per WebSocket
+UPLOAD_S = 30
 DEFAULT_SEQUENCE_ID = "gateway"
 
 # queue item: (kind "results" | "logs", payload, finalize(payload) -> payload | None)
@@ -171,6 +181,54 @@ class LogQueue:
         self._sync_delivery_errors()
 
 
+class _Refused(Exception):
+    def __init__(self, status: int, error: str) -> None:
+        super().__init__(error)
+        self.status, self.error = status, error
+
+
+class _Room:
+    """The images that are here, from their arrival to the answer."""
+
+    def __init__(self) -> None:
+        self.images = self.held = 0
+
+    @contextlib.contextmanager
+    def place(self) -> Iterator[Callable[[int], None]]:
+        """A place for one image. The function it gives takes the memory for some bytes of it."""
+        if self.images >= MAX_WAITING:
+            raise _Refused(503, "busy")
+        taken = 0
+
+        def take(count: int) -> None:
+            nonlocal taken
+            if taken + count > MAX_IMAGE_BYTES:
+                raise _Refused(413, "image too large")
+            if self.held + count > MAX_HELD_BYTES:
+                raise _Refused(503, "busy")
+            taken += count
+            self.held += count
+
+        self.images += 1
+        try:
+            yield take
+        finally:
+            self.images -= 1
+            self.held -= taken
+
+
+async def _read(request: Request, take: Callable[[int], None]) -> bytes:
+    chunks = []
+    try:
+        with anyio.fail_after(UPLOAD_S):
+            async for chunk in request.stream():
+                take(len(chunk))
+                chunks.append(chunk)
+    except TimeoutError:
+        raise _Refused(408, "upload too slow") from None
+    return b"".join(chunks)
+
+
 def _decode(data: bytes) -> np.ndarray | None:
     import cv2
 
@@ -198,6 +256,7 @@ def create_app(
     start_worker: bool = False,
     token: str | None = None,
     rate_limiter: RateLimiter | None = None,
+    parallel: int = 1,
 ) -> FastAPI:
     """Build the gateway app. ``start_worker`` runs ``log_queue`` for the app's lifetime.
 
@@ -233,10 +292,8 @@ def create_app(
 
     def handle(
         data: bytes, *, request_id: str | None, sequence_id: str | None, frame_id: str | None,
-        timestamp: float | None,
+        timestamp: float | None, t0: float, received: float,
     ) -> tuple[int, dict[str, Any]]:
-        t0 = time.perf_counter()
-        received = time.time()
         rid = request_id or uuid.uuid4().hex
         seq = sequence_id or DEFAULT_SEQUENCE_ID
         fid = frame_id or rid
@@ -287,6 +344,13 @@ def create_app(
             "detections": result["detections"],  # type: ignore[index]
         }
 
+    slots = anyio.CapacityLimiter(parallel)
+    room = _Room()
+
+    async def work(data: bytes, **about: Any) -> tuple[int, dict[str, Any]]:
+        task = functools.partial(handle, data, t0=time.perf_counter(), received=time.time(), **about)
+        return await anyio.to_thread.run_sync(task, limiter=slots)
+
     @app.post("/v1/detect")
     async def detect(
         request: Request,
@@ -295,14 +359,17 @@ def create_app(
         camera_id: str | None = None,
         timestamp: float | None = None,
     ) -> JSONResponse:
-        data = await request.body()
         rid = request.headers.get("x-request-id") or None
-        if len(data) > MAX_IMAGE_BYTES:
-            return JSONResponse({"request_id": rid, "error": "image too large"}, status_code=413)
-        code, body = await run_in_threadpool(
-            handle, data, request_id=rid, sequence_id=sequence_id, frame_id=frame_id,
-            timestamp=timestamp,
-        )
+        try:
+            with room.place() as take:
+                data = await _read(request, take)
+                code, body = await work(
+                    data, request_id=rid, sequence_id=sequence_id, frame_id=frame_id, timestamp=timestamp
+                )
+        except _Refused as no:
+            metrics.refused.labels(reason=no.error).inc()
+            headers = {"Retry-After": "1"} if no.status == 503 else None
+            return JSONResponse({"request_id": rid, "error": no.error}, status_code=no.status, headers=headers)
         return JSONResponse(body, status_code=code, headers={"X-Request-Id": body["request_id"]})
 
     @app.websocket("/v1/ws")
@@ -319,13 +386,16 @@ def create_app(
                         {"request_id": None, "error": "rate limited", "retry_after": wait}
                     )
                     continue
-                if len(data) > MAX_IMAGE_BYTES:
-                    await ws.send_json({"request_id": None, "error": "image too large"})
+                try:
+                    with room.place() as take:
+                        take(len(data))
+                        _code, body = await work(
+                            data, request_id=None, sequence_id=seq, frame_id=f"{n:06d}", timestamp=None
+                        )
+                except _Refused as no:
+                    metrics.refused.labels(reason=no.error).inc()
+                    await ws.send_json({"request_id": None, "error": no.error})
                     continue
-                _code, body = await run_in_threadpool(
-                    handle, data, request_id=None, sequence_id=seq, frame_id=f"{n:06d}",
-                    timestamp=None,
-                )
                 n += 1
                 await ws.send_json(body)
         except WebSocketDisconnect:

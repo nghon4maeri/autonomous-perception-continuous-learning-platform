@@ -1,0 +1,12 @@
+# Argo CD v3.6.7 for one task: keep the gateway in the cluster equal to configs/kubernetes/gateway on GitHub. Rendered
+# and applied by scripts/k8s_install_gitops.sh, which puts the pinned upstream files into upstream/.
+#
+# Upstream's namespace install, so Argo CD has no cluster-wide rights. Left out: web server, single sign-on,
+# notifications and application sets. Look at the state with `kubectl -n argocd get application`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - argocd
+  - gateway-access.yaml
+  - application.yaml

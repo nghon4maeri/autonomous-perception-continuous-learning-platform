@@ -56,6 +56,32 @@ def test_build_app_end_to_end_with_fake_session():
     assert r.json()["detections"][0]["class_name"] == "Pedestrian"
 
 
+@pytest.mark.parametrize(("threads", "expected"), [(None, None), (2, 2)])
+def test_threads_reach_the_model_session(threads, expected, monkeypatch):
+    ort = pytest.importorskip("onnxruntime")
+    seen = {}
+
+    def session(path, options, providers):
+        seen["options"] = options
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(ort, "InferenceSession", session)
+    _, publisher = _load().build_app(
+        onnx=Path("fake.onnx"), model="yolo11n", model_version="v", kafka_client=FakeKafkaClient(),
+        start_worker=False, threads=threads,
+    )
+    with pytest.raises(RuntimeError, match="stop here"):
+        publisher._ensure_session()
+    assert getattr(seen["options"], "intra_op_num_threads", None) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "many"])
+def test_cli_refuses_a_wrong_number_of_threads(value, monkeypatch):
+    monkeypatch.setenv("APCL_GATEWAY_THREADS", value)
+    with pytest.raises(SystemExit):
+        _load().main(["--onnx", "m.onnx"])
+
+
 def test_cli_requires_existing_onnx(tmp_path, capsys):
     assert _load().main(["--onnx", str(tmp_path / "missing.onnx")]) == 2
     assert "not found" in capsys.readouterr().err

@@ -5,6 +5,8 @@
   ``histogram_quantile(0.99, sum by (le) (rate(apcl_inference_latency_seconds_bucket[5m])))``).
 - ``apcl_gateway_log_dropped_total{reason}``: log/result messages not sent to Kafka
   (``queue_full`` | ``kafka_error`` | ``invalid`` | ``kafka_delivery``).
+- ``apcl_gateway_refused_total{reason}``: images turned away before the model (``busy`` | ``image too large`` |
+  ``upload too slow``). They are not in the two metrics above and not in the logs.
 - ``apcl_gateway_log_queue_depth``: messages waiting in the gateway's bounded log queue.
 
 Log monitor (``LogMonitorMetrics``, counted only after a batch is written and committed, so a
@@ -76,6 +78,12 @@ class InferenceMetrics:
         self.log_dropped = Counter(
             "apcl_gateway_log_dropped_total",
             "Log/result messages dropped instead of sent.",
+            ["reason"],
+            registry=self.registry,
+        )
+        self.refused = Counter(
+            "apcl_gateway_refused_total",
+            "Images turned away before the model.",
             ["reason"],
             registry=self.registry,
         )

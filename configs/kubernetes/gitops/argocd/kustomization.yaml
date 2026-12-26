@@ -1,0 +1,59 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+resources:
+  - upstream/application-crd.yaml
+  - upstream/appproject-crd.yaml
+  - upstream/namespace-install.yaml
+images:
+  - name: quay.io/argoproj/argocd
+    digest: sha256:a7a33ec4006a976e962585ba7333777e5c065ba92e7860b4d5f8a91f6e826910  # v3.6.7
+  - name: public.ecr.aws/docker/library/redis
+    digest: sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79  # 8.10.1-alpine
+patches:
+  - target:
+      name: argocd-(server|dex|applicationset|notifications).*
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Any
+      metadata: {name: any}
+  # Only these kinds are read and compared, in line with the rights in gateway-access.yaml.
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: argocd-cm}
+      data:
+        resource.inclusions: |
+          - {apiGroups: [apps], kinds: [Deployment, ReplicaSet], clusters: ["*"]}
+          - {apiGroups: [""], kinds: [Service, Pod], clusters: ["*"]}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata: {name: argocd-application-controller}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: argocd-application-controller
+                resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 512Mi}}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: argocd-repo-server}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: argocd-repo-server
+                resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: argocd-redis}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: redis
+                resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}

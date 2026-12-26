@@ -3,10 +3,10 @@
 name: k8s-manifests
 on:
   pull_request:
-    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", "scripts/k8s_install_kfp.sh", "scripts/k8s_install_training.sh", ".github/workflows/k8s-manifests.yml"]
+    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", "scripts/k8s_install_kfp.sh", "scripts/k8s_install_training.sh", "scripts/k8s_install_gitops.sh", ".github/workflows/k8s-manifests.yml"]
   push:
     branches: [main]
-    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", "scripts/k8s_install_kfp.sh", "scripts/k8s_install_training.sh", ".github/workflows/k8s-manifests.yml"]
+    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", "scripts/k8s_install_kfp.sh", "scripts/k8s_install_training.sh", "scripts/k8s_install_gitops.sh", ".github/workflows/k8s-manifests.yml"]
 permissions:
   contents: read
 jobs:

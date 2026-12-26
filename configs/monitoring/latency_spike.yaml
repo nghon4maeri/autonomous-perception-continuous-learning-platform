@@ -12,6 +12,8 @@ deployments:
     # yolo11n ONNX, onnxruntime CPU, imgsz 640, batch 1, FastAPI gateway.
     # Measured server p99 34.89 ms (MLflow run e16b51e961034544b37ae760b5591652).
     # Floor = CPU-fallback inference hard limit (100 ms).
+    # Both values were set with one request at a time. Since then the latency also counts the wait for earlier images,
+    # so a few requests at once pass the floor. That is meant: the clients do wait that long.
     latency_floor_ms: 100.0
     # Calibrated on the S2 E2E logs (4760 requests, no injection): k=40 flags 0.84%
     # (pass 0 0.88%, pass 1 0.80%), the smallest tested k with control <= 1%.

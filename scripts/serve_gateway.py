@@ -34,7 +34,7 @@ from src.perception.detection.inference_publisher import InferencePublisher  # n
 from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
 from src.platform.observability.metrics import InferenceMetrics  # noqa: E402
 from src.platform.serving.auth import RateLimiter, load_token  # noqa: E402
-from src.platform.serving.gateway import LogQueue, create_app  # noqa: E402
+from src.platform.serving.gateway import MAX_IMAGE_BYTES, LogQueue, create_app  # noqa: E402
 
 logger = logging.getLogger("serve_gateway")
 
@@ -46,10 +46,10 @@ class _NoPublish:
         raise RuntimeError(f"serve_gateway predictor must not publish (called {name})")
 
 
-def build_predictor(onnx: Path, imgsz: int = 640, conf: float | None = None):
+def build_predictor(onnx: Path, imgsz: int = 640, conf: float | None = None, threads: int | None = None):
     """``(predict(img_bgr) -> list[Detection], publisher)``; the session loads lazily."""
     kw = {} if conf is None else {"conf": conf}
-    publisher = InferencePublisher(onnx_path=onnx, producer=_NoPublish(), imgsz=imgsz, **kw)
+    publisher = InferencePublisher(onnx_path=onnx, producer=_NoPublish(), imgsz=imgsz, threads=threads, **kw)
 
     def predict(img):
         return publisher.infer(None, img)  # infer() does not use the frame
@@ -61,9 +61,9 @@ def build_app(
     *, onnx: Path, model: str, model_version: str, imgsz: int = 640,
     bootstrap: str = "localhost:9092", kafka_client: Any = None, queue_size: int = 10_000,
     start_worker: bool = True, token: str | None = None,
-    rate_limiter: RateLimiter | None = None,
+    rate_limiter: RateLimiter | None = None, threads: int | None = None,
 ):
-    predict, publisher = build_predictor(onnx, imgsz)
+    predict, publisher = build_predictor(onnx, imgsz, threads=threads)
     metrics = InferenceMetrics()
     producer = SensorProducer(bootstrap_servers=bootstrap, client=kafka_client)
     log_queue = LogQueue(producer, maxsize=queue_size, metrics=metrics)
@@ -88,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model-version", default="unversioned",
                    help="registry version or MLflow run id of the served weights")
     p.add_argument("--imgsz", type=int, default=640)
+    p.add_argument("--threads", type=int, default=os.getenv("APCL_GATEWAY_THREADS"),
+                   help="CPU threads of the model; set it to the CPU limit of the container\n"
+                        "(default: one per core of the machine)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
@@ -100,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--forwarded-allow-ips",
                    help="addresses of the reverse proxies whose X-Forwarded-For is believed")
     args = p.parse_args(argv)
+    if args.threads is not None and args.threads < 1:
+        p.error("--threads must be at least 1")
     try:
         token = load_token()
         limiter = RateLimiter(args.rate_limit, args.rate_burst) if args.rate_limit != 0 else None
@@ -120,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     app, publisher = build_app(
         onnx=args.onnx, model=args.model, model_version=args.model_version, imgsz=args.imgsz,
         bootstrap=args.bootstrap, queue_size=args.queue_size, token=token, rate_limiter=limiter,
+        threads=args.threads,
     )
     publisher._ensure_session()  # load + class-count check before accepting traffic
     logger.info("ONNX providers: %s", publisher._sess.get_providers())
@@ -127,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.warning("no token configured: every local process can use the gateway")
     # uvicorn trusts X-Forwarded-For from 127.0.0.1 by default: a client could then pick its own
     # rate-limit key.
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning",
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", ws_max_size=MAX_IMAGE_BYTES,
                 proxy_headers=bool(args.forwarded_allow_ips),
                 forwarded_allow_ips=args.forwarded_allow_ips)
     return 0

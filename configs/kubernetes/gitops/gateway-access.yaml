@@ -1,0 +1,41 @@
+# What Argo CD may do outside its own namespace: deployments and services of the gateway. It cannot read the secret with
+# the token, but a deployment can: whoever may push to the branch that Argo CD follows can get the token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: argocd-gateway, namespace: apcl-gateway}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: argocd-gateway, namespace: apcl-gateway}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: argocd-gateway}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}
+---
+# This cluster, limited to one namespace. It holds no password: Argo CD uses its own service account.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: this-cluster
+  namespace: argocd
+  labels: {argocd.argoproj.io/secret-type: cluster}
+stringData:
+  name: in-cluster
+  server: https://kubernetes.default.svc
+  namespaces: apcl-gateway
+  config: '{"tlsClientConfig": {"insecure": false}}'

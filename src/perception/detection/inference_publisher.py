@@ -67,6 +67,8 @@ class InferencePublisher:
         model_version: Model version reported in every message.
         class_names: Class id -> name list. Defaults to ``data_adapter.YOLO_CLASSES``. Its length
                      must equal the model's ``nc`` (checked when the ONNX session is ready).
+        threads:     CPU threads of the model. Default: one per core of the machine, which is far too many in a
+                     container that may use only a few of them (yolo11n with 2 CPUs of 24: about 550 ms instead of 41).
     """
 
     onnx_path: str | Path
@@ -76,6 +78,7 @@ class InferencePublisher:
     model: str = "yolov8n"
     model_version: str = "unversioned"
     class_names: Sequence[str] | None = None
+    threads: int | None = None
     _sess: Any = field(init=False, default=None)
     _input_name: str = field(init=False, default="")
     _declared_checked: bool = field(init=False, default=False)
@@ -131,7 +134,11 @@ class InferencePublisher:
         providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in installed]
         if "CUDAExecutionProvider" in providers:
             ort.preload_dlls()  # finds the CUDA libraries that pip installed
-        self._sess = ort.InferenceSession(str(self.onnx_path), providers=providers)
+        options = None
+        if self.threads is not None:
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = self.threads
+        self._sess = ort.InferenceSession(str(self.onnx_path), options, providers=providers)
         self._input_name = self._sess.get_inputs()[0].name
         logger.info("ONNX session loaded: %s (providers: %s)", self.onnx_path, self._sess.get_providers())
         self._check_declared_shape()

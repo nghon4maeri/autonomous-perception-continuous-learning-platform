@@ -294,3 +294,99 @@ def test_producer_poll_delegates():
     client = FakeKafkaClient()
     SensorProducer(client=client).poll(0)
     assert client.poll_calls == 1
+
+
+def _run_at_once(app, count):
+    """The status codes and bodies of ``count`` requests that are sent at the same time."""
+    import anyio
+    import httpx
+
+    answers = []
+
+    async def send(client):
+        r = await client.post("/v1/detect", content=_png())
+        answers.append((r.status_code, r.json(), r.headers))
+
+    async def main():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as client, anyio.create_task_group() as group:
+            for _ in range(count):
+                group.start_soon(send, client)
+
+    anyio.run(main)
+    return answers
+
+
+def test_one_image_at_a_time_and_the_wait_counts_as_latency():
+    running, most = [], []
+
+    def slow(_img):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+        return []
+
+    answers = _run_at_once(_setup(slow)[0].app, 4)
+    assert [code for code, _, _ in answers] == [200] * 4
+    assert max(most) == 1
+    assert max(body["latency_ms"] for _, body, _ in answers) >= 150  # three others were first
+
+
+def test_answers_busy_when_too_many_requests_wait(monkeypatch):
+    monkeypatch.setattr("src.platform.serving.gateway.MAX_WAITING", 2)
+
+    def slow(_img):
+        time.sleep(0.05)
+        return []
+
+    app = _setup(slow)[0].app
+    answers = _run_at_once(app, 5)
+    assert sorted(code for code, _, _ in answers) == [200, 200, 503, 503, 503]
+    assert all(h["Retry-After"] == "1" and b["error"] == "busy" for code, b, h in answers if code == 503)
+    assert [code for code, _, _ in _run_at_once(app, 2)] == [200, 200]  # the places are free again
+
+
+def test_images_too_big_together_are_refused_and_their_memory_is_given_back(monkeypatch):
+    monkeypatch.setattr("src.platform.serving.gateway.MAX_HELD_BYTES", int(2.5 * len(_png())))
+
+    def slow(_img):
+        time.sleep(0.05)
+        return []
+
+    tc, _q, metrics, _c = _setup(slow)
+    assert sorted(code for code, _, _ in _run_at_once(tc.app, 4)) == [200, 200, 503, 503]
+    assert _value(metrics, "apcl_gateway_refused_total", reason="busy") == 2
+    assert [code for code, _, _ in _run_at_once(tc.app, 2)] == [200, 200]
+
+
+def test_an_upload_that_never_ends_gives_its_place_back(monkeypatch):
+    import anyio
+    import httpx
+
+    monkeypatch.setattr("src.platform.serving.gateway.MAX_WAITING", 1)
+    monkeypatch.setattr("src.platform.serving.gateway.UPLOAD_S", 0.05)
+    app = _setup()[0].app
+
+    async def endless():
+        yield b"x"
+        await anyio.sleep(5)
+
+    async def main():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as client:
+            first = await client.post("/v1/detect", content=endless())
+            return first.status_code, (await client.post("/v1/detect", content=_png())).status_code
+
+    assert anyio.run(main) == (408, 200)
+
+
+def test_websocket_gets_busy_as_an_answer_and_stays_open(monkeypatch):
+    tc, *_ = _setup()
+    with tc.websocket_connect("/v1/ws") as ws:
+        monkeypatch.setattr("src.platform.serving.gateway.MAX_WAITING", 0)
+        ws.send_bytes(_png())
+        assert ws.receive_json() == {"request_id": None, "error": "busy"}
+        monkeypatch.undo()
+        ws.send_bytes(_png())
+        assert "detections" in ws.receive_json()

@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: apcl, namespace: argocd}
+spec:
+  description: APCL gateway
+  sourceRepos: [https://github.com/nghon4maeri/autonomous-perception-continuous-learning-platform.git]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: apcl-gateway}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: apps, kind: Deployment}
+    - {group: "", kind: Service}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: apcl-gateway, namespace: argocd}
+spec:
+  project: apcl
+  source:
+    repoURL: https://github.com/nghon4maeri/autonomous-perception-continuous-learning-platform.git
+    targetRevision: feat/research-dev-engineer  # main, once the branch is merged
+    path: configs/kubernetes/gateway
+  destination: {server: https://kubernetes.default.svc, namespace: apcl-gateway}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}

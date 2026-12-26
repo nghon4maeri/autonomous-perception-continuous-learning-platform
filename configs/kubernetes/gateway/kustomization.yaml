@@ -1,0 +1,10 @@
+# The serving gateway. Argo CD applies this folder from GitHub (configs/kubernetes/gitops), so a new version is a commit:
+#   scripts/pin_gateway_image.sh <commit>   writes the digest of the image that CI published for that commit
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apcl-gateway
+resources:
+  - gateway.yaml
+images:
+  - name: ghcr.io/nghon4maeri/apcl-gateway
+    digest: sha256:7e1cb83664c261752a5a960048fc29598358d63a63d4f32cc1dc9cb020fe443d  # commit 2869b8f

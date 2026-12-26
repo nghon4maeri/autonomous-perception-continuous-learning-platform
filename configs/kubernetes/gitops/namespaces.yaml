@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argocd
+  labels:
+    app.kubernetes.io/part-of: apcl
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apcl-gateway
+  labels:
+    app.kubernetes.io/part-of: apcl
+    pod-security.kubernetes.io/enforce: restricted
+---
+# Two gateway pods, because an update runs the new one next to the old one, and the pod that copies a model.
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: apcl-gateway-quota, namespace: apcl-gateway}
+spec:
+  hard:
+    limits.memory: 1088Mi
+    limits.cpu: "5"
+    pods: "3"
+    requests.nvidia.com/gpu: "0"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: apcl-gateway-model, namespace: apcl-gateway}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
