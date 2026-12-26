@@ -1,0 +1,45 @@
+# Does a chosen set of new pictures teach more than a random one of the same size? Fixed before the first result (2026-12-26).
+#
+# The model knows KITTI (daylight, dry, Germany). BDD100K brings night, rain and other cities. From its train split every
+# strategy picks the same number of pictures. YOLO11n is trained on the KITTI train split plus the picked pictures and scored
+# on the whole official BDD100K val split.
+#
+# A picture is the frame at second 10 of its own video, but videos whose names start with the same part ("a32543af-...") seem
+# to come from the same recording: the 70000 train pictures have 42167 such groups. One group is in both official splits: its
+# train pictures are not offered to the strategies.
+strategies: [random, instability, novelty_diversity]
+budget: 2000              # pictures for each strategy
+seeds: [42, 43, 44]       # of the training, and of the random choice; the other two strategies pick the same set every time
+
+# The pool is the same for all strategies: without pictures on which nothing can be seen (almost black, or without any edge).
+pool:
+  min_brightness: 5       # mean gray level, 0 to 255
+  min_sharpness: 5        # variance of the Laplacian
+
+# instability: YOLO sees the picture and its mirror image; boxes that do not agree mean that the model is unsure.
+instability:
+  model_run: 789e5d91aecd4e6985c8a315ef600010   # YOLO11n trained on KITTI only, seed 42
+  confidence: 0.25
+# novelty_diversity: far from every KITTI training picture and from the pictures already picked (DINOv2 ViT-S/14).
+novelty_diversity:
+  min_distance: 0.1       # cosine distance between two picks
+
+# BDD100K category -> our class. A rider and the bike below become one Cyclist, as in KITTI; a bike alone is not a Cyclist.
+# Everything else (truck, bus, train, motor and its rider, signs, lights) has no label, as trucks and trams of KITTI.
+classes: {car: Car, person: Pedestrian, rider on a bike: Cyclist}
+
+training:
+  model: yolo11n          # from the COCO weights, configs/detection/yolo11n_kitti.yaml
+  epochs: 50
+  imgsz: 640
+  weights: last           # no val picture chooses the epoch: neither split may help to pick the model
+
+# A strategy is better than random only if all of this holds. The gain is the difference in mAP50 on BDD100K val, in points.
+#   - the mean over the seeds is at least min_gain_pp
+#   - it is positive for every seed: the training alone moves the result by about a point
+#   - the interval of the mean is above 0, resampled over the groups of val pictures (not single pictures). There are two
+#     comparisons with random, so each interval has 97.5 %
+# Reported next to it, without deciding: every class, night and day, KITTI val (what is lost), and for each strategy the
+# pictures without objects and the labelled boxes per class.
+min_gain_pp: 0.5
+interval: 0.975
