@@ -1,0 +1,87 @@
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import 'tailwindcss';
+
+:root {
+  color-scheme: light;
+  --plane: #fafafa;
+  --surface: #ffffff;
+  --sunken: #f0f0f1;
+  --line: #e3e3e4;
+  --ink: #171717;
+  --ink-2: #5a5a5c;
+  --link: #1757ac;
+  /* one colour for each class of object, the same on every screen */
+  --car: #257de0;
+  --pedestrian: #f47230;
+  --cyclist: #00b894;
+  --other: #8a8a85;
+  --bar: #257de0;
+  --good: #0a7d1b;
+  --bad: #c22f30;
+  --wait: #8a5a00;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --plane: #141415;
+    --surface: #19191b;
+    --sunken: #29292c;
+    --line: #2f2f32;
+    --ink: #ededed;
+    --ink-2: #a1a1a6;
+    --link: #84b9f3;
+    --car: #338ced;
+    --pedestrian: #e76624;
+    --cyclist: #00a888;
+    --other: #8f8f8a;
+    --bar: #338ced;
+    --good: #3fc653;
+    --bad: #f07273;
+    --wait: #fbb315;
+  }
+}
+
+@theme inline {
+  --color-plane: var(--plane);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-link: var(--link);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-wait: var(--wait);
+  --font-sans: 'Inter', ui-sans-serif, system-ui, 'Segoe UI', 'Noto Sans', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'DejaVu Sans Mono', monospace;
+}
+
+body {
+  background: var(--plane);
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+button,
+select,
+a {
+  cursor: pointer;
+}
+
+td,
+th {
+  font-variant-numeric: tabular-nums;
+}
+
+input[type='range'] {
+  accent-color: var(--ink);
+}
