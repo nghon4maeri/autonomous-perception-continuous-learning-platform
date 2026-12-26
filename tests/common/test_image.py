@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from src.common.image import PAD_VALUE, letterbox, letterbox_params
+from src.common.image import PAD_VALUE, hidden_pixels, letterbox, letterbox_params
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -36,6 +36,12 @@ def test_letterbox_to_a_wide_canvas():
     out, scale, (pad_x, pad_y) = letterbox(np.zeros((375, 1242, 3), dtype=np.uint8), (224, 640))
     assert out.shape == (224, 640, 3) and scale == pytest.approx(640 / 1242)
     assert (pad_x, pad_y) == (0, 15) and out[14, 0, 0] == PAD_VALUE and out[15, 0, 0] == 0
+
+
+def test_hidden_places_leave_the_kept_boxes_visible():
+    mask = hidden_pixels((10, 6), [(1.5, 1, 6.2, 5)], [(4, 0, 9, 3)])
+    assert mask.shape == (6, 10) and mask[1:5, 1:4].all() and mask[3:5, 4:7].all()
+    assert not mask[:3, 4:].any() and mask.sum() == 4 * 3 + 2 * 3
 
 
 def test_publisher_reuses_common_letterbox():

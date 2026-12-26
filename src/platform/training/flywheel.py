@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
 MANIFEST_VERSION = 1
+HIDDEN_VERSION = 2  # has places to paint over: code that does not know them must refuse the manifest
 MANIFEST_ARTIFACT = "flywheel_manifest.json"  # names in the MLflow run of the selection
 MATCHES_ARTIFACT = "kitti_tracking_object_overlap.json"
 MAX_BRIGHTNESS_SPREAD = 0.02  # measured on 100 frames: 0.0004 for the right frames, 0.185 for other sequences
@@ -167,15 +168,18 @@ def build_manifest(
 def build_reviewed_manifest(
     queue: Mapping[str, Any], queue_sha256: str, reviewed: Mapping[str, Sequence[Mapping[str, Any]]],
     sizes: Mapping[str, tuple[int, int]], guard: GuardData, *, teacher: Mapping[str, Any] | None = None,
+    hidden: Mapping[str, Sequence[Sequence[float]]] | None = None,
 ) -> dict[str, Any]:
     """The labelled frames of a queue with their boxes (label and pixel corners).
 
     ``teacher`` describes the model that has made the boxes. Without it they are those of a person.
+    ``hidden``: places (pixel corners) that the training paints over, because the teacher is not sure what is there.
     """
     if queue["label_source"] != "auto":
         raise ValueError(f"these frames do not wait for labels (label_source={queue['label_source']})")
     frames = [
-        {**f, "size": list(sizes[f["ref"]]), "boxes": [dict(b) for b in reviewed[f["ref"]]]}
+        {**f, "size": list(sizes[f["ref"]]), "boxes": [dict(b) for b in reviewed[f["ref"]]],
+         **({"hidden": [list(h) for h in hidden[f["ref"]]]} if hidden else {})}
         for f in queue["frames"] if f["ref"] in reviewed
     ]  # fmt: skip
     if not frames:
@@ -186,6 +190,8 @@ def build_reviewed_manifest(
     }  # fmt: skip
     if teacher:
         manifest["teacher"] = dict(teacher)
+    if hidden:
+        manifest["version"] = HIDDEN_VERSION
     manifest["drives"], _ = check_frames(verify_manifest(manifest, guard), guard)
     return manifest
 
@@ -194,9 +200,10 @@ def _check_boxes(frame: Mapping[str, Any]) -> None:
     """Boxes are pixels inside the picture. The training would silently cut or drop any other box."""
     try:
         width, height = frame["size"]
-        numbers = [width, height, *(b[k] for b in frame["boxes"] for k in ("x_min", "y_min", "x_max", "y_max"))]
+        corners = [[b[k] for k in ("x_min", "y_min", "x_max", "y_max")] for b in frame["boxes"]] + list(frame.get("hidden", []))
+        numbers = [width, height, *(n for box in corners for n in box)]
         ok = all(not isinstance(n, bool) and math.isfinite(n) for n in numbers) and all(
-            0 <= b["x_min"] < b["x_max"] <= width and 0 <= b["y_min"] < b["y_max"] <= height for b in frame["boxes"]
+            0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height for x0, y0, x1, y1 in corners
         )
     except (KeyError, TypeError, ValueError) as e:
         raise ValueError(f"{frame['ref']}: unusable boxes ({type(e).__name__} {e})") from None
@@ -215,6 +222,8 @@ def verify_manifest(manifest: Mapping[str, Any], guard: GuardData) -> list[Frame
     for f in manifest["frames"]:
         if {"boxes" in f, "size" in f} != {own_boxes}:
             raise ValueError("frames labelled by a person or a teacher, and only they, bring their own boxes")
+        if ("hidden" in f) != (manifest["version"] == HIDDEN_VERSION) or ("hidden" in f and "teacher" not in manifest):
+            raise ValueError("places to paint over need a teacher and a manifest of version 2")
         if own_boxes:
             _check_boxes(f)
     refs = [FrameRef.parse(f["ref"]) for f in manifest["frames"]]
@@ -255,8 +264,8 @@ def load_manifest(path: Path, sha256: str | None = None) -> dict[str, Any]:
     if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
         raise ValueError(f"{path}: not the expected manifest (sha256 differs)")
     manifest = json.loads(data)
-    if manifest.get("version") != MANIFEST_VERSION:
-        raise ValueError(f"{path}: manifest version {manifest.get('version')}, expected {MANIFEST_VERSION}")
+    if manifest.get("version") not in (MANIFEST_VERSION, HIDDEN_VERSION):
+        raise ValueError(f"{path}: manifest version {manifest.get('version')}, expected {MANIFEST_VERSION} or {HIDDEN_VERSION}")
     if not manifest["frames"]:
         raise ValueError(f"{path}: no frames")
     return manifest

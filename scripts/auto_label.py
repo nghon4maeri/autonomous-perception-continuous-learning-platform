@@ -35,7 +35,7 @@ from scripts.select_hard_cases import EXPERIMENT, PROFILE  # noqa: E402
 from scripts.train_teacher import ARTIFACT, SETTINGS  # noqa: E402
 from src.perception.detection.data_adapter import YOLO_CLASSES  # noqa: E402
 from src.perception.detection.teacher import predict  # noqa: E402
-from src.platform.labeling.auto_label import to_labels, too_weak  # noqa: E402
+from src.platform.labeling.auto_label import to_hide, to_labels, too_weak  # noqa: E402
 from src.platform.tracking.mlflow_helpers import (  # noqa: E402
     hash_config_file,
     log_required_params,
@@ -61,7 +61,7 @@ def load_teacher(run_id: str, folder: Path) -> tuple[Path, dict]:
     if report["quality"].keys() != set(YOLO_CLASSES):
         raise ValueError(f"teacher run {run_id}: measured for {sorted(report['quality'])}, needed {YOLO_CLASSES}")
     limits = yaml.safe_load(SETTINGS.read_text())
-    if reasons := too_weak(report["quality"], limits["min_precision"], limits["min_recall"]):
+    if reasons := too_weak(report["quality"], limits["min_precision"], limits["min_covered"]):
         raise ValueError(f"teacher run {run_id} is too weak to label: {'; '.join(reasons)}")
     return weights, report
 
@@ -74,13 +74,13 @@ def label_frames(args: argparse.Namespace, folder: Path) -> tuple[str, str]:
     weights, report = load_teacher(args.teacher_run, folder)
     sizes = picture_sizes(queue, tracking_root)
     found = predict(weights, [tracking_root / image_path(ref) for ref in sizes], report["imgsz"])
-    boxes = {
-        ref: to_labels(d, report["thresholds"], size, YOLO_CLASSES)
-        for (ref, size), d in zip(sizes.items(), found, strict=True)
-    }
+    boxes, hidden = {}, {}
+    for (ref, size), d in zip(sizes.items(), found, strict=True):
+        boxes[ref] = to_labels(d, report["thresholds"], size, YOLO_CLASSES)
+        hidden[ref] = to_hide(d, report["thresholds"], report["hide_from"], size, YOLO_CLASSES)
     manifest = flywheel.build_reviewed_manifest(
         queue, args.sha256, boxes, sizes, flywheel.GuardData.load(kitti_root, matches),
-        teacher={"run": args.teacher_run, **report},
+        teacher={"run": args.teacher_run, **report}, hidden=hidden,
     )
     data = flywheel.manifest_bytes(manifest)
     sha256 = hashlib.sha256(data).hexdigest()
@@ -101,6 +101,7 @@ def label_frames(args: argparse.Namespace, folder: Path) -> tuple[str, str]:
         labels = [b["label"] for found in boxes.values() for b in found]
         mlflow.log_metrics({
             "frames_labelled": len(boxes), "frames_without_objects": sum(not b for b in boxes.values()),
+            "hidden_places": sum(map(len, hidden.values())),
             **{f"boxes_{label}": labels.count(label) for label in YOLO_CLASSES},
         })
         mlflow.log_text(data.decode(), flywheel.MANIFEST_ARTIFACT)

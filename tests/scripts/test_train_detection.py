@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from src.platform.training import flywheel as fw
@@ -292,6 +293,8 @@ def _flywheel_run(tmp_path, monkeypatch, ref="tracking/training/0000/000001", la
     monkeypatch.setattr(td.GuardData, "load", lambda root, matches: GUARD if matches.is_file() else 1 / 0)
     manifest = {"version": 1, "label_source": label_source, "sources": GUARD.sources,
                 "frames": [{"ref": ref, "score": 1.0, "request_id": "r"} | frame]}
+    if label_source == "teacher":
+        manifest |= {"teacher": {"run": "t"}, "version": 2 if "hidden" in frame else 1}
     td.mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'm.db'}")
     exp = td.mlflow.create_experiment("apcl/track-c/smoke-flywheel", artifact_location=(tmp_path / "art").as_uri())
     with td.mlflow.start_run(experiment_id=exp) as run:
@@ -328,6 +331,22 @@ def test_reviewed_labels_replace_the_ground_truth(tmp_path, kitti, weights, monk
     assert td.main(_argv(tmp_path, kitti, weights, *extra)) == 0
     assert (tmp_path / "yolo/labels/train/tracking_0000_000001.txt").read_text() == expected
     assert FakeTrainer.calls[0]["tags"]["label_source"] == "human"
+
+
+def test_hidden_places_are_painted_in_a_copy_of_the_picture(tmp_path, kitti, weights, monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    _tracking_root(tmp_path, monkeypatch)
+    (source,) = (tmp_path / "data/kitti/tracking/training").rglob("0000/000001.png")
+    cv2.imwrite(str(source), np.full((50, 100, 3), 200, np.uint8))
+    before = source.read_bytes()
+    extra = _flywheel_run(tmp_path, monkeypatch, label_source="teacher", size=[100, 50], boxes=[CAR], hidden=[[40, 10, 80, 30]])
+    assert td.main(_argv(tmp_path, kitti, weights, *extra)) == 0
+    made = tmp_path / "yolo/images/train/tracking_0000_000001.png"
+    assert not made.is_symlink() and source.read_bytes() == before
+    picture = cv2.imread(str(made))
+    x1, y1 = int(CAR["x_max"]), int(CAR["y_max"])
+    assert (picture[10:30, max(x1, 40):80] == 114).all() and (picture[:y1, int(CAR["x_min"]):x1] == 200).all()
+    assert (picture[30:] == 200).all()
 
 
 def test_labels_for_a_picture_of_another_size_are_refused(tmp_path, kitti, weights, monkeypatch):

@@ -7,11 +7,15 @@ Coordinate frame: image plane, absolute pixels, origin top-left, x right, y down
 
 from __future__ import annotations
 
+import math
+from collections.abc import Iterable
+
 import numpy as np
 
 PAD_VALUE = 114  # Ultralytics letterbox gray
 
 
+Box = tuple[float, float, float, float]
 Size = int | tuple[int, int]  # square, or (height, width)
 
 
@@ -44,6 +48,16 @@ def letterbox(img: np.ndarray, size: Size) -> tuple[np.ndarray, float, tuple[int
     canvas = np.full((height, width, 3), PAD_VALUE, dtype=np.uint8)
     canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
     return canvas, scale, (pad_x, pad_y)
+
+
+def hidden_pixels(size: tuple[int, int], hidden: Iterable[Box], kept: Iterable[Box]) -> np.ndarray:
+    """(height, width), True where a picture of ``size`` (width, height) is painted over: the ``hidden`` boxes without the
+    ``kept`` ones, so that no labelled object loses pixels. Boxes are pixel corners x0, y0, x1, y1."""
+    mask = np.zeros((size[1], size[0]), dtype=bool)
+    for boxes, value in ((hidden, True), (kept, False)):
+        for x0, y0, x1, y1 in boxes:
+            mask[int(y0) : math.ceil(y1), int(x0) : math.ceil(x1)] = value
+    return mask
 
 
 def image_stats(img: np.ndarray) -> dict[str, float | int]:

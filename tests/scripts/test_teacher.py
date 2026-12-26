@@ -38,7 +38,8 @@ def test_unusable_splits_are_refused(val, holdout, word):
 
 def test_settings_name_five_drives_and_a_lower_limit():
     settings = yaml.safe_load(tt.SETTINGS.read_text())
-    assert len(set(settings["holdout_drives"])) == 5 and 0 < settings["min_recall"] <= settings["min_precision"] < 1
+    assert len(set(settings["holdout_drives"])) == 5 and 0.5 < settings["min_covered"] < 1 and 0.5 < settings["min_precision"] < 1
+    assert 0.05 <= settings["hide_from"] < 0.2  # the network reports nothing below 0.05
 
 
 class FakeTrainer:
@@ -75,7 +76,7 @@ def teacher(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tt, "YOLOTrainer", FakeTrainer)
     monkeypatch.setattr(tt.torch.cuda, "is_available", lambda: True)
     settings = env / "teacher.yaml"
-    settings.write_text(yaml.dump({"holdout_drives": ["held"], "min_precision": 0.8, "min_recall": 0.7}))
+    settings.write_text(yaml.dump({"holdout_drives": ["held"], "min_precision": 0.8, "min_covered": 0.7, "keep_margin": 0.1, "hide_from": 0.05}))
     for module in (tt, al):
         monkeypatch.setattr(module, "SETTINGS", settings)
     (env / "w").mkdir()
@@ -109,7 +110,7 @@ def _strong(teacher, capsys, **quality):
     """A teacher whose report says that it is good enough."""
     report = teacher.run(capsys, _network([(0, 0.9, 10, 20, 60, 80), (1, 0.2, 5, 5, 9, 9)]))
     run_id = report.pop("run_id")
-    good = {"precision": 0.9, "recall": 0.9, "real_boxes": 5}
+    good = {"precision": 0.9, "recall": 0.6, "covered": 0.9, "real_boxes": 5}
     report |= {"thresholds": dict.fromkeys(al.YOLO_CLASSES, 0.5), "quality": {c: good | quality for c in al.YOLO_CLASSES}}
     mlflow.MlflowClient().log_dict(run_id, report, tt.ARTIFACT)
     return run_id
@@ -126,7 +127,9 @@ def test_teacher_labels_become_a_manifest_that_the_training_accepts(teacher, cap
     uri = mlflow.get_tracking_uri()
     extra = td.load_flywheel(result["run_id"], result["sha256"], uri, teacher.root)
     assert extra.label_source == "teacher" and len(extra.frames) == len(REFS)
-    (box,) = extra.reviewed["0000", "000001"].boxes  # the pedestrian is below the threshold
+    (box,) = extra.reviewed["0000", "000001"].boxes  # the pedestrian is below the threshold: painted over
+    assert extra.reviewed["0000", "000001"].hidden == ((5.0, 5.0, 9.0, 9.0),)
+    assert mlflow.get_run(result["run_id"]).data.metrics["hidden_places"] == len(REFS)
     assert box.class_name == "Car" and (box.bbox_2d.x_min, box.bbox_2d.y_max) == (10.0, 80.0)
     assert extra.reviewed["0000", "000001"].size == SIZE
     run = mlflow.get_run(result["run_id"])
@@ -142,7 +145,7 @@ def test_teacher_labels_become_a_manifest_that_the_training_accepts(teacher, cap
         td.load_flywheel(result["run_id"], "0" * 64, empty, teacher.root, tmp_path / "files")
 
 
-@pytest.mark.parametrize("quality, word", [({"recall": 0.6}, "recall 0.600"), ({"precision": 0.5}, "precision 0.500")])
+@pytest.mark.parametrize("quality, word", [({"covered": 0.6}, "covered 0.600"), ({"precision": 0.5}, "precision 0.500")])
 def test_weak_teacher_labels_nothing(teacher, capsys, quality, word):
     run_id = _strong(teacher, capsys, **quality)
     assert _label(_queue(), run_id) == 1
@@ -173,6 +176,42 @@ def test_a_manifest_must_name_its_teacher():
     assert fw.verify_manifest(manifest | {"teacher": {"run": "r"}}, GUARD)
     with pytest.raises(ValueError, match="names its teacher"):
         fw.verify_manifest(manifest | {"label_source": "human", "teacher": {"run": "r"}}, GUARD)
+
+
+def test_only_a_teacher_may_hide_places_and_only_inside_the_picture():
+    def check(source, version=2, **frame):
+        frame = {"ref": REFS[0], "size": [200, 100], "boxes": [], **frame}
+        extra = {"teacher": {"run": "r"}} if source == "teacher" else {}
+        return fw.verify_manifest({"version": version, "label_source": source, "sources": GUARD.sources, "frames": [frame]} | extra, GUARD)
+
+    assert check("teacher", hidden=[[0, 0, 200, 100]])
+    for source, version in (("human", 2), ("teacher", 1)):  # older code reads version 1 and would not paint
+        with pytest.raises(ValueError, match="need a teacher"):
+            check(source, version, hidden=[[0, 0, 20, 10]])
+    with pytest.raises(ValueError, match="need a teacher"):
+        check("teacher")
+    for bad in ([0, 0, 201, 100], [5, 5, 5, 9], [0, 0, float("nan"), 9], [0, 0, 9]):
+        with pytest.raises(ValueError):
+            check("teacher", hidden=[bad])
+
+
+def test_teacher_is_measured_again_without_a_training(teacher, capsys, monkeypatch):
+    from scripts import measure_teacher as mt
+
+    old = teacher.run(capsys, _network([(0, 0.9, 10, 20, 60, 80)]))
+    client = mlflow.MlflowClient()
+    for key, value in (("seed", "42"), ("model_config_hash", "c")):
+        client.log_param(old["run_id"], key, value)
+    report = {k: v for k, v in old.items() if k not in ("run_id", "hide_from", "hidden_area")}
+    client.log_dict(old["run_id"], report, tt.ARTIFACT)  # as before places were hidden
+    argv = ["--run", old["run_id"], "--kitti-root", str(teacher.root)]
+    assert mt.main(argv) == 0
+    new = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert new.pop("run_id") != old.pop("run_id") and new == old
+    settings = yaml.safe_load(tt.SETTINGS.read_text())
+    tt.SETTINGS.write_text(yaml.dump(settings | {"holdout_drives": ["other"]}))
+    monkeypatch.setattr(tt, "held_out", lambda *a: (None, [], []))
+    assert mt.main(argv) == 1 and "other held-out drives" in capsys.readouterr().err
 
 
 def test_selection_cannot_claim_teacher_labels():

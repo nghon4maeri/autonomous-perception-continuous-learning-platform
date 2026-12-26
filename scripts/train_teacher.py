@@ -35,7 +35,7 @@ from scripts.train_detection import labels_sha256, resolve_weights  # noqa: E402
 from src.perception.detection.data_adapter import KITTI_TO_YOLO, YOLO_CLASSES, KITTIYOLOAdapter  # noqa: E402
 from src.perception.detection.teacher import predict  # noqa: E402
 from src.perception.detection.trainer import YOLOTrainer  # noqa: E402
-from src.platform.labeling.auto_label import Truth, match, pick_thresholds, quality  # noqa: E402
+from src.platform.labeling.auto_label import Truth, covered, match, pick_thresholds, quality  # noqa: E402
 from src.platform.tracking.mlflow_helpers import hash_config_file, resolve_tracking_uri  # noqa: E402
 
 EXPERIMENT = "apcl/track-a/kitti-teacher"
@@ -69,22 +69,41 @@ def truth_of(annotations: Collection[Annotation]) -> Truth:
     return Truth(np.array([KITTI_TO_YOLO[a.class_name] for a in ours], dtype=int), boxes(ours), boxes(unlabelled))
 
 
-def measure(weights: Path, adapter: KITTIDetectionAdapter, held: list[str], imgsz: int) -> dict:
-    """Thresholds of the teacher and the quality of its labels on the held-out drives."""
+def measure(weights: Path, adapter: KITTIDetectionAdapter, held: list[str], imgsz: int, settings: dict) -> dict:
+    """What the teacher may label and hide, and how good that is on the held-out drives."""
     pictures = [adapter.root / "training" / "image_2" / f"{i}.png" for i in held]
-    truths = [truth_of(next(iter(adapter.iter_frames(i))).annotations) for i in held]
-    matched = match(zip(predict(weights, pictures, imgsz), truths, strict=True), YOLO_CLASSES)
-    thresholds = pick_thresholds(matched)
-    return {"thresholds": thresholds, "quality": quality(matched, thresholds)}
+    frames = [next(iter(adapter.iter_frames(i))) for i in held]
+    truths = [truth_of(f.annotations) for f in frames]
+    sizes = [(f.cameras["cam2"].width, f.cameras["cam2"].height) for f in frames]
+    found = list(predict(weights, pictures, imgsz))
+    matched = match(zip(found, truths, strict=True), YOLO_CLASSES)
+    thresholds = {c: round(min(t + settings["keep_margin"], 0.95), 2) for c, t in pick_thresholds(matched).items()}
+    share, area = covered(zip(found, truths, sizes, strict=True), thresholds, settings["hide_from"], YOLO_CLASSES)
+    measured = {c: q | {"covered": share[c]} for c, q in quality(matched, thresholds).items()}
+    return {"thresholds": thresholds, "hide_from": settings["hide_from"], "quality": measured, "hidden_area": area}
+
+
+def log_report(run_id: str, report: dict) -> None:
+    client = MlflowClient()  # by run id: does not depend on which experiment is active after the training
+    client.log_dict(run_id, report, ARTIFACT)
+    client.log_metric(run_id, "hidden_area", report["hidden_area"])
+    for label, q in report["quality"].items():
+        for name in ("precision", "recall", "covered"):
+            client.log_metric(run_id, f"label_{name}_{label}", q[name])
+
+
+def held_out(root: Path, settings: dict) -> tuple[KITTIDetectionAdapter, list[str], list[str]]:
+    """-> (official train split, its frames to train on, its frames of the held-out drives)"""
+    adapter, val = (KITTIDetectionAdapter(root=root, split=s, profile=PROFILE) for s in ("train", "val"))
+    mapping = root / "devkit" / "mapping"
+    drives = load_object_drive_map(mapping / "train_mapping.txt", mapping / "train_rand.txt")
+    return adapter, *split_by_drive(adapter.list_sequences(), val.list_sequences(), drives, settings["holdout_drives"])
 
 
 def train(args: argparse.Namespace) -> tuple[str, dict]:
     settings = yaml.safe_load(SETTINGS.read_text())
     root = resolve_dataset_root("kitti", args.kitti_root)
-    adapter, val = (KITTIDetectionAdapter(root=root, split=s, profile=PROFILE) for s in ("train", "val"))
-    mapping = root / "devkit" / "mapping"
-    drives = load_object_drive_map(mapping / "train_mapping.txt", mapping / "train_rand.txt")
-    ids, held = split_by_drive(adapter.list_sequences(), val.list_sequences(), drives, settings["holdout_drives"])
+    adapter, ids, held = held_out(root, settings)
     print(f"{len(ids)} frames to train on, {len(held)} frames of {len(settings['holdout_drives'])} held-out drives")
 
     out = args.work_dir.expanduser().resolve() / args.model
@@ -108,13 +127,9 @@ def train(args: argparse.Namespace) -> tuple[str, dict]:
     report = {
         "model": args.model, "imgsz": imgsz, "holdout_drives": settings["holdout_drives"], "holdout_frames": len(held),
         "weights_sha256": hashlib.sha256(result.best_weights.read_bytes()).hexdigest(),
-        **measure(result.best_weights, adapter, held, imgsz),
+        **measure(result.best_weights, adapter, held, imgsz, settings),
     }
-    client = MlflowClient()  # by run id: does not depend on which experiment is active after the training
-    client.log_dict(result.run_id, report, ARTIFACT)
-    for label, q in report["quality"].items():
-        for name in ("precision", "recall"):
-            client.log_metric(result.run_id, f"label_{name}_{label}", q[name])
+    log_report(result.run_id, report)
     return result.run_id, report
 
 

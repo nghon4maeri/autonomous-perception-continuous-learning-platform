@@ -1,15 +1,21 @@
 """Boxes of a teacher model as training labels: which ones to keep, and how good they are compared with real labels.
 
+Each box has one of three fates by its score: a label, a place that is painted over because the teacher is not sure what
+is there, or nothing. Without the second one, every object that the teacher misses teaches the student "nothing here".
+
 Boxes are pixels ``x_min, y_min, x_max, y_max``, origin in the top left corner of the picture. No PyTorch here.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+from src.common.image import Box, hidden_pixels
 
 IOU_MATCH = 0.5  # a label counts as right when it overlaps a real box of its class at least this much
 THRESHOLDS = np.round(np.arange(0.05, 0.951, 0.01), 2)
@@ -101,13 +107,44 @@ def quality(matched: Mapping[str, Matched], thresholds: Mapping[str, float]) -> 
     return out
 
 
-def too_weak(measured: Mapping[str, Mapping[str, float]], min_precision: float, min_recall: float) -> list[str]:
-    """Reasons why a teacher must not label anything. A class without a measurement counts as too weak."""
+def covered(
+    pictures: Iterable[tuple[Detections, Truth, tuple[int, int]]], thresholds: Mapping[str, float], hide_from: float,
+    labels: Sequence[str],
+) -> tuple[dict[str, float], float]:
+    """-> (per class the share of the real boxes that do not teach "nothing here", share of the picture area painted over)
+
+    Such a box has a label of its class, or at least half of it is painted over. The third element of a picture is its
+    size (width, height).
+    """
+    safe, real, areas = np.zeros(len(labels)), np.zeros(len(labels)), []
+    for found, truth, size in pictures:
+        kept = to_labels(found, thresholds, size, labels)
+        hidden = hidden_pixels(size, to_hide(found, thresholds, hide_from, size, labels), [_corners(b) for b in kept])
+        areas.append(hidden.mean())
+        labelled = np.zeros(len(truth.boxes), bool)
+        for label in sorted(kept, key=lambda b: -b["score"]):  # one label is one object, also in a crowd
+            corners = np.array([_corners(label)], dtype=float)
+            common = _overlap(corners, truth.boxes)[0]
+            iou = common / np.maximum(_area(corners) + _area(truth.boxes) - common, 1e-9)
+            iou[labelled | (truth.classes != labels.index(label["label"]))] = -1
+            if len(iou) and iou.max() >= IOU_MATCH:
+                labelled[iou.argmax()] = True
+        for box, cls, done in zip(truth.boxes, truth.classes, labelled, strict=True):
+            x0, y0, x1, y1 = np.clip(np.round(box), 0, None).astype(int)
+            inside = hidden[y0 : max(y1, y0 + 1), x0 : max(x1, x0 + 1)]
+            safe[cls] += done or (inside.size > 0 and inside.mean() >= 0.5)
+            real[cls] += 1
+    share = {label: float(s / r) if r else 0.0 for label, s, r in zip(labels, safe, real, strict=True)}
+    return share, float(np.mean(areas))
+
+
+def too_weak(measured: Mapping[str, Mapping[str, float]], min_precision: float, min_covered: float) -> list[str]:
+    """Reasons why a teacher must not label anything. A class or a value without a measurement counts as too weak."""
     return [
-        f"{label}: {name} {q[name]:.3f} is below {least}"
+        f"{label}: {name} {q.get(name, math.nan):.3f} is below {least}"
         for label, q in measured.items()
-        for name, least in (("precision", min_precision), ("recall", min_recall))
-        if not q[name] >= least
+        for name, least in (("precision", min_precision), ("covered", min_covered))
+        if not q.get(name, math.nan) >= least
     ]
 
 
@@ -124,3 +161,17 @@ def to_labels(
         if score >= thresholds[label] and x0 < x1 and y0 < y1:
             out.append({"label": label, "x_min": x0, "y_min": y0, "x_max": x1, "y_max": y1, "score": round(float(score), 4)})
     return out
+
+
+def _corners(label: Mapping[str, Any]) -> Box:
+    return label["x_min"], label["y_min"], label["x_max"], label["y_max"]
+
+
+def to_hide(
+    found: Detections, thresholds: Mapping[str, float], hide_from: float, size: tuple[int, int], labels: Sequence[str]
+) -> list[Box]:
+    """The boxes that are too uncertain for a label but may well be an object, cut at the border of the picture."""
+    unsure = found.scores < np.array([thresholds[labels[int(c)]] for c in found.classes], dtype=float)
+    pick = np.flatnonzero(unsure & (found.scores >= hide_from))
+    rest = Detections(found.classes[pick], found.scores[pick], found.boxes[pick])
+    return [_corners(b) for b in to_labels(rest, dict.fromkeys(labels, 0.0), size, labels)]

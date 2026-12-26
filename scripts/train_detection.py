@@ -272,7 +272,7 @@ def reviewed_labels(frame: dict[str, Any]) -> ReviewedLabels:
                    BoundingBox2D(b["x_min"], b["y_min"], b["x_max"], b["y_max"]))
         for b in frame["boxes"]
     ]
-    return ReviewedLabels(tuple(frame["size"]), boxes)
+    return ReviewedLabels(tuple(frame["size"]), boxes, tuple(tuple(h) for h in frame.get("hidden", ())))
 
 
 def ensure_dataset(kitti_root: Path, yolo_out: Path, profile: str, train_hash: str,

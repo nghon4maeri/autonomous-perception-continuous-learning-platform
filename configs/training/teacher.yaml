@@ -10,7 +10,17 @@ holdout_drives:
   - 2011_09_28_drive_0038_sync
   - 2011_09_28_drive_0047_sync
 
-# Lowest quality of its labels on these drives, for every class. A teacher below it labels nothing.
-# The same drives have chosen its epoch and thresholds, so the measured quality is a little optimistic.
+# What happens to a box of the teacher. Its score is compared with the threshold of its class, the one with the best balance
+# of wrong and missing labels on the drives above, plus keep_margin:
+#   at least that high          -> a label
+#   from hide_from up to that   -> no label, the place is painted over in the training picture
+#   below hide_from             -> ignored
+keep_margin: 0.10
+hide_from: 0.05
+
+# Lowest quality on these drives, for every class. A teacher below it labels nothing.
+#   precision: share of the labels that are right
+#   covered:   share of the real objects that have a label or are painted over; the others teach "nothing here"
+# The same drives have chosen the epoch, the thresholds and the two values above, so the measured quality is optimistic.
 min_precision: 0.80
-min_recall: 0.70
+min_covered: 0.80

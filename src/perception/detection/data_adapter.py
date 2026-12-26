@@ -32,6 +32,7 @@ import yaml
 from datasets.adapters.kitti.adapter import KITTIDetectionAdapter, KITTITrackingAdapter
 from datasets.adapters.schema import Annotation, SensorFrame
 from datasets.adapters.uri import uri_to_local_path
+from src.common.image import PAD_VALUE, Box, hidden_pixels
 
 logger = logging.getLogger(__name__)
 
@@ -88,19 +89,39 @@ TRACKING_PREFIX = "tracking_"  # file names of the frames that are not in the of
 
 @dataclass(frozen=True)
 class ReviewedLabels:
-    """What a person or a teacher model has drawn on a picture of ``size`` (width, height). No boxes means: no objects."""
+    """What a person or a teacher model has drawn on a picture of ``size`` (width, height). No boxes means: no objects.
+
+    ``hidden``: places (pixel corners) that are painted over, because the teacher is not sure what is there."""
 
     size: tuple[int, int]
     boxes: Sequence[Annotation]
+    hidden: Sequence[Box] = ()
 
 
-def _write_frame(frame: SensorFrame, name: str, img_dir: Path, lbl_dir: Path) -> None:
+def _write_frame(frame: SensorFrame, name: str, img_dir: Path, lbl_dir: Path, hidden: Sequence[Box] = ()) -> None:
     cam = frame.cameras["cam2"]
     lines = (_annotation_to_yolo_line(ann, cam.width, cam.height) for ann in frame.annotations)
     dst_img = img_dir / f"{name}.png"
-    if not dst_img.exists():  # a symlink: the images take about 20 GB
+    if hidden:
+        _write_painted(frame, dst_img, hidden)
+    elif not dst_img.exists():  # a symlink: the images take about 20 GB
         dst_img.symlink_to(uri_to_local_path(cam.image_uri))
     (lbl_dir / f"{name}.txt").write_text("\n".join(ln for ln in lines if ln is not None))
+
+
+def _write_painted(frame: SensorFrame, dst: Path, hidden: Sequence[Box]) -> None:
+    """A copy of the picture with the ``hidden`` places in gray."""
+    import cv2
+
+    cam = frame.cameras["cam2"]
+    picture = cv2.imread(str(uri_to_local_path(cam.image_uri)))
+    if picture is None:
+        raise ValueError(f"cannot read the picture of frame {frame.frame_id}")
+    kept = [(a.bbox_2d.x_min, a.bbox_2d.y_min, a.bbox_2d.x_max, a.bbox_2d.y_max) for a in frame.annotations]
+    picture[hidden_pixels((cam.width, cam.height), hidden, kept)] = PAD_VALUE
+    dst.unlink(missing_ok=True)  # never write through a link: it would change the dataset
+    if not cv2.imwrite(str(dst), picture):
+        raise OSError(f"cannot write {dst}")
 
 
 def add_tracking_frames(
@@ -122,14 +143,16 @@ def add_tracking_frames(
         found = set()
         for frame in adapter.iter_frames(sequence):
             if frame.frame_id in ids:
+                hidden: Sequence[Box] = ()
                 if reviewed is not None:
                     labels, cam = reviewed[sequence, frame.frame_id], frame.cameras["cam2"]
                     if labels.size != (cam.width, cam.height):
                         raise ValueError(f"{sequence}/{frame.frame_id} was labelled as {labels.size}, "
                                          f"the picture has {cam.width}x{cam.height}")
                     frame = replace(frame, annotations=list(labels.boxes))
+                    hidden = labels.hidden
                 name = f"{TRACKING_PREFIX}{sequence}_{frame.frame_id}"
-                _write_frame(frame, name, output_dir / "images" / "train", output_dir / "labels" / "train")
+                _write_frame(frame, name, output_dir / "images" / "train", output_dir / "labels" / "train", hidden)
                 found.add(frame.frame_id)
         if found != ids:
             raise FileNotFoundError(f"tracking sequence {sequence} has no images for {sorted(ids - found)[:3]}")

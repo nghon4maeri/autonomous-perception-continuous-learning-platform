@@ -6,9 +6,11 @@ import pytest
 from src.platform.labeling.auto_label import (
     Detections,
     Truth,
+    covered,
     match,
     pick_thresholds,
     quality,
+    to_hide,
     to_labels,
     too_weak,
 )
@@ -68,9 +70,30 @@ def test_threshold_drops_the_wrong_labels_and_keeps_the_right_ones():
 
 
 def test_weak_or_unmeasured_class_is_named():
-    good, weak = {"precision": 0.9, "recall": 0.8}, {"precision": 0.7, "recall": float("nan")}
+    good, weak = {"precision": 0.9, "covered": 0.8}, {"precision": 0.7}  # "covered" was never measured
     assert too_weak({"Car": good}, 0.8, 0.7) == []
     assert [r.split(":")[0] for r in too_weak({"Car": good, "Cyclist": weak}, 0.8, 0.7)] == ["Cyclist", "Cyclist"]
+
+
+def test_unsure_boxes_are_hidden_and_the_rest_is_ignored():
+    found = _found((0, 0.9, 0, 0, 10, 10), (0, 0.3, 20, 0, 130, 10), (1, 0.55, 40, 0, 50, 10), (0, 0.04, 60, 0, 70, 10))
+    limits = {"Car": 0.5, "Pedestrian": 0.6}
+    assert to_hide(found, limits, 0.05, (100, 80), LABELS) == [(20.0, 0.0, 100.0, 10.0), (40.0, 0.0, 50.0, 10.0)]
+
+
+def test_real_objects_are_covered_by_a_label_or_by_paint():
+    limits = {"Car": 0.5, "Pedestrian": 0.5}
+    found = _found((0, 0.9, 0, 0, 10, 10), (0, 0.2, 20, 0, 26, 10), (0, 0.2, 40, 0, 44, 10), (0, 0.9, 80, 0, 90, 10))
+    truth = _truth((0, 0, 0, 10, 10), (0, 20, 0, 30, 10), (0, 40, 0, 50, 10), (0, 60, 0, 70, 10), (1, 80, 0, 90, 10))
+    share, area = covered([(found, truth, (100, 80))], limits, 0.05, LABELS)
+    assert share == {"Car": 0.5, "Pedestrian": 0.0}  # labelled and 60 % painted; not 40 %, not missed, not another class
+    assert area == pytest.approx((60 + 40) / 8000)
+
+
+def test_one_label_covers_one_of_two_people_in_a_crowd():
+    found, truth = _found((1, 0.9, 0, 0, 10, 20)), _truth((1, 0, 0, 10, 20), (1, 2, 0, 12, 20))
+    share, _ = covered([(found, truth, (100, 80))], {"Car": 0.5, "Pedestrian": 0.5}, 0.05, LABELS)
+    assert share["Pedestrian"] == 0.5
 
 
 def test_labels_are_cut_at_the_border_and_filtered_per_class():
