@@ -10,7 +10,7 @@
 #
 # Not bit-reproducible: the generated Dockerfile runs apt-get (and fetches cuda-keyring/DCGM) without
 # pinned versions, so a rebuild gives a NEW digest; re-run the A/B benchmark
-# (references/tech-stack/kserve.md 5.1) before re-pinning.
+# before re-pinning.
 # Disk (measured 2026-12-20): full image 16.9 GB (9.1 GiB download) unless present; the one-off
 # registry push needs ~3.6 GB on /home temporarily. Afterwards free the full image and its build
 # cache (~10.6 GB): docker rmi "$FULL" && docker builder prune -af   (inside minikube docker-env).

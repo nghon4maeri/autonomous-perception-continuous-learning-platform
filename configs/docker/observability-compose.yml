@@ -8,7 +8,7 @@
 # network_mode: host + loopback listeners: the scrape targets (gateway :8080, log monitor :9109,
 # drift monitor :9108) and the webhook receiver (:9095) are host processes on 127.0.0.1, and
 # nothing here is reachable from the LAN (Prometheus 127.0.0.1:9090, Alertmanager :9093 with the
-# HA gossip port disabled, Grafana :3000). Verify with `ss -ltnp` (references/tech-stack/observability.md).
+# HA gossip port disabled, Grafana :3000). Verify with `ss -ltnp`.
 #
 # Login (C7): Prometheus and Alertmanager ask for user `apcl` and APCL_METRICS_PASSWORD. This also
 # stops DNS rebinding: a browser has no login for a foreign host name that resolves to 127.0.0.1.

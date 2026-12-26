@@ -4,7 +4,7 @@
 #
 # Resources: GPU requests = limits = 1 (the only GPU; one GPU workload at a time).
 # Memory 2Gi / CPU 2: Triton RSS measured 1.47-1.52 GiB under load, CPU <= ~160% at the
-# 337 req/s plateau with no cgroup throttling (task 3.8, references/tech-stack/kserve.md).
+# 337 req/s plateau with no cgroup throttling.
 #
 # Autoscaling (KEDA, Prometheus req/s): target 101 req/s per replica = 70% of the 1-replica
 # throughput THROUGH THE MESH (Istio ambient + waypoint, the only allowed path since task 3.9):

@@ -1,4 +1,4 @@
-"""Host side of the retraining pipeline. kubectl is replaced; the real run is documented in references/."""
+"""Host side of the retraining pipeline. kubectl is replaced."""
 
 import contextlib
 import json

@@ -16,7 +16,7 @@ in Silver, drift detected, rule pending/firing) come from Silver polling (2 s) a
 the drift monitor's own transition runs carry the tag ``demo_run_id`` = that run id.
 
 Prerequisites (this script only starts the Python processes): Kafka + topics, SeaweedFS, MLflow
-server, observability compose; minikube stopped. See references/features/phase3-exit-demo.md.
+server, observability compose; minikube stopped.
 """
 
 from __future__ import annotations

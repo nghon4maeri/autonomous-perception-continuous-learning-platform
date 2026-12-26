@@ -4,7 +4,7 @@
   "status": "measured",
   "blockers": [],
   "hardware": "RTX 4060 Laptop 8GB VRAM (driver 620.73.04), 14 GiB RAM, Ubuntu 24.04 native, torch 2.5.1+cu121",
-  "git_commit": "e385636",
+  "git_commit": "bbe8ca5",
   "detection": {
     "experiment": "apcl/track-a/kitti-detection-eval",
     "spec": "experiments/yolov8n-vs-yolo11n-kitti/spec.yaml",
@@ -403,7 +403,7 @@
         "seed": 42
       }
     ],
-    "notes": "Val = sequences 0017-0020 (seqmap written from real frame counts; KITTI has no official tracking val). Detections: yolo11n run 9eac38897eb6403390919510cb7e970b (detections_sha256 in run). Tracker configs: configs/tracking/*_kitti.yaml at cc5beb0.",
+    "notes": "Val = sequences 0017-0020 (seqmap written from real frame counts; KITTI has no official tracking val). Detections: yolo11n run 9eac38897eb6403390919510cb7e970b (detections_sha256 in run). Tracker configs: configs/tracking/*_kitti.yaml at 5bee240.",
     "superseded_reason": "contaminated_detector_train_overlap: 0017/0018 frames were in the detector's training set, so these numbers risk optimistic bias and are not a valid held-out estimate. Do not compare directly with tracking (val_clean covers different sequences/scenes). Kept for history only; the MLflow runs carry tags contaminated_detector_train_overlap=true, superseded_by_clean_run=<run id>, archived=true. Do not cite."
   },
   "entry_format": {

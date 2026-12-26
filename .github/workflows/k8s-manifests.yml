@@ -1,5 +1,5 @@
 # Render + schema-validate the Kustomize manifests (task 3.7). No cluster: server-side
-# dry-run is run by hand against minikube (references/tech-stack/kubernetes.md).
+# dry-run is run by hand against minikube.
 name: k8s-manifests
 on:
   pull_request:

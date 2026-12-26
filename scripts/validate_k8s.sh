@@ -6,7 +6,7 @@
 # without a schema fails the run.
 # Used by `make k8s-validate` and .github/workflows/k8s-manifests.yml. Needs kubectl + docker;
 # no cluster. Server-side checks (`kubectl apply --dry-run=server -k ...`) need a cluster and
-# are run by hand (see references/tech-stack/kubernetes.md).
+# are run by hand.
 #
 # KUBECONFORM_DNS: DNS server for the kubeconform container (schema download). Default
 # 8.8.8.8 because this laptop's Docker daemon lists unreachable resolvers first; set it

@@ -4,7 +4,7 @@
 # compares each result with the expectation, writes the transcript to $1 (default stdout) and
 # deletes the pods. Exit 1 if any scenario differs.
 #
-#   scripts/mesh_authz_check.sh references/tech-stack/istio-authz-check.txt
+#   scripts/mesh_authz_check.sh /tmp/istio-authz-check.txt
 #
 # Pods: apcl-serving/authz-gateway  (SA apcl-client-gateway: the allowed caller)
 #       apcl-serving/authz-intruder (SA apcl-authz-intruder: in the mesh, not allowed)
@@ -137,7 +137,7 @@ run "16. reset — in-mesh SA to the waypoint Envoy admin :15000" apcl-serving a
 # KNOWN GAP (recorded, not a pass of the policy): ztunnel does not capture waypoint pods, so
 # allow-nothing does not cover them, and the Envoy stats port 15020 (annotated for Prometheus
 # scraping) answers any pod. Telemetry only, no data path. Closing it needs a NetworkPolicy and
-# a CNI that enforces it; minikube's default bridge CNI does not (references/tech-stack/istio.md §6).
+# a CNI that enforces it; minikube's default bridge CNI does not.
 run "17. 200 KNOWN GAP — in-mesh SA reads waypoint Envoy stats :15020" apcl-serving authz-intruder 200 \
   "$C http://$WP_IP:15020/stats/prometheus"
 

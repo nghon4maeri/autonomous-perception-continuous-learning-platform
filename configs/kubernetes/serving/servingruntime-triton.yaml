@@ -2,7 +2,7 @@
 # ships tritonserver:23.05-py3, too old for the RTX 4060 driver stack and not digest-pinned).
 # Image: Triton 2.75.0 (26.11) with ONLY the onnxruntime backend, built by the official
 # compose.py (server r26.11) from tritonserver:26.11-py3 + cuda-dl-base min: 7.27 GB vs 16.9 GB
-# for the full image, same latency/throughput (A/B runs in references/tech-stack/kserve.md 5.1).
+# for the full image, same latency/throughput in A/B runs.
 # Built locally in minikube's Docker (scripts/build_triton_onnxruntime.sh); the digest is the
 # repo digest from a one-off local registry push. No registry runs, hence imagePullPolicy Never.
 # Args follow the upstream kserve-tritonserver runtime; metrics on 8002 for Prometheus/KEDA.

@@ -9,8 +9,7 @@ changes. Design notes:
   (S2 smoke: 0.172 > 0.1 between sequences), so the reference holds exactly the frames of the
   current window: rows of ``reference_run_id`` with the same ``(sequence, frame, camera)``
   (``__L<k>`` replay suffix stripped). A change is then due to the images, not the scene mix.
-  This only works for replay (production has no counterfactual frame); see
-  references/features/phase3-exit-demo.md for the limits.
+  This only works for replay (production has no counterfactual frame).
 - **Explicit unknown.** Fewer than ``min_rows`` paired rows (or only stale ones) => state
   ``unknown``, ``apcl_drift_detected`` = 0 and score NaN: old data never keeps an alert firing.
 - **Debounced MLflow runs.** One run per confirmed state change (``confirm_evals`` consecutive

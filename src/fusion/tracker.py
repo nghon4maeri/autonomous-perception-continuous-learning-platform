@@ -56,7 +56,7 @@ class Detection3D:
 
 @dataclass(frozen=True)
 class FusionConfig:
-    """Starting values. Only the motion (accelerations, their times, turn_density) was fitted: references/parts/fusion.md."""
+    """Starting values. Only the motion (accelerations, their times, turn_density) was fitted, on KITTI tracking."""
 
     lidar_std_m: float = 0.2
     camera_std_px: float = 5.0  # of the middle of a camera box, plus a share of its width: the middle of the

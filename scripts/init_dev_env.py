@@ -7,7 +7,7 @@ changed and no value is printed, so the script is safe to run again.
 
 To rotate an S3 secret, empty its line, run this script and recreate the containers with
 ``docker compose ... up -d --force-recreate`` (a changed value alone does not recreate them).
-MLflow passwords: references/tech-stack/mlflow.md.
+MLflow keeps its passwords in its own user database (below): change them there.
 
 Outside the repo, in ``~/.config/apcl``: ``mlflow-auth/`` (MLflow user database) and ``metrics/``
 (login of Prometheus and Alertmanager, derived from ``APCL_METRICS_PASSWORD``).

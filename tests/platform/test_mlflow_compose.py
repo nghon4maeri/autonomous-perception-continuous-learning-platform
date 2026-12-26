@@ -1,6 +1,5 @@
 """Static checks of the MLflow and SeaweedFS compose files (MLflow server = single writer of the
-repo store, references/tech-stack/mlflow.md; one S3 identity per service,
-references/tech-stack/seaweedfs.md). No Docker needed."""
+repo store; one S3 identity per service). No Docker needed."""
 
 from __future__ import annotations
 

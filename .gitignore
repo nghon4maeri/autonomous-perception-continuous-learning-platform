@@ -115,11 +115,8 @@ secrets/
 *~
 .DS_Store
 
-# Claude Code: ignore only externally-installed skills (npm/npx installs)
-# APCL-authored skills, agents, and rules in .claude/ ARE tracked.
-.claude/skills/nvidia-skill-finder/
-.claude/skills/triton-onnx-model-repository/
-.claude/skills/warp-eval/
+# Claude Code: skills stay on this machine; the settings, agents and rules in .claude/ are tracked.
+.claude/skills/
 skills-lock.json
 
 # Logs
@@ -134,13 +131,19 @@ temp/
 # Upstream clones of vendored Claude skills (installed copies live in .claude/skills/)
 .claude/vendor/
 
-# Local-only working docs (plans, proposals, progress, prompts) — never pushed.
-# Published documentation lives in references/ (per part / tech stack / feature).
-docs/
+# Documents stay on this machine: the repository holds the product, README.md and the licence notices.
+/docs/
+/references/
+*.md
+!/README.md
+!/THIRD_PARTY_NOTICES.txt
+!/CLAUDE.md
+!.claude/agents/*.md
+!.claude/rules/**/*.md
+CLAUDE.local.md
 
 # Track APCL-authored Claude Code configurations
 # (ECC plugin files are managed by claude plugin commands, not git)
-!.claude/skills/apcl-*/
 !.claude/agents/apcl-*/
 !.claude/rules/apcl/
 !.claude/settings.json
@@ -152,6 +155,5 @@ docs/
 # Graphify local knowledge graph output
 graphify-out/
 
-# Local MCP registration (absolute paths) and local instructions
+# Local MCP registration (absolute paths)
 .mcp.json
-CLAUDE.local.md

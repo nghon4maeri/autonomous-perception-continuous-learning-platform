@@ -126,7 +126,6 @@ class TestSchemaFiles:
     def test_one_schema_file_per_topic_and_no_strays(self):
         files = sorted(p.name for p in SCHEMA_DIR.glob("*.schema.json"))
         assert files == [f"{t}.schema.json" for t in ALL_TOPICS]
-        assert (SCHEMA_DIR / "README.md").exists()
 
     @pytest.mark.parametrize("topic", ALL_TOPICS)
     def test_schema_is_valid_draft_2020_12(self, topic):

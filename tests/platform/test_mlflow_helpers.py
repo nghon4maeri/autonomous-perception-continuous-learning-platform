@@ -216,7 +216,7 @@ def test_tracking_uri_allows_server_temp_sqlite_and_explicit_override(tmp_path, 
     assert resolve_tracking_uri() == "http://localhost:5000"  # default = the tracking server
     monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'x.db'}")
     assert resolve_tracking_uri().endswith("x.db")  # tests / smoke stores elsewhere are fine
-    # maintenance escape hatch while the server is stopped (documented in mlflow.md)
+    # maintenance escape hatch while the server is stopped
     monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_MLFLOW_DB}")
     monkeypatch.setenv("APCL_ALLOW_DIRECT_SQLITE", "1")
     assert resolve_tracking_uri() == f"sqlite:///{REPO_MLFLOW_DB}"

@@ -61,7 +61,7 @@ def resolve_tracking_uri() -> str:
     """$MLFLOW_TRACKING_URI or the tracking server; refuse a direct sqlite URI on the repo store.
 
     Other sqlite stores (pytest tmp dirs, smoke outputs) are allowed. While the server is stopped,
-    maintenance can set APCL_ALLOW_DIRECT_SQLITE=1 (references/tech-stack/mlflow.md). A safety
+    maintenance can set APCL_ALLOW_DIRECT_SQLITE=1. A safety
     rail, not access control: hard links or copies of the DB are not detected.
     """
     return check_tracking_uri(os.getenv("MLFLOW_TRACKING_URI") or DEFAULT_TRACKING_URI)

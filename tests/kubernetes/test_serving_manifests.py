@@ -242,7 +242,7 @@ def test_latency_spike_yaml_has_isvc_profile_with_sources():
 
 
 def test_triton_runtime_uses_local_onnxruntime_only_build():
-    """The runtime image is the compose.py onnxruntime-only build (references/tech-stack/kserve.md):
+    """The runtime image is the compose.py onnxruntime-only build:
     built locally in minikube's Docker, so it must never be pulled (no registry runs)."""
     rt = _kind(_overlay_docs(SERVING), "ServingRuntime")[0]
     c = rt["spec"]["containers"][0]

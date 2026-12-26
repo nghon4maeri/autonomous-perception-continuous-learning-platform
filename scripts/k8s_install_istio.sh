@@ -8,7 +8,7 @@
 #
 # minikube docker driver: istio-cni needs global.platform=minikube (Istio platform prerequisites).
 # Resource requests are lowered from the chart defaults (istiod 500m/2048Mi, ztunnel 200m/512Mi),
-# sized for a one-node laptop cluster; usage is measured in references/tech-stack/istio.md.
+# sized for a one-node laptop cluster.
 set -euo pipefail
 
 ISTIO_VERSION=1.32.2
