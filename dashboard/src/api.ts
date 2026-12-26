@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 
 export type Box3D = { x: number; y: number; z: number; length: number; width: number; height: number; yaw: number; coordinate_frame: string }
-export type Labelled = { track_id: string; class: string; box: number[]; box3d: Box3D | null }
-export type Detected = { class: string; confidence: number; box: number[] }
+export type Labelled = { track_id: string; class: string; box: number[]; box3d: Box3D | null; found?: boolean | null }
+/** `right`: null when nobody can say, because the box lies on an area or a class that KITTI does not label */
+export type Detected = { class: string; confidence: number; box: number[]; right: boolean | null }
 export type Frame = {
   sequence: string; split: string; index: number; frame: string; count: number; width: number; height: number; focal: number | null
   objects: Labelled[]; detections: Detected[] | null
 }
+export type Track = { track_id: string; class: string; frames: number[]; distance: (number | null)[] }
+export type Sequence = { sequence: string; split: string; count: number; tracks: Track[] }
 export type Pair = { seed: string; baseline_run: string; baseline_map50: number; candidate_run: string; candidate_map50: number; gain_pp: number }
 export type Gate = {
   run: string; time: number; decision: 'rejected' | 'eligible'; reasons: string[]; pairs: Pair[]; split: string
@@ -17,9 +20,9 @@ export type Content = Record<string, number>
 export type Queue = { id: string; run: string; time: number; dataset: string; strategy: string; count: number; content: Content }
 export type Item = {
   name: string; picture: string; sequence?: string; index?: number; score?: number; instability?: number | null; novelty?: number | null
-  weather?: string | null; timeofday?: string | null; objects?: Record<string, number> | null
+  weather?: string | null; timeofday?: string | null; size?: [number, number]; boxes?: { class: string; box: number[] }[] | null
 }
-export type QueuePage = Queue & { page: number; pages: number; items: Item[] }
+export type QueuePage = Queue & { page: number; pages: number; matching: number; facets: Record<string, Record<string, number>>; items: Item[] }
 export type Verdict = { strategy: string; gains_pp: Record<string, number>; mean_pp: number; low_pp: number; high_pp: number; better: boolean; against: string[] }
 export type Overview = {
   services: { name: string; port: number; up: boolean; page: string | null }[]
@@ -27,23 +30,24 @@ export type Overview = {
   teachers: { run: string; time: number; model: string; usable: boolean; limits: { min_precision: number; min_covered: number }; quality: Record<string, { precision: number; recall: number; covered: number }> }[]
 }
 export type Split = { name: string; pictures: number; groups: number; hash: string | null; night?: number }
-export type Dataset = { name: string; use: string; unit: string; rule: string; splits: Split[]; shared: number }
-export type Datasets = { datasets: Dataset[]; sequences: { name: string; split: string }[] }
+export type Dataset = { id: string; splits: Split[]; shared: number }
+export type Datasets = { datasets: Dataset[]; sequences: { name: string; split: string; frames: number }[]; model: boolean }
 
 export type State<T> = { data: T | null; error: string | null; loading: boolean; retry: () => void }
 
+/** Throws an Error whose message is a key of `t().errors`, or a text of the server. */
 export async function load<T>(path: string, signal?: AbortSignal): Promise<T> {
   let response: Response
   try {
     response = await fetch(path, { signal })
   } catch (e) {
     if (signal?.aborted) throw e
-    throw new Error('Không nối được với máy chủ của bảng điều khiển.')
+    throw new Error('offline')
   }
   const body = await response.json().catch(() => undefined)
   signal?.throwIfAborted()
-  if (!response.ok) throw new Error(body?.error ?? `Máy chủ trả lỗi ${response.status}.`)
-  if (body === undefined) throw new Error('Máy chủ trả về dữ liệu không đọc được.')
+  if (!response.ok) throw new Error(body?.error ?? 'unavailable')
+  if (body === undefined) throw new Error('unreadable')
   return body as T
 }
 

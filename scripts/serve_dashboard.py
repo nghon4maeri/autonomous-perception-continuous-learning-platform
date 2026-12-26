@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 import yaml  # noqa: E402
 
+from src.perception.detection.data_adapter import KITTI_TO_YOLO, YOLO_CLASSES  # noqa: E402
 from src.platform.dashboard.app import create_app  # noqa: E402
 from src.platform.dashboard.sources import Datasets, Experiments  # noqa: E402
 from src.platform.tracking.mlflow_helpers import resolve_tracking_uri  # noqa: E402
@@ -88,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    datasets = Datasets(Path(args.data_root), args.bdd100k_labels, detector(args.onnx) if args.onnx else None)
+    learned = {kitti: YOLO_CLASSES[i] for kitti, i in KITTI_TO_YOLO.items() if i is not None}
+    datasets = Datasets(Path(args.data_root), args.bdd100k_labels, detector(args.onnx) if args.onnx else None, learned)
     app = create_app(datasets, mlflow_experiments(resolve_tracking_uri()), page)
     print(f"http://localhost:{args.port}")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")

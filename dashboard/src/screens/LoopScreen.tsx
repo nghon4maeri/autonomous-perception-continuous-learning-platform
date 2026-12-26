@@ -1,103 +1,118 @@
-import { ArrowRight } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { ArrowRight, Check, X } from 'lucide-react'
 import { useApi, type Frame, type Overview, type QueuePage } from '../api'
 import { conditions } from '../gate'
-import { day, label, number, signed, strategy } from '../format'
+import { day, label, number, percent, signed, strategy } from '../format'
+import { t } from '../i18n'
 import { Camera } from '../parts/Camera'
-import { Loaded, Mark, Panel, RunId, Section, Title } from '../parts/basics'
+import { Loaded, Mark, Page, Panel, RunId, Section, Title } from '../parts/basics'
 import { link } from '../route'
 
-type Step = { name: string; kind: 'good' | 'bad' | 'none'; state: string; detail: ReactNode; run?: string; time?: number; to?: string }
+type Step = { name: string; kind: 'good' | 'bad' | 'none'; state: string; detail: string; run?: string; time?: number; to?: string }
 
 export function steps({ queues, teachers, comparison, gate }: Overview): Step[] {
+  const say = t().loop
   const queue = [...queues].sort((a, b) => b.time - a.time)[0], teacher = teachers[0]
-  const failed = gate ? conditions(gate).filter((c) => c.kind === 'bad').length : 0
+  const better = comparison?.verdicts.some((v) => v.better)
   return [
     queue
-      ? { name: 'Chọn ảnh', kind: 'good', state: `${number(queues.length)} bộ ảnh`, detail: `Bộ mới nhất lấy từ ${queue.dataset}`, run: queue.run, time: queue.time, to: link('anh-de-hoc') }
-      : { name: 'Chọn ảnh', kind: 'none', state: 'Chưa có', detail: 'Chưa có bộ ảnh nào' },
+      ? { name: say.pick, kind: 'good', state: say.sets(number(queues.length)), detail: say.newest(queue.dataset), run: queue.run, time: queue.time, to: link('pictures') }
+      : { name: say.pick, kind: 'none', state: say.nothing, detail: say.noSets },
     teacher
-      ? { name: 'Gán nhãn tự động', kind: teacher.usable ? 'good' : 'bad', state: teacher.usable ? 'Model thầy đủ tốt để gán nhãn' : 'Model thầy chưa đủ tốt để gán nhãn', run: teacher.run, time: teacher.time,
-          detail: weakness(teacher) }
-      : { name: 'Gán nhãn tự động', kind: 'none', state: 'Chưa có', detail: 'Chưa đo model thầy nào' },
+      ? { name: say.label, kind: teacher.usable ? 'good' : 'bad', state: teacher.usable ? say.teacherGood : say.teacherBad, run: teacher.run, time: teacher.time, detail: weakness(teacher) }
+      : { name: say.label, kind: 'none', state: say.nothing, detail: say.noTeacher },
     comparison
-      ? { name: 'So các cách chọn', kind: comparison.verdicts.some((v) => v.better) ? 'good' : 'bad', state: comparison.verdicts.some((v) => v.better) ? 'Có cách tốt hơn ngẫu nhiên' : 'Chưa cách nào được chứng minh là hơn ngẫu nhiên',
-          detail: comparison.verdicts.map((v) => `${strategy(v.strategy)} ${signed(v.mean_pp)} điểm`).join(', '), run: comparison.run }
-      : { name: 'So các cách chọn', kind: 'none', state: 'Chưa có kết quả', detail: 'Cần huấn luyện xong mọi seed của từng cách chọn' },
+      ? { name: say.compare, kind: better ? 'good' : 'bad', state: better ? say.better : say.notBetter,
+          detail: comparison.verdicts.map((v) => `${strategy(v.strategy)} ${t().points(signed(v.mean_pp))}`).join(', '), run: comparison.run }
+      : { name: say.compare, kind: 'none', state: say.noComparison, detail: say.noComparisonWhy },
     gate
-      ? { name: 'Cổng duyệt', kind: gate.decision === 'eligible' ? 'good' : 'bad', state: gate.decision === 'eligible' ? 'Đủ điều kiện' : 'Từ chối', run: gate.run, time: gate.time, to: link('cong-duyet'),
-          detail: gate.decision === 'eligible' ? 'Người quản lý có thể đưa model lên chạy' : `${failed} điều kiện chưa đạt` }
-      : { name: 'Cổng duyệt', kind: 'none', state: 'Chưa chạy', detail: 'Chưa có model nào được xét' },
+      ? { name: say.gate, kind: gate.decision === 'eligible' ? 'good' : 'bad', state: gate.decision === 'eligible' ? say.eligible : say.rejected, run: gate.run, time: gate.time, to: link('gate'),
+          detail: gate.decision === 'eligible' ? say.mayPromote : t().gate.failed(conditions(gate).filter((c) => c.kind === 'bad').length) }
+      : { name: say.gate, kind: 'none', state: say.notRun, detail: say.noModel },
   ]
 }
 
 /** The rule is in src/platform/labeling/auto_label.py: enough labels are right, and enough objects are labelled or painted over. */
 function weakness({ model, quality, limits }: Overview['teachers'][number]): string {
-  const low = ([['Nhãn đúng', 'precision', limits.min_precision], ['Vật có nhãn hoặc được che', 'covered', limits.min_covered]] as const).flatMap(([name, key, least]) => {
-    const weak = Object.entries(quality).filter(([, q]) => !(q[key] >= least)).map(([c, q]) => `${label(c)} ${number(q[key] * 100, 1)}%`)
-    return weak.length ? [`${name}: ${weak.join(', ')}, cần ${number(least * 100)}%`] : []
+  const say = t().loop
+  const low = ([[say.precision, 'precision', limits.min_precision], [say.covered, 'covered', limits.min_covered]] as const).flatMap(([name, key, least]) => {
+    const weak = Object.entries(quality).filter(([, q]) => !(q[key] >= least)).map(([c, q]) => `${label(c)} ${percent(q[key])}`)
+    return weak.length ? [say.least(name, weak.join(', '), percent(least, 0))] : []
   })
-  return [model, ...(low.length ? low : ['Đạt ở mọi loại vật thể'])].join('. ')
+  return [model, ...(low.length ? low : [say.teacherFine])].join('. ')
 }
 
-function Hardest() {
+const SIGNS = { good: [Check, 'border-good text-good'], bad: [X, 'border-bad text-bad'], none: [null, 'border-ink-2 border-dashed'] } as const
+
+/** The way of a model as a road with stations. Behind a station that is not passed the road is broken. */
+function Road({ data }: { data: Overview }) {
+  return (
+    <ol className="mb-10 grid lg:grid-cols-4">
+      {steps(data).map((s, i, all) => {
+        const [Icon, tone] = SIGNS[s.kind]
+        return (
+          <li key={s.name} className="relative pb-8 pl-12 last:pb-0 lg:pt-12 lg:pr-6 lg:pb-0 lg:pl-0">
+            {i < all.length - 1 && (
+              <span aria-hidden className={`absolute top-8 bottom-0 left-[15px] border-l-2 lg:top-[15px] lg:right-0 lg:bottom-auto lg:left-8 lg:border-t-2 lg:border-l-0 ${s.kind === 'good' ? 'border-good' : 'border-dashed border-grid'}`} />
+            )}
+            <span aria-hidden className={`absolute top-0 left-0 flex size-8 items-center justify-center rounded-full border-2 bg-plane ${tone}`}>{Icon && <Icon size={16} strokeWidth={2} />}</span>
+            <h2 className="text-sm text-ink-2">{s.name}</h2>
+            <p className="mt-0.5 text-[17px] leading-snug font-medium text-balance">{s.state}</p>
+            <p className="mt-1 text-sm text-ink-2">{s.detail}</p>
+            <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
+              {s.time && <time>{day(s.time)}</time>}
+              {s.run && <RunId id={s.run} />}
+              {s.to && <a href={s.to} aria-label={t().loop.open(s.name)} className="inline-flex size-6 items-center justify-center rounded text-link transition-colors hover:bg-sunken"><ArrowRight size={16} strokeWidth={1.5} aria-hidden /></a>}
+            </p>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function Unusual() {
   const queue = useApi<QueuePage>('/api/queues/kitti_tracking/log')
   const first = queue.data?.items[0]
   const frame = useApi<Frame>(first ? `/api/frames/${first.sequence}/${first.index}` : null)
   if (!first || !frame.data) return null // an extra: the screen is complete without it
-  const f = frame.data
+  const f = frame.data, say = t().loop
   return (
-    <Section title="Một khung hình khó trong log" aside={<a className="text-sm text-link hover:underline" href={link('khung-hinh', { chuoi: f.sequence, khung: f.index })}>Mở khung hình</a>}
-      note={`Điểm khó ${number(first.score ?? 0, 2)}. Chuỗi ${f.sequence}, khung ${f.frame}, ${f.objects.length} vật thể có nhãn`}>
-      <Camera frame={f} picture={first.picture} labels model={false} chosen={null} onChoose={() => undefined} />
+    <Section title={say.unusual} note={say.unusualNote(number(first.score ?? 0, 2), f.sequence, f.frame)}
+      aside={<a className="text-sm text-link hover:underline" href={link('frames', { sequence: f.sequence, frame: f.index })}>{say.openFrame}</a>}>
+      <Camera frame={f} picture={first.picture} />
     </Section>
   )
 }
 
 export function LoopScreen(_: { query: URLSearchParams }) {
   const state = useApi<Overview>('/api/overview')
+  const say = t().loop
   return (
-    <Loaded state={state}>
-      {(data) => (
-        <>
-          <Title note="Từ ảnh khó trên đường đến model được phép thay model đang chạy">Vòng học</Title>
-          <div className="grid gap-x-8 xl:grid-cols-[1fr_280px]">
-            <Section title="Kết quả mới nhất của từng bước">
+    <Page>
+      <Loaded state={state}>
+        {(data) => (
+          <>
+            <Title note={say.note}>{say.title[data.gate?.decision ?? 'none']}</Title>
+            <Road data={data} />
+            <Unusual />
+            <Section title={say.services}>
               <Panel>
-                <ol>
-                  {steps(data).map((s, i) => (
-                    <li key={s.name} className="grid gap-x-6 gap-y-1 border-b border-line px-4 py-4 last:border-0 sm:grid-cols-[180px_1fr_auto]">
-                      <span className="font-medium"><span className="mr-2 font-mono text-[13px] font-normal text-ink-2">{i + 1}</span>{s.name}</span>
-                      <span>
-                        <Mark kind={s.kind}>{s.state}</Mark>
-                        <span className="mt-0.5 block text-sm text-ink-2">{s.detail}</span>
-                      </span>
-                      <span className="flex items-start gap-3 text-sm text-ink-2 sm:justify-end">
-                        {s.time && <time>{day(s.time)}</time>}
-                        {s.run && <RunId id={s.run} />}
-                        {s.to ? <a href={s.to} aria-label={`Mở ${s.name}`} className="inline-flex size-6 items-center justify-center rounded text-link transition-colors hover:bg-sunken"><ArrowRight size={16} strokeWidth={1.5} aria-hidden /></a> : <span className="size-6" />}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              </Panel>
-            </Section>
-            <Section title="Dịch vụ trên máy này">
-              <Panel>
-                <ul className="text-sm">
-                  {data.services.map((s) => (
-                    <li key={s.name} className="flex h-10 items-center justify-between border-b border-line px-4 last:border-0">
-                      {s.page && s.up ? <a className="text-link hover:underline" href={s.page} target="_blank" rel="noreferrer">{s.name}</a> : <span>{s.name}</span>}
-                      <Mark kind={s.up ? 'good' : 'none'}>{s.up ? 'Đang chạy' : 'Tắt'}</Mark>
-                    </li>
-                  ))}
+                <ul className="grid grid-cols-2 gap-x-6 gap-y-3 p-4 text-sm sm:grid-cols-3 xl:grid-cols-6">
+                  {data.services.map((s) => {
+                    const name = say.serviceNames[s.name] ?? s.name
+                    return (
+                      <li key={s.name}>
+                        {s.page && s.up ? <a className="text-link hover:underline" href={s.page} target="_blank" rel="noreferrer">{name}</a> : name}
+                        <span className="block text-[13px]"><Mark kind={s.up ? 'good' : 'none'}>{s.up ? say.up : say.down}</Mark></span>
+                      </li>
+                    )
+                  })}
                 </ul>
               </Panel>
             </Section>
-          </div>
-          <Hardest />
-        </>
-      )}
-    </Loaded>
+          </>
+        )}
+      </Loaded>
+    </Page>
   )
 }

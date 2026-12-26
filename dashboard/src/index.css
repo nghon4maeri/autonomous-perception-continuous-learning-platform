@@ -9,6 +9,7 @@
   --surface: #ffffff;
   --sunken: #f0f0f1;
   --line: #e3e3e4;
+  --grid: #cfcfd2;
   --ink: #171717;
   --ink-2: #5a5a5c;
   --link: #1757ac;
@@ -30,6 +31,7 @@
     --surface: #19191b;
     --sunken: #29292c;
     --line: #2f2f32;
+    --grid: #45454a;
     --ink: #ededed;
     --ink-2: #a1a1a6;
     --link: #84b9f3;
@@ -49,6 +51,7 @@
   --color-surface: var(--surface);
   --color-sunken: var(--sunken);
   --color-line: var(--line);
+  --color-grid: var(--grid);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
   --color-link: var(--link);
@@ -71,6 +74,11 @@ body {
   outline-offset: 2px;
 }
 
+/* inside a drawing in metres an outline of 2px is 2 m wide; these parts show the focus with their own edge */
+.own-focus:focus-visible {
+  outline: none;
+}
+
 button,
 select,
 a {
@@ -82,6 +90,21 @@ th {
   font-variant-numeric: tabular-nums;
 }
 
-input[type='range'] {
-  accent-color: var(--ink);
+/* The scrubber over the tracks. The thumb is as thin as the line that runs on through the tracks, so both stand at one place. */
+.scrubber {
+  appearance: none;
+  background: linear-gradient(var(--line), var(--line)) center / 100% 4px no-repeat;
+}
+.scrubber::-webkit-slider-thumb {
+  appearance: none;
+  width: 2px;
+  height: 24px;
+  background: var(--ink);
+}
+.scrubber::-moz-range-thumb {
+  width: 2px;
+  height: 24px;
+  border: 0;
+  border-radius: 0;
+  background: var(--ink);
 }

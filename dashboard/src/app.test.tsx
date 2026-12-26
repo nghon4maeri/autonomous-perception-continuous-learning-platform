@@ -1,10 +1,12 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 import App from './App'
-import type { Frame, Gate, Overview } from './api'
+import type { Frame, Gate, Overview, Queue, QueuePage, Sequence } from './api'
 import { conditions } from './gate'
 import { number, reason, signed } from './format'
+import { setLanguage, t } from './i18n'
+import { runs } from './parts/Tracks'
 import { link, parse } from './route'
 import { steps } from './screens/LoopScreen'
 
@@ -22,6 +24,11 @@ const frame = (index: number): Frame => ({
   objects: [{ track_id: '4', class: 'Car', box: [1, 2, 30, 40], box3d }, { track_id: '9', class: 'Pedestrian', box: [5, 5, 9, 9], box3d: null }],
 })
 
+const tracks: Sequence = { sequence: '0001', split: 'train', count: 7, tracks: [
+  { track_id: '4', class: 'Car', frames: [0, 1, 2, 5, 6], distance: [14, 13, 12, 10.2, 9] }, { track_id: '9', class: 'Pedestrian', frames: [5, 6], distance: [null, null] },
+  { track_id: '12', class: 'Cyclist', frames: [2, 3], distance: [30, 29] }] }
+const sequence = { '/api/sequences/0001': tracks, '/api/datasets': { datasets: [], sequences: [{ name: '0001', split: 'train', frames: 7 }], model: false } }
+
 function serve(answers: Record<string, unknown>) {
   const calls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
@@ -37,19 +44,19 @@ test('numbers are Vietnamese, with a real minus sign', () => {
 })
 
 test('a link keeps its question', () => {
-  const { screen: name, query } = parse(link('khung-hinh', { chuoi: '0001', khung: 5 }))
-  expect([name, query.get('chuoi'), query.get('khung')]).toEqual(['khung-hinh', '0001', '5'])
+  const { screen: name, query } = parse(link('frames', { sequence: '0001', frame: 5, page: undefined }))
+  expect([name, query.get('sequence'), query.get('frame'), query.has('page')]).toEqual(['frames', '0001', '5', false])
 })
 
 test('every reason of the gate stands under its condition', () => {
-  const kinds = Object.fromEntries(conditions(gate).map((c) => [c.name, c.kind]))
-  expect(kinds).toEqual({ 'So sánh cùng điều kiện': 'good', 'Nguồn của nhãn': 'bad', 'Mức tăng từng seed': 'bad', 'Khoảng tin cậy 95%': 'bad', 'Độ trễ': 'good', 'Mô phỏng CARLA': 'bad' })
+  const kinds = Object.fromEntries(conditions(gate).map((c) => [c.id, c.kind]))
+  expect(kinds).toEqual({ fair: 'good', labels: 'bad', gain: 'bad', interval: 'bad', latency: 'good', carla: 'bad' })
 })
 
 test('a missing measurement is never shown as passed', () => {
   const old = { ...gate, reasons: [], interval_pp: null, latency: { budget_p99_ms: 20, seeds: { 42: { run: 'l', p99_ms: 11 }, 43: null } } }
-  const kinds = Object.fromEntries(conditions(old).map((c) => [c.name, c.kind]))
-  expect([kinds['Khoảng tin cậy 95%'], kinds['Độ trễ']]).toEqual(['none', 'none'])
+  const kinds = Object.fromEntries(conditions(old).map((c) => [c.id, c.kind]))
+  expect([kinds.interval, kinds.latency]).toEqual(['none', 'none'])
 })
 
 test('a gate without pairs compared nothing', () => {
@@ -83,14 +90,14 @@ test('a teacher is weak for the reason that the rule gives', () => {
 
 test('an answer that is not JSON is an error, not an endless wait', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>')))
-  window.location.hash = link('cong-duyet')
+  window.location.hash = link('gate')
   render(<App />)
   expect((await screen.findByRole('alert')).textContent).toContain('không đọc được')
 })
 
 test('the gate screen shows the refusal and the gains', async () => {
   serve({ '/api/gates': [gate] })
-  window.location.hash = link('cong-duyet')
+  window.location.hash = link('gate')
   render(<App />)
   expect(await screen.findByRole('heading', { name: 'Từ chối, 4 điều kiện chưa đạt' })).toBeTruthy()
   expect(screen.getByText('+0,91 điểm')).toBeTruthy()
@@ -100,7 +107,7 @@ test('the gate screen shows the refusal and the gains', async () => {
 test('an error can be tried again', async () => {
   const answers: Record<string, unknown> = {}
   serve(answers)
-  window.location.hash = link('cong-duyet')
+  window.location.hash = link('gate')
   render(<App />)
   expect((await screen.findByRole('alert')).textContent).toBe('không có')
   answers['/api/gates'] = []
@@ -109,13 +116,126 @@ test('an error can be tried again', async () => {
 })
 
 test('stepping through frames keeps the address and the limits', async () => {
-  const calls = serve({ '/api/frames/0001/5': frame(5), '/api/frames/0001/6': frame(6), '/api/datasets': { datasets: [], sequences: [{ name: '0001', split: 'train' }] } })
-  window.location.hash = link('khung-hinh', { chuoi: '0001', khung: 5 })
+  const calls = serve({ ...sequence, '/api/frames/0001/5': frame(5), '/api/frames/0001/6': frame(6) })
+  window.location.hash = link('frames', { sequence: '0001', frame: 5 })
   render(<App />)
   expect(await screen.findByText('Không có hộp 3D')).toBeTruthy()
   expect(screen.getByText('10,2 m')).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: 'Khung sau' }))
   await waitFor(() => expect(calls).toContain('/api/frames/0001/6'))
-  expect(window.location.hash).toBe('#/khung-hinh?chuoi=0001&khung=6')
+  await waitFor(() => expect(window.location.hash).toBe('#/frames?sequence=0001&frame=6'))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Khung sau' })).toHaveProperty('disabled', true))
+})
+
+test('an object that is hidden for a while has two runs', () => {
+  expect(runs([0, 1, 2, 5, 6])).toEqual([[0, 2], [5, 6]])
+})
+
+test('a chosen object shows its numbers, and one that is elsewhere opens at its first frame', async () => {
+  const calls = serve({ ...sequence, '/api/frames/0001/5': frame(5), '/api/frames/0001/2': frame(2) })
+  window.location.hash = link('frames', { sequence: '0001', frame: 5 })
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Xe hơi 4, khung 0 đến 6' }))
+  expect(screen.getByText('4,0 × 2,0 × 1,5 m')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Người đi xe đạp 12, khung 2 đến 3' }))
+  await waitFor(() => expect(calls).toContain('/api/frames/0001/2'))
+})
+
+test('a click on the row of a pinned object goes there and keeps it, whatever the pointer passes', async () => {
+  const calls = serve({ ...sequence, '/api/frames/0001/5': frame(5), '/api/frames/0001/6': frame(6) })
+  window.location.hash = link('frames', { sequence: '0001', frame: 5 })
+  render(<App />)
+  const name = await screen.findByRole('button', { name: 'Xe hơi 4, khung 0 đến 6' })
+  await userEvent.click(name)
+  const row = name.nextElementSibling as HTMLElement
+  row.getBoundingClientRect = () => ({ left: 0, width: 60 }) as DOMRect
+  fireEvent.click(row, { clientX: 60 })
+  await waitFor(() => expect(calls).toContain('/api/frames/0001/6'))
+  await userEvent.hover(screen.getByRole('button', { name: 'Người đi xe đạp 12, khung 2 đến 3' }))
+  expect(name.getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByText('4,0 × 2,0 × 1,5 m')).toBeTruthy()
+})
+
+test('the space bar plays to the last frame and stops, also without the list of objects', async () => {
+  const calls = serve({ '/api/datasets': sequence['/api/datasets'], '/api/frames/0001/4': frame(4), '/api/frames/0001/5': frame(5), '/api/frames/0001/6': frame(6) })
+  window.location.hash = link('frames', { sequence: '0001', frame: 4 })
+  render(<App />)
+  await screen.findByText('10,2 m')
+  await userEvent.keyboard(' ')
+  expect(screen.getByRole('button', { name: 'Dừng' })).toBeTruthy()
+  await waitFor(() => expect(calls).toContain('/api/frames/0001/6'))
+  expect(window.location.hash).toBe('#/frames?sequence=0001&frame=4') // the address waits until it stops
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Phát' })).toBeTruthy())
+  await waitFor(() => expect(window.location.hash).toBe('#/frames?sequence=0001&frame=6'))
+  expect(calls).not.toContain('/api/frames/0001/7')
+})
+
+test('no set shows a score that did not pick it', async () => {
+  const random = { ...queue, id: 'bdd100k/random-42', strategy: 'random-42' }
+  serve({ '/api/queues': [random], '/api/queues/bdd100k/random-42?page=0': { ...page, ...random } })
+  window.location.hash = link('pictures')
+  render(<App />)
+  expect(await screen.findByRole('button', { name: 'Xem ảnh a' })).toBeTruthy()
+  expect(screen.queryByText(/0,50/)).toBeNull()
+})
+
+test('an interval below zero is not said to contain zero', () => {
+  expect(reason('95% interval of the gain [-2.00, -1.00] pp includes no gain')).toBe('Từ −2,00 đến −1,00, chưa chắc là có tăng')
+})
+
+test('the comparison names what the model missed and what it added', async () => {
+  const f = frame(5)
+  f.objects[0]!.found = true
+  f.objects[1]!.found = false
+  f.detections = [{ class: 'Car', confidence: 0.9, box: [1, 2, 30, 40], right: true }, { class: 'Car', confidence: 0.4, box: [50, 2, 70, 9], right: false },
+    { class: 'Car', confidence: 0.3, box: [80, 2, 90, 9], right: null }]
+  serve({ ...sequence, '/api/datasets': { ...sequence['/api/datasets'], model: true }, '/api/frames/0001/5?model=true': f })
+  window.location.hash = link('frames', { sequence: '0001', frame: 5 })
+  render(<App />)
+  for (const text of ['1 đúng', '1 bỏ sót', '1 thừa', '1 không xét', 'Bỏ sót: Người đi bộ', 'Thừa: Xe hơi']) expect(await screen.findByText(text)).toBeTruthy()
+})
+
+const queue: Queue = { id: 'bdd100k/instability', run: 'r', time: 1, dataset: 'BDD100K', strategy: 'instability', count: 2, content: { night: 1 } }
+const page: QueuePage = { ...queue, page: 0, pages: 1, matching: 2, facets: { timeofday: { night: 1, daytime: 1 } },
+  items: ['a', 'b'].map((name) => ({ name, picture: `/${name}`, instability: 0.5, timeofday: 'night', size: [1280, 720], boxes: name === 'a' ? [{ class: 'Car', box: [0, 0, 9, 9] }] : [] })) }
+
+test('a filter goes to the address and to the server', async () => {
+  const calls = serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?page=0': page, '/api/queues/bdd100k/instability?page=0&timeofday=night': { ...page, matching: 1, items: [page.items[0]] } })
+  window.location.hash = link('pictures')
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: /^Đêm/ }))
+  expect(await screen.findByText('1 trong 2 ảnh')).toBeTruthy()
+  expect(calls).toContain('/api/queues/bdd100k/instability?page=0&timeofday=night')
+  expect(window.location.hash).toContain('timeofday=night')
+  await userEvent.click(screen.getByRole('button', { name: 'Bỏ lọc' }))
+  expect(await screen.findByText('2 ảnh')).toBeTruthy()
+})
+
+test('a picture opens large and the next one follows', async () => {
+  serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?page=0': page })
+  window.location.hash = link('pictures')
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Xem ảnh a, Lúng túng 0,50' }))
+  expect(await screen.findByRole('dialog', { name: '1 xe hơi' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Ảnh sau' }))
+  expect(await screen.findByRole('dialog', { name: 'Không có vật thể' })).toBeTruthy()
+})
+
+test('the language changes at once and is remembered', async () => {
+  serve({ '/api/gates': [gate] })
+  window.location.hash = link('gate')
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Từ chối, 4 điều kiện chưa đạt' })
+  await userEvent.click(screen.getByRole('radio', { name: 'EN' }))
+  expect(screen.getByRole('heading', { name: 'Rejected, 4 conditions not met' })).toBeTruthy()
+  expect(screen.getByText('+0.91 points')).toBeTruthy()
+  expect([document.documentElement.lang, localStorage.getItem('apcl-language')]).toEqual(['en', 'en'])
+  expect(document.body.textContent).not.toMatch(/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i)
+})
+
+test('both languages say the same number of things about the server errors, the classes and the strategies', () => {
+  const keys = () => [t().errors, t().classes, t().strategies, t().pictures.times, t().pictures.weathers, t().pictures.about, t().data.sets, t().gate.reasons.sources].map((x) => Object.keys(x))
+  const vietnamese = keys()
+  setLanguage('en')
+  expect(keys()).toEqual(vietnamese)
 })

@@ -7,8 +7,8 @@ export function parse(hash: string): Route {
   return { screen, query: new URLSearchParams(query) }
 }
 
-export const link = (screen: string, query: Record<string, string | number> = {}) => {
-  const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString()
+export const link = (screen: string, query: Record<string, string | number | undefined> = {}) => {
+  const q = new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]]))).toString()
   return `#/${screen}${q ? `?${q}` : ''}`
 }
 

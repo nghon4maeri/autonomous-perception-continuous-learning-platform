@@ -44,12 +44,12 @@ def create_app(datasets: Datasets, experiments: Experiments, page: Path | None =
 
     @app.exception_handler(NotFound)
     async def not_found(_request: Request, error: NotFound) -> JSONResponse:
-        return JSONResponse({"error": str(error)}, 404)
+        return JSONResponse({"error": "not_found", "detail": str(error)}, 404)
 
     @app.exception_handler(Exception)
     async def failed(request: Request, error: Exception) -> JSONResponse:
         logger.error("%s: %s", request.url.path, error, exc_info=error)  # the reason stays in the log: it may name local paths
-        return JSONResponse({"error": "Không đọc được dữ liệu. Xem log của máy chủ."}, 503, HEADERS)  # made outside the middleware above
+        return JSONResponse({"error": "unavailable"}, 503, HEADERS)  # made outside the middleware above
 
     @app.get("/api/overview")
     def get_overview() -> dict[str, Any]:
@@ -61,21 +61,26 @@ def create_app(datasets: Datasets, experiments: Experiments, page: Path | None =
 
     @app.get("/api/datasets")
     def get_datasets() -> dict[str, Any]:
-        return {"datasets": datasets.splits, "sequences": [{"name": s, "split": split} for s, split in datasets.sequences.items()]}
+        return {"datasets": datasets.splits, "sequences": datasets.sequence_list(), "model": datasets.detect is not None}
 
     @app.get("/api/frames/{sequence}/{index}")
-    def get_frame(sequence: str, index: int) -> dict[str, Any]:
-        return datasets.frame(sequence, index)
+    def get_frame(sequence: str, index: int, model: bool = False) -> dict[str, Any]:
+        return datasets.frame(sequence, index, model)
+
+    @app.get("/api/sequences/{sequence}")
+    def get_tracks(sequence: str) -> dict[str, Any]:
+        return datasets.tracks(sequence)
 
     @app.get("/api/queues")
     def get_queues() -> list[dict[str, Any]]:
         return experiments.queues()
 
     @app.get("/api/queues/{dataset}/{strategy}")
-    def get_queue(dataset: str, strategy: str, page: int = 0) -> dict[str, Any]:
+    def get_queue(dataset: str, strategy: str, page: int = 0, timeofday: str = "", weather: str = "", has: str = "") -> dict[str, Any]:
         if page < 0:
             raise NotFound("pages start at 0")
-        return experiments.queue(f"{dataset}/{strategy}", page, datasets.keyframes.get("train", {}))
+        return experiments.queue(f"{dataset}/{strategy}", page, datasets.keyframes.get("train", {}),
+                                 {"timeofday": timeofday, "weather": weather, "has": has})
 
     @app.get("/api/pictures/kitti_tracking/{sequence}/{index}")
     def get_tracking_picture(sequence: str, index: int) -> FileResponse:

@@ -13,6 +13,7 @@ from src.platform.dashboard import sources
 from src.platform.dashboard.app import create_app
 from tests.helpers import write_kitti_tracking_seq
 
+LEARNED = {"Car": "Car", "Van": "Car", "Pedestrian": "Pedestrian"}
 LIMITS = {"min_precision": 0.8, "min_covered": 0.8, "epochs": 50}
 QUALITY = {"Car": {"precision": 0.9, "recall": 0.8, "covered": 0.85}}
 LOG = [{"ref": f"tracking/training/0000/{i:06d}", "score": s} for i, s in enumerate((0.2, 0.9, 0.5))]
@@ -80,9 +81,10 @@ def world(tmp_path):
     (tmp_path / "secret.jpg").write_bytes(b"secret")
     labels = tmp_path / "keyframes.json.gz"
     night = kf.Keyframe("clear", "night", (("Car", (0, 0, 9, 9)), ("Car", (1, 1, 9, 9))))
-    kf.save({"train": {"b-2": night, "a-0": night}, "val": {"b-9": night}}, labels)
+    day = kf.Keyframe("rainy", "daytime", (("Pedestrian", (0, 0, 9, 9)),))
+    kf.save({"train": {"b-2": night, "a-0": day}, "val": {"b-9": night}}, labels)
     client = FakeClient()
-    datasets = sources.Datasets(tmp_path, labels)
+    datasets = sources.Datasets(tmp_path, labels, learned=LEARNED)
     experiments = sources.Experiments(client, lambda run, name: ARTIFACTS[run, name], load_arrays, LIMITS)
     app = create_app(datasets, experiments)
     return SimpleNamespace(datasets=datasets, mlflow=client, get=TestClient(app, base_url="http://localhost", raise_server_exceptions=False).get)
@@ -102,12 +104,46 @@ def test_a_frame_has_boxes_in_the_ego_frame(world):
 def test_the_model_sees_the_picture_of_the_frame(world):
     seen = []
     world.datasets.detect = lambda path: seen.append(path) or [SimpleNamespace(class_name="Car", confidence=0.5, bbox=(1, 2, 3, 4))]
-    assert world.get("/api/frames/0017/1").json()["detections"] == [{"class": "Car", "confidence": 0.5, "box": [1, 2, 3, 4]}]
+    assert world.get("/api/frames/0017/1").json()["detections"] is None and not seen  # it costs time, so only when asked
+    assert world.get("/api/frames/0017/1?model=true").json()["detections"] == [{"class": "Car", "confidence": 0.5, "box": [1, 2, 3, 4], "right": False}]
     assert seen[0].name == "000001.png" and seen[0].parent.name == "0017"
 
 
+def test_the_labels_are_compared_with_the_model(world):
+    found = [("Car", 0.9, (5, 5, 20, 20)), ("Car", 0.8, (5, 5, 20, 19)), ("Car", 0.7, (1, 1, 2, 2)), ("Pedestrian", 0.6, (5, 5, 20, 20))]
+    world.datasets.detect = lambda _path: [SimpleNamespace(class_name=c, confidence=p, bbox=b) for c, p, b in found]
+    body = world.get("/api/frames/0000/1?model=true").json()
+    assert body["objects"][0]["found"] is True
+    # right, a second box on the same car, on a DontCare area, the wrong class
+    assert [d["right"] for d in body["detections"]] == [True, False, None, False]
+    assert "found" not in world.get("/api/frames/0000/1").json()["objects"][0]
+
+
+@pytest.mark.parametrize(("labels", "found", "expected"), [
+    ([("Van", (0, 0, 10, 10))], [("Car", 0.5, (0, 0, 10, 10))], ([True], [True])),  # the model learned vans as cars
+    ([("Truck", (0, 0, 10, 10))], [("Car", 0.5, (0, 0, 10, 10))], ([None], [None])),  # it never learned trucks
+    ([("Car", (0, 0, 10, 10))], [("Car", 0.5, (0, 0, 10, 4))], ([False], [False])),  # not the same object
+    ([("Car", (0, 0, 10, 10))], [("Car", 0.3, (0, 0, 10, 10)), ("Car", 0.9, (0, 0, 10, 8))], ([True], [False, True])),  # the surer box first
+    ([], [], ([], [])),
+])  # fmt: skip
+def test_compare(labels, found, expected):
+    assert sources.compare(labels, found, LEARNED) == expected
+
+
+def test_a_sequence_says_when_and_how_far_each_object_is(world):
+    body = world.get("/api/sequences/0000").json()
+    assert (body["split"], body["count"]) == ("train", 3)
+    assert body["tracks"] == [{"track_id": "7", "class": "Car", "frames": [1], "distance": [10.2]}]
+
+
+def test_the_page_has_the_words_not_the_server(world):
+    """It speaks two languages, so an answer in one of them would stay in that one."""
+    texts = [world.get(p).text for p in ("/api/overview", "/api/datasets", "/api/queues", "/api/frames/0000/1")]
+    assert all(t.isascii() and "\\u" not in t for t in texts)
+
+
 @pytest.mark.parametrize("path", [
-    "/api/frames/0000/3", "/api/frames/0000/-1", "/api/frames/..%2F0000/0", "/api/frames/9999/0", "/api/queues/bdd100k/nothing",
+    "/api/frames/0000/3", "/api/frames/0000/-1", "/api/frames/..%2F0000/0", "/api/frames/9999/0", "/api/sequences/9999", "/api/sequences/..%2F0000", "/api/queues/bdd100k/nothing",
     "/api/pictures/bdd100k/..%2F..%2F..%2Fsecret", "/api/pictures/bdd100k/unlisted", "/api/pictures/bdd100k/a-0", "/api/pictures/bdd100k/b-9", "/api/nothing",
     "/api/queues/bdd100k/instability?page=-1",
 ])  # fmt: skip
@@ -178,7 +214,21 @@ def test_a_queue_comes_in_pages(world):
     first, second = (world.get(f"/api/queues/bdd100k/instability?page={p}").json() for p in (0, 1))
     assert (len(first["items"]), len(second["items"]), first["pages"]) == (60, 1, 2)
     top = first["items"][0]
-    assert (top["name"], top["instability"], top["novelty"], top["timeofday"], top["objects"]) == ("b-2", 1.0, None, "night", {"Car": 2})
+    assert (top["name"], top["instability"], top["novelty"], top["timeofday"]) == ("b-2", 1.0, None, "night")
+    assert top["boxes"] == [{"class": "Car", "box": [0, 0, 9, 9]}, {"class": "Car", "box": [1, 1, 9, 9]}] and top["size"] == [1280, 720]
+
+
+def test_a_queue_can_be_filtered(world):
+    ask = lambda q: world.get(f"/api/queues/bdd100k/instability?{q}").json()  # noqa: E731
+    everything = ask("")
+    assert (everything["matching"], everything["count"]) == (61, 61)
+    assert everything["facets"] == {"timeofday": {"night": 1, "daytime": 1}, "weather": {"clear": 1, "rainy": 1}, "has": {"Car": 1, "Pedestrian": 1}}  # of the labelled ones
+    for question, names in (("timeofday=night", ["b-2"]), ("weather=rainy", ["a-0"]), ("has=Pedestrian", ["a-0"]), ("timeofday=night&has=Pedestrian", [])):
+        some = ask(question)
+        assert ([i["name"] for i in some["items"]], some["matching"], some["pages"]) == (names, len(names), 1)
+        assert some["facets"] == everything["facets"]
+    nothing = ask("weather=snowy")
+    assert (nothing["items"], nothing["matching"], nothing["pages"]) == ([], 0, 1)
 
 
 def test_a_recording_in_both_splits_is_counted(world):
@@ -197,7 +247,8 @@ def test_cached_keeps_the_answer_for_a_while(monkeypatch):
 
 def test_a_missing_data_set_is_left_out(world, tmp_path):
     body = world.get("/api/datasets").json()
-    assert [d["name"] for d in body["datasets"]] == ["KITTI tracking", "BDD100K"]  # the fixture has no KITTI object
+    assert [d["id"] for d in body["datasets"]] == ["kitti_tracking", "bdd100k"]  # the fixture has no KITTI object
     assert {s["name"] for s in body["sequences"] if s["split"] == "val"} == {"0017", "0018", "0019", "0020"}
+    assert body["model"] is False and body["sequences"][0] == {"name": "0000", "split": "train", "frames": 3}
     empty = sources.Datasets(tmp_path / "nothing")
     assert (empty.splits, empty.sequences) == ([], {})

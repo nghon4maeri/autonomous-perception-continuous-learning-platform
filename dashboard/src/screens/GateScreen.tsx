@@ -1,50 +1,66 @@
 import { useApi, type Gate } from '../api'
 import { conditions } from '../gate'
-import { day, number, signed } from '../format'
+import { day, percent, signed } from '../format'
+import { t } from '../i18n'
 import { IntervalChart } from '../parts/IntervalChart'
-import { Choice, Loaded, Mark, Panel, RunId, Section, Table, Title } from '../parts/basics'
+import { Choice, Loaded, Mark, Page, Panel, RunId, Section, Table, Title } from '../parts/basics'
 import { go, link } from '../route'
-
-const STATE = { good: 'Đạt', bad: 'Chưa đạt', none: 'Không có số đo' }
 
 export function GateScreen({ query }: { query: URLSearchParams }) {
   const state = useApi<Gate[]>('/api/gates')
   return (
-    <>
-      <Title note="Một model mới chỉ được thay model đang chạy khi đạt mọi điều kiện. Việc đưa lên chạy do người quản lý làm bằng dòng lệnh, không làm ở đây.">Cổng duyệt</Title>
+    <Page>
       <Loaded state={state}>
         {(gates) => {
-          const gate = gates.find((g) => g.run === query.get('lan')) ?? gates[0]
-          return gate ? <One gate={gate} gates={gates} /> : <Panel className="p-4"><Mark kind="none">Chưa có lần duyệt nào</Mark></Panel>
+          const gate = gates.find((g) => g.run === query.get('run')) ?? gates[0]
+          return gate ? <One gate={gate} gates={gates} /> : <><Title note={t().gate.note}>{t().nav.gate}</Title><Panel className="p-4"><Mark kind="none">{t().gate.none}</Mark></Panel></>
         }}
       </Loaded>
-    </>
+    </Page>
   )
 }
 
 function One({ gate, gates }: { gate: Gate; gates: Gate[] }) {
+  const say = t().gate
   const rows = conditions(gate)
-  const failed = rows.filter((r) => r.kind === 'bad').length
   const mean = gate.pairs.reduce((s, p) => s + p.gain_pp, 0) / (gate.pairs.length || 1)
   return (
     <>
-      {gates.length > 1 && (
-        <div className="mb-6"><Choice label="Lần duyệt" value={gate.run} onChange={(run) => go(link('cong-duyet', { lan: run }))} options={gates.map((g) => [g.run, day(g.time)])} /></div>
-      )}
-      <Section title={gate.decision === 'eligible' ? 'Đủ điều kiện' : `Từ chối, ${failed} điều kiện chưa đạt`} aside={<RunId id={gate.run} />}>
-        <Table caption="Các điều kiện của cổng duyệt" head={['Điều kiện', 'Cần', 'Đo được', 'Kết quả']}
-          rows={rows.map((r) => [<span className="font-medium">{r.name}</span>, <span className="text-ink-2">{r.needed}</span>, r.found.map((f) => <span key={f} className="block">{f}</span>), <span className="whitespace-nowrap"><Mark kind={r.kind}>{STATE[r.kind]}</Mark></span>])} />
-      </Section>
-      {gate.pairs.length > 0 && (
-        <Section title="Model mới hơn model cũ bao nhiêu" note={`Đo trên ${gate.split}${gate.interval_pp ? `, khoảng tin cậy lấy mẫu lại theo ${gate.interval_pp.drives} chuyến xe` : ''}`}>
-          <Panel className="mb-4">
-            <IntervalChart needed={0.5} note="Thay đổi mAP50 của từng seed so với model cũ"
-              rows={[{ name: 'Thêm ảnh khó', points: gate.pairs.map((p) => ({ label: `Seed ${p.seed}`, value: p.gain_pp })), mean, low: gate.interval_pp?.low ?? null, high: gate.interval_pp?.high ?? null }]} />
+      <Title note={say.note}>{gate.decision === 'eligible' ? say.eligible : say.rejected(rows.filter((r) => r.kind === 'bad').length)}</Title>
+      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-ink-2">
+        {gates.length > 1
+          ? <Choice label={say.attempt} value={gate.run} onChange={(run) => go(link('gate', { run }))} options={gates.map((g) => [g.run, day(g.time)])} />
+          : <time>{day(gate.time)}</time>}
+        <RunId id={gate.run} />
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-6 xl:grid-cols-2">
+        <Section title={say.conditions}>
+          <Panel>
+            <ul>
+              {rows.map((r, i) => (
+                <li key={`${r.id}${i}`} className="grid gap-x-6 gap-y-1 border-b border-line px-4 py-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_auto]">
+                  <h3 className="font-medium">{say.names[r.id]}</h3>
+                  <span className="text-sm whitespace-nowrap"><Mark kind={r.kind}>{say.states[r.kind]}</Mark></span>
+                  <div className="text-sm sm:col-span-2">
+                    {r.found.map((f) => <p key={f}>{f}</p>)}
+                    {say.needed[r.id] && <p className="text-ink-2">{say.needs(say.needed[r.id])}</p>}
+                  </div>
+                </li>
+              ))}
+            </ul>
           </Panel>
-          <Table caption="mAP50 của từng cặp model" head={['Seed', 'Model cũ', 'Model mới', 'Thay đổi', 'Lần chạy model mới']}
-            rows={gate.pairs.map((p) => [p.seed, `${number(p.baseline_map50 * 100, 2)}%`, `${number(p.candidate_map50 * 100, 2)}%`, `${signed(p.gain_pp)} điểm`, <RunId id={p.candidate_run} />])} />
         </Section>
-      )}
+        {gate.pairs.length > 0 && (
+          <Section title={say.howMuch} note={say.measuredOn(gate.split, gate.interval_pp?.drives)}>
+            <Panel className="mb-4">
+              <IntervalChart needed={0.5} note={say.chart}
+                rows={[{ name: say.added, points: gate.pairs.map((p) => ({ label: `Seed ${p.seed}`, value: p.gain_pp })), mean, low: gate.interval_pp?.low ?? null, high: gate.interval_pp?.high ?? null }]} />
+            </Panel>
+            <Table caption={say.table} head={say.head}
+              rows={gate.pairs.map((p) => [p.seed, percent(p.baseline_map50, 2), percent(p.candidate_map50, 2), t().points(signed(p.gain_pp)), <RunId id={p.candidate_run} />])} />
+          </Section>
+        )}
+      </div>
     </>
   )
 }
