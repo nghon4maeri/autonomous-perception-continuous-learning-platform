@@ -3,8 +3,11 @@
 import ast
 import gzip
 import hashlib
+import io
 import json
+import shutil
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -345,3 +348,28 @@ def test_bdd100k_is_attached_when_its_hashes_are_an_input(kitti, monkeypatch):
     out = job.build("b", [["scripts/frame_selection.py pick --work-dir {work}"]], [kitti / job.BDD100K_HASHES], ["yolo11n"], kitti / "data/weights")
     assert json.loads((out / "bundle/job.json").read_text())["bdd100k"] == job.BDD100K_HASHES
     assert (out / "bundle/inputs" / job.BDD100K_HASHES).is_file()
+
+
+def _archive(path, files):
+    with tarfile.open(path, "w:bz2") as tar:
+        for name in files:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(name), 0o755
+            tar.addfile(info, io.BytesIO(name.encode()))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_det3d_job_brings_its_own_compiler(kitti, tmp_path, monkeypatch):
+    monkeypatch.setattr(job, "CODE", ("src/common", "requirements/train-cu121.txt"))
+    out = job.build("t3", [[DET3D]], [], [], kitti / "data/weights")
+    toolkit = json.loads((out / "bundle/job.json").read_text())["toolkit"]
+    assert len(toolkit) == 3 and all(u.startswith("https://conda.anaconda.org/nvidia/") and len(h) == 64 for u, h in toolkit.items())
+
+    (tmp_path / "web").mkdir()
+    archives = {"https://x/a.tar.bz2": _archive(tmp_path / "web/a.tar.bz2", ["bin/nvcc"]),
+                "https://x/b.tar.bz2": _archive(tmp_path / "web/b.tar.bz2", ["lib/libcudart.so"])}
+    monkeypatch.setattr(entry.urllib.request, "urlretrieve", lambda url, to: shutil.copy(tmp_path / "web" / Path(url).name, to))
+    home = entry.get_toolkit(tmp_path / "work/cuda", archives)
+    assert (home / "bin/nvcc").is_file() and (home / "lib64/libcudart.so").is_file() and not list((tmp_path / "work").glob("*.bz2"))
+    with pytest.raises(SystemExit, match="not the expected file"):
+        entry.get_toolkit(tmp_path / "other/cuda", {"https://x/a.tar.bz2": "0" * 64})

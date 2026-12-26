@@ -37,6 +37,14 @@ from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 CODE = ("src", "datasets/adapters", "configs/detection", "configs/training", "schemas/kafka", "scripts/train_detection.py",
         "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt", "scripts/frame_selection.py", "THIRD_PARTY_NOTICES.txt")
 DET3D, DET3D_REQUIREMENTS, DET3D_SCANS = "scripts/train_det3d.py", "det3d-cu121.txt", 7481  # its own environment and data
+# The notebook's own CUDA is a major version too new for PyTorch. These packages of NVIDIA's conda channel hold a compiler
+# and headers that work with CUDA 12.1 and with a recent gcc; they are unpacked, not installed.
+TOOLKIT_URL = "https://conda.anaconda.org/nvidia/linux-64/{}.tar.bz2"
+TOOLKIT = {
+    "cuda-nvcc-12.4.131-0": "8342cc8ca1d82923bf46ee42f6f61e53b7b0f16cc5189573259ab9a655b78997",
+    "cuda-cudart-12.4.127-0": "5b229895b7684dfe8f923742036e15ebf9a6a0d304aa32e3792c12931a94c82b",
+    "cuda-cudart-dev-12.4.127-0": "1cd8b5e46d89bef1c618fc58e7540dd113eee2e5d409554795d808b4fe6e2e2c",
+}
 KITTI = ("garymk/kitti-3d-object-detection-dataset", "leducnhuan/kitti-tracking")  # object benchmark with devkit, tracking
 BDD100K, BDD100K_HASHES = "marquis03/bdd100k", "bdd100k_sha256.json.gz"  # attached when these hashes are among the inputs
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/{}.pt"
@@ -133,7 +141,8 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
            "weights": {w: {"url": WEIGHTS_URL.format(w), "sha256": hashlib.sha256((weights_dir / f"{w}.pt").read_bytes()).hexdigest()}
                        for w in weights}}
     if det3d:  # the point clouds have no local copy: the notebook counts them and records their hashes
-        job |= {"requirements": DET3D_REQUIREMENTS, "velodyne": DET3D_SCANS}
+        job |= {"requirements": DET3D_REQUIREMENTS, "velodyne": DET3D_SCANS,
+                "toolkit": {TOOLKIT_URL.format(name): sha256 for name, sha256 in TOOLKIT.items()}}
     if BDD100K_HASHES in {p.name for p in inputs}:
         job["bdd100k"] = BDD100K_HASHES
     (bundle / "job.json").write_text(json.dumps(job, indent=1))

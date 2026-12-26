@@ -56,7 +56,9 @@ def check_toolkit() -> str:
     if not torch.cuda.is_available():
         raise RuntimeError("torch.cuda.is_available() = False: training and the evaluation need a GPU")
     print(f"torch.cuda.is_available() = True ({torch.cuda.get_device_name(0)})", flush=True)
-    nvcc = shutil.which("nvcc") or shutil.which("nvcc", path=f"{os.getenv('CUDA_HOME', '/usr/local/cuda')}/bin")
+    # CUDA_HOME first, as PyTorch does: the nvcc on the PATH may belong to another version
+    home = os.getenv("CUDA_HOME")
+    nvcc = shutil.which("nvcc", path=f"{home}/bin") if home else shutil.which("nvcc") or shutil.which("nvcc", path="/usr/local/cuda/bin")
     if not nvcc:
         raise RuntimeError("no nvcc: the CUDA ops cannot be compiled on this machine")
     text = subprocess.run([nvcc, "--version"], check=True, capture_output=True, text=True).stdout

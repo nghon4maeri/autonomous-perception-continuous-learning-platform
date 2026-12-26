@@ -124,6 +124,21 @@ def get_weights(folder: Path, weights: Mapping[str, Mapping[str, str]]) -> None:
             raise SystemExit(f"{name}.pt is not the expected file")
 
 
+def get_toolkit(folder: Path, archives: Mapping[str, str]) -> Path:
+    """Unpack a CUDA compiler. ``archives``: address -> sha256. -> the folder for CUDA_HOME"""
+    folder.mkdir(parents=True)
+    for url, sha256 in archives.items():
+        archive = folder.parent / url.rsplit("/", 1)[1]
+        urllib.request.urlretrieve(url, archive)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != sha256:
+            raise SystemExit(f"{archive.name} is not the expected file")
+        with tarfile.open(archive) as tar:
+            tar.extractall(folder, filter="data")
+        archive.unlink()
+    (folder / "lib64").symlink_to("lib")  # where PyTorch looks for libcudart
+    return folder
+
+
 def install(app: Path, venv: Path, lock: str = "train-cu121.txt") -> Path:
     """The versions of the training image, or of another lock file that has the full MLflow. The full package is needed
     here: the small one cannot create a store."""
@@ -209,6 +224,8 @@ def main() -> int:
     manifest = check_velodyne(data, WORK / "inputs", OUTPUT, job["velodyne"]) if "velodyne" in job else None
     python = install(app, WORK / "venv", job.get("requirements", "train-cu121.txt"))
     env = environment(app, data, store, job["commit"])
+    if "toolkit" in job:
+        env["CUDA_HOME"] = str(get_toolkit(WORK / "cuda", job["toolkit"]))
     if manifest:
         env["APCL_VELODYNE_MANIFEST_SHA256"] = manifest
     subprocess.run([str(python), "-c", "import mlflow; mlflow.search_experiments()"], cwd=app, env=env, check=True)  # tables

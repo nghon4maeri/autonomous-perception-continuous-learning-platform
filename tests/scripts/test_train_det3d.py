@@ -28,6 +28,14 @@ def test_compiler_must_match_the_cuda_of_torch(monkeypatch):
             det3d.check_toolkit()
 
 
+def test_compiler_of_cuda_home_comes_before_the_one_on_the_path(monkeypatch, tmp_path):
+    asked = []
+    _toolkit(monkeypatch, "12.4")
+    monkeypatch.setattr(det3d.shutil, "which", lambda name, path=None: asked.append(path) or f"{path}/{name}")
+    monkeypatch.setenv("CUDA_HOME", str(tmp_path))
+    assert det3d.check_toolkit() == "12.4" and asked == [f"{tmp_path}/bin"]
+
+
 def _upstream(root):
     """The files of OpenPCDet that the script reads or replaces."""
     (root / "data/kitti/ImageSets").mkdir(parents=True)
