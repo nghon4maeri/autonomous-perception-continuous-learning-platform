@@ -36,22 +36,22 @@ class ValStats:
             return cls(**{f.name: data[f.name] for f in fields(cls)})
 
     @cached_property
-    def _by_class(self) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        """Per class with ground truth: image and match of its detections by falling confidence, image of its boxes."""
+    def _by_class(self) -> list[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
+        """Per class with ground truth: its index, image and match of its detections by falling confidence, image of its boxes."""
         out = []
         for c in np.unique(self.gt_class):
             idx = np.flatnonzero(self.det_class == c)
             idx = idx[np.argsort(-self.det_conf[idx], kind="stable")]
-            out.append((self.det_image[idx], self.det_tp50[idx].astype(float), self.gt_image[self.gt_class == c]))
+            out.append((int(c), self.det_image[idx], self.det_tp50[idx].astype(float), self.gt_image[self.gt_class == c]))
         return out
 
-    def map50(self, weights: np.ndarray | None = None) -> float:
-        """Mean AP50 of the classes. ``weights``: how often each image counts (default: once)."""
+    def ap50(self, weights: np.ndarray | None = None) -> dict[int, float]:
+        """AP50 of each class that has a ground-truth box. ``weights``: how often each image counts (default: once)."""
         w = np.ones(len(self.images)) if weights is None else np.asarray(weights, dtype=float)
         if w.shape != (len(self.images),):
             raise ValueError(f"need one weight per image ({len(self.images)}), got shape {w.shape}")
-        aps = []
-        for det_image, tp, gt_image in self._by_class:
+        aps = {}
+        for cls, det_image, tp, gt_image in self._by_class:
             n_gt = w[gt_image].sum()
             if n_gt == 0:
                 continue  # no such object in this sample
@@ -59,14 +59,18 @@ class ValStats:
             seen = det_w > 0
             hits, total = np.cumsum((tp * det_w)[seen]), np.cumsum(det_w[seen])
             if not total.size:
-                aps.append(0.0)
+                aps[cls] = 0.0
                 continue
             envelope = np.maximum.accumulate((hits / total)[::-1])[::-1]
             at = np.searchsorted(hits / n_gt, _RECALL)  # first detection that reaches each recall
-            aps.append(float(np.append(envelope, 0.0)[at].mean()))
+            aps[cls] = float(np.append(envelope, 0.0)[at].mean())
         if not aps:
             raise ValueError("no ground-truth box in the sample")
-        return float(np.mean(aps))
+        return aps
+
+    def map50(self, weights: np.ndarray | None = None) -> float:
+        """Mean AP50 of the classes. ``weights``: how often each image counts (default: once)."""
+        return float(np.mean(list(self.ap50(weights).values())))
 
 
 class ValStatsRecorder:
