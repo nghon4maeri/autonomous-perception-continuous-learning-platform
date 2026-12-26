@@ -135,7 +135,7 @@ def quality_failures(pairs: Sequence[tuple[Scored, Scored]], interval: Interval 
 
 
 def release_failures(p99_ms: Mapping[str, float | None], budget_ms: float, carla: str) -> list[str]:
-    """``p99_ms``: per seed, None when not measured. ``carla``: ``passed``, ``failed`` or ``not_run``."""
+    """``p99_ms``: per seed, None when not measured. ``carla``: ``passed``, or why not."""
     out = [] if p99_ms else ["latency not measured"]
     for seed, p99 in p99_ms.items():
         if p99 is None:

@@ -1,0 +1,31 @@
+# CARLA 0.9.16 without a window. Stop Kubernetes and trainings first: it needs up to 8 GB of RAM and 6 GB of video memory.
+#
+#   CARLA_ROOT=<unpacked CARLA_0.9.16.tar.gz> docker compose -f configs/docker/carla-compose.yml up -d
+#
+# The simulator has no password, so its ports are open to this computer only.
+name: apcl-carla
+services:
+  carla:
+    container_name: apcl-carla
+    image: apcl-carla-runtime:local
+    build: carla
+    command:
+      - /carla/CarlaUE4/Binaries/Linux/CarlaUE4-Linux-Shipping
+      - CarlaUE4
+      - -RenderOffScreen
+      - -nosound
+      - -quality-level=${CARLA_QUALITY:-Epic}
+      - -carla-rpc-port=2000
+    ports: ["127.0.0.1:2000-2002:2000-2002"]
+    volumes:
+      - ${CARLA_ROOT:?folder of the unpacked simulator}:/carla:ro
+    environment: {NVIDIA_DRIVER_CAPABILITIES: "graphics,compute,utility"}
+    pids_limit: 1000
+    mem_limit: 9g
+    memswap_limit: 9g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]

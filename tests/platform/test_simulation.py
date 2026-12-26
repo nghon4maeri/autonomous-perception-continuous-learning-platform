@@ -1,0 +1,212 @@
+"""Scenario files, the reading of recordings, and the rules, without CARLA."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from datasets.adapters.carla.adapter import CARLAAdapter
+from datasets.adapters.transforms import carla_to_ros_pose
+from datasets.adapters.validation import validate_sensor_frame
+from src.common.types import Detection
+from src.platform.fusion.rig import Rig
+from src.platform.simulation import judge as rules
+from src.platform.simulation.scenario import Mover, Scenario, outline, points_in_box, touching
+from tests.helpers import write_bin, write_png
+
+REPO = Path(__file__).resolve().parents[2]
+RIG = Rig.load(REPO / "configs/fusion/carla_ego.yaml")
+FILES = sorted((REPO / "configs/carla/scenarios").glob("*.yaml"))
+
+
+def record(root: Path, name: str, contact: float | None = None) -> rules.Recording:
+    """What scripts/record_carla.py writes for a scenario file, with made-up sizes and without pictures of the world."""
+    scenario = Scenario.load(REPO / f"configs/carla/scenarios/{name}.yaml")
+    folder, turn = root / name / "run_001", math.radians(30)  # the road runs 30 degrees clockwise from CARLA's X axis
+
+    def label(role: str, mover: Mover, t: float) -> dict:
+        (x, y), (vx, vy) = mover.at(t)
+        walker = mover.blueprint.startswith("walker")
+        yaw = turn - math.radians(mover.heading_deg)
+        pose = np.eye(4)
+        pose[:2, :2] = [[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]
+        # road frame (Y left) -> CARLA world (Y right)
+        pose[:2, 3] = x * math.cos(turn) + y * math.sin(turn), x * math.sin(turn) - y * math.cos(turn)
+        height = 0.93 if walker else 0.75
+        return {
+            "id": 1, "role": role, "type": "Walker" if walker else "Vehicle", "pose": pose.tolist(), "lidar_points": 50,
+            "location": {"x": pose[0, 3], "y": pose[1, 3], "z": height}, "rotation": {"yaw": math.degrees(yaw)},
+            "extent": {"x": 0.2, "y": 0.2, "z": height} if walker else {"x": 2.1, "y": 0.9, "z": height},
+            "velocity": {"x": vx * math.cos(turn) + vy * math.sin(turn), "y": vx * math.sin(turn) - vy * math.cos(turn)},
+        }
+
+    end = contact if contact is not None else scenario.duration_s
+    for i in range(round(end / 0.1) + 1):
+        t = round(i * 0.1, 6)
+        write_png(folder / "rgb" / f"{i:08d}.png", 64, 48)
+        write_bin(folder / "lidar" / f"{i:08d}.bin")
+        (folder / "labels").mkdir(exist_ok=True)
+        (folder / "labels" / f"{i:08d}.json").write_text(json.dumps({
+            "timestamp": t, "ego": label("ego", scenario.ego, t),
+            "actors": [label(role, mover, t) for role, mover in scenario.actors.items()],
+        }))
+    (folder / "metadata.json").write_text(json.dumps({
+        "scenario": name, "dangerous": scenario.dangerous, "contact_s": contact, "camera": RIG.camera.model_dump(), "carla_version": "0"}))
+    return rules.Recording.load(folder)
+
+
+def perfect(recording: rules.Recording, names=("Car", "Pedestrian")) -> rules.Detector:
+    def detect(pictures):
+        out = []
+        for label in recording.labels:
+            boxes = [(a["type"], rules.true_picture_box(a, rules._ego(label), RIG)) for a in label["actors"]]
+            out.append([Detection(0, names[kind == "Walker"], 0.9, tuple(b)) for kind, b in boxes if b is not None])
+        return out
+
+    return detect
+
+
+def blind(pictures):
+    return [[] for _ in pictures]
+
+
+# --------------------------------------------------------------------------- files and motion
+
+
+def test_every_required_scenario_has_a_file_that_loads():
+    assert {f.stem for f in FILES} == set(rules.SCENARIOS)
+    assert all(Scenario.load(f).name == f.stem for f in FILES)
+
+
+def test_scenario_mistakes_are_refused():
+    good = Scenario.load(FILES[0]).model_dump()
+    for change in ({"dangerous": "nobody"}, {"speed": 3}, {"actors": {}}, {"name": "../x"}):
+        with pytest.raises(ValidationError):
+            Scenario.model_validate(good | change)
+    with pytest.raises(ValidationError, match="before start"):
+        Mover(blueprint="x", start_s=2, brake={"at_s": 1, "decel": 3})
+
+
+def test_motion_brakes_to_a_stop_and_starts_late():
+    car = Mover(blueprint="x", ahead_m=30, speed=14, brake={"at_s": 3, "decel": 7})
+    for t, x, v in ((0, 30, 14), (3, 72, 14), (4, 82.5, 7), (5, 86, 0), (9, 86, 0)):
+        position, velocity = car.at(t)
+        assert position == pytest.approx([x, 0]) and velocity == pytest.approx([v, 0])
+    person = Mover(blueprint="x", ahead_m=50, left_m=-5, heading_deg=90, speed=2, start_s=1)
+    assert person.at(0.5)[0] == pytest.approx([50, -5]) and person.at(0.5)[1] == pytest.approx([0, 0])
+    assert person.at(3)[0] == pytest.approx([50, -1]) and person.at(3)[1] == pytest.approx([0, 2])
+
+
+def test_touching_outlines():
+    a = outline(np.array([0, 0]), 0, 4, 2)
+    assert touching(a, outline(np.array([3.9, 0]), 0, 4, 2)) and not touching(a, outline(np.array([4.1, 0]), 0, 4, 2))
+    corner = outline(np.array([2.9, 1.9]), math.pi / 4, 2, 2)  # the boxes around them overlap, they do not
+    assert not touching(a, corner) and touching(a, outline(np.array([2.6, 1.6]), math.pi / 4, 2, 2))
+
+
+def test_points_in_a_turned_box():
+    pose = np.eye(4)
+    pose[:3, :3], pose[:3, 3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [10, 0, 1]
+    points = np.array([[10, 1.9, 1], [11.9, 0, 1], [10, 0, 2.5]])  # only the first is inside: 4 m long along Y
+    assert points_in_box(points, pose, (2, 1, 1)) == 1
+
+
+# --------------------------------------------------------------------------- recordings
+
+
+def test_the_adapter_reads_time_mount_and_pose(tmp_path):
+    record(tmp_path, "clear_highway")
+    frames = list(CARLAAdapter(tmp_path, split="train", profile="local-dev").iter_frames("clear_highway/run_001"))
+    frame = frames[10]
+    assert frame.timestamp == 1.0
+    assert frame.cameras["rgb"].extrinsic_matrix == RIG.camera.to_ego
+    pose, lead = np.array(frame.ego_pose), frame.annotations[0].bbox_3d
+    assert pose[:2, 3] == pytest.approx([14 * math.cos(math.pi / 6), -14 * math.sin(math.pi / 6)])  # Y left
+    in_ego = np.linalg.inv(pose) @ [lead.center_x, lead.center_y, lead.center_z, 1]
+    assert in_ego[:3] == pytest.approx([28, 0, 0.75])
+    assert lead.yaw == pytest.approx(math.atan2(pose[1, 0], pose[0, 0]))
+    issues = validate_sensor_frame(frame, allow_ingestion_frames=True)
+    assert not issues, issues
+
+
+def test_pose_conversion_is_its_own_inverse():
+    pose = np.eye(4)
+    pose[:3, :3], pose[:3, 3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [1, 2, 3]  # 90 degrees to the right in CARLA
+    turned = np.array(carla_to_ros_pose(pose.tolist()))
+    assert turned[:3, 3].tolist() == [1, -2, 3] and turned[1, 0] == -1 and np.linalg.det(turned[:3, :3]) == pytest.approx(1)
+    np.testing.assert_array_equal(carla_to_ros_pose(turned.tolist()), pose)
+
+
+def test_the_hash_depends_on_pictures_and_truth(tmp_path):
+    recording = record(tmp_path, "clear_highway")
+    before = recording.sha256()
+    assert recording.sha256() == before
+    write_png(recording.pictures[3], 64, 48, shade=99)
+    assert recording.sha256() != before
+
+
+# --------------------------------------------------------------------------- rules
+
+
+@pytest.mark.parametrize(("name", "contact"), [("sudden_brake", 5.9), ("pedestrian_crossing", 5.0), ("clear_highway", None)])
+def test_a_perfect_detector_passes(tmp_path, name, contact):
+    recording = record(tmp_path, name, contact)
+    verdict = rules.judge(recording, perfect(recording), RIG)
+    assert verdict.passed, verdict.failures
+    if contact is not None:
+        assert verdict.numbers["camera_found"] == 1
+        assert verdict.numbers["danger_before_contact_s"] < verdict.numbers["warning_before_contact_s"]
+
+
+def test_a_blind_or_confused_camera_fails(tmp_path):
+    recording = record(tmp_path, "pedestrian_crossing", 5.0)
+    for detect in (blind, perfect(recording, names=("Car", "Car")), perfect(recording, names=("Car", "Tram"))):
+        verdict = rules.judge(recording, detect, RIG)
+        assert verdict.numbers["camera_found"] == 0
+        assert any("the camera finds the person in 0 of" in f for f in verdict.failures)
+
+
+def test_a_missing_warning_fails(tmp_path):
+    recording = record(tmp_path, "sudden_brake", 5.9)
+    for label in recording.labels:
+        for actor in label["actors"]:
+            actor["lidar_points"] = 4  # too few for a box, and the camera alone starts no object
+    verdict = rules.judge(recording, perfect(recording), RIG)
+    assert any(f.startswith("warning_before_contact_s is missing") for f in verdict.failures)
+
+
+def test_a_false_alarm_fails(tmp_path):
+    recording = record(tmp_path, "sudden_brake", 5.9)
+    recording.metadata.update(dangerous=None, contact_s=None)
+    verdict = rules.judge(recording, perfect(recording), RIG)
+    assert verdict.numbers["false_dangers"] > 0 and "danger for an object that is none" in verdict.failures[0]
+
+
+def test_a_warning_must_last_until_contact():
+    class At:
+        def __init__(self, t):
+            self.timestamp = t
+
+    danger, none = rules.RiskLevel.DANGER, rules.RiskLevel.NONE
+    levels = [(At(t), [("lead", level)]) for t, level in ((1, danger), (2, none), (3, danger), (4, danger))]
+    assert rules._lead(levels, "lead", {danger}, 5) == 2
+    assert rules._lead([*levels, (At(4.5), [])], "lead", {danger}, 5) is None
+
+
+def test_a_recording_with_another_camera_is_refused(tmp_path):
+    recording = record(tmp_path, "clear_highway")
+    recording.metadata["camera"]["width"] += 1
+    with pytest.raises(ValueError, match="another camera"):
+        rules.judge(recording, blind, RIG)
+
+
+def test_pictures_and_labels_must_belong_together(tmp_path):
+    recording = record(tmp_path, "clear_highway")
+    recording.pictures[0].unlink()
+    with pytest.raises(ValueError, match="50 pictures and 51 labels"):
+        rules.judge(recording, blind, RIG)

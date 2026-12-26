@@ -23,7 +23,7 @@ Expected output directory layout (produced by APCL CARLA collection scripts):
         gnss/
           {frame:08d}.json
         labels/
-          {frame:08d}.json   # ground truth 3D boxes and agent state
+          {frame:08d}.json   # ground truth 3D boxes; also the time and the ego vehicle when recorded
 
 Sensor configuration is recorded in metadata.json.
 Splits for CARLA data are by (scenario_name, run_id), never by frame.
@@ -48,7 +48,7 @@ from ..schema import (
     LiDARData,
     SensorFrame,
 )
-from ..transforms import carla_to_ros_bbox
+from ..transforms import carla_to_ros_bbox, carla_to_ros_pose
 from ..uri import to_file_uri
 
 logger = logging.getLogger(__name__)
@@ -113,7 +113,14 @@ class CARLAAdapter(DatasetAdapter):
 
         for img_path in sorted(rgb_dir.glob("*.png")):
             frame_id = img_path.stem
-            ts = float(int(frame_id))  # frame number as pseudo-timestamp
+            labels: dict = {}
+            lbl_path = label_dir / f"{frame_id}.json"
+            if lbl_path.exists():
+                with open(lbl_path) as f:
+                    labels = json.load(f)
+            # recordings without a time: the frame number as pseudo-timestamp
+            ts = float(labels.get("timestamp", int(frame_id)))
+            ego_pose = labels.get("ego", {}).get("pose")
 
             # Camera
             cam = CameraData(
@@ -121,6 +128,7 @@ class CARLAAdapter(DatasetAdapter):
                 width=metadata.get("camera", {}).get("width", 1920),
                 height=metadata.get("camera", {}).get("height", 1080),
                 intrinsic_matrix=metadata.get("camera", {}).get("intrinsic"),
+                extrinsic_matrix=metadata.get("camera", {}).get("to_ego"),
             )
 
             # LiDAR
@@ -160,10 +168,7 @@ class CARLAAdapter(DatasetAdapter):
 
             # Annotations
             annotations: list[Annotation] = []
-            lbl_path = label_dir / f"{frame_id}.json"
-            if lbl_path.exists():
-                with open(lbl_path) as f:
-                    labels = json.load(f)
+            if labels:
                 for obj in labels.get("actors", []):
                     class_name = obj.get("type", "Other")
                     class_id = CARLA_CLASSES.index(class_name) if class_name in CARLA_CLASSES else -1
@@ -208,6 +213,7 @@ class CARLAAdapter(DatasetAdapter):
                 imu=imu,
                 gps=gps,
                 annotations=annotations,
+                ego_pose=None if ego_pose is None else carla_to_ros_pose(ego_pose),  # ego -> map
                 extra={"scenario": metadata.get("scenario"), "weather": metadata.get("weather")},
             )
 

@@ -18,6 +18,7 @@ export function reason(text: string): string {
     [/^seed (\S+): mAP50 gain ([+-][\d.]+) pp, needs \+([\d.]+)/, ([, seed = '', v, need]) => say.gain(seed, signed(Number(v)), number(Number(need), 1))],
     [/^95% interval of the gain \[([+-][\d.]+), ([+-][\d.]+)\]/, ([, low, high]) => say.interval(signed(Number(low)), signed(Number(high)))],
     [/^CARLA scenario: not_run/, () => say.carla],
+    [/^CARLA scenario: failed/, () => say.carlaFailed],
     [/^latency not measured/, () => say.latency],
     [/^seed (\S+): latency not measured/, ([, seed = '']) => say.seedLatency(seed)],
     [/^seed (\S+): p99 latency ([\d.]+) ms .* budget of ([\d.]+) ms/, ([, seed = '', ms, budget]) => say.slow(seed, number(Number(ms), 1), number(Number(budget), 1))],

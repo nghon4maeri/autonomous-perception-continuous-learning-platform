@@ -7,8 +7,8 @@
 The runs are training runs of scripts/train_detection.py. The rules are in src/platform/training/gate.py. "rejected" is
 a normal result (exit code 0). "eligible" changes nothing by itself: promoting a model is a decision of the owner.
 
-The latency comes from the end of the training or from scripts/measure_latency.py. CARLA has no automatic run yet, so it
-counts as missing and no candidate can become eligible.
+The latency comes from the end of the training or from scripts/measure_latency.py, the result of the CARLA scenarios from
+scripts/run_scenarios.py. What is missing counts as not passed.
 """
 
 from __future__ import annotations
@@ -31,7 +31,9 @@ from datasets.adapters.kitti.drives import load_object_drive_map  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 from src.common.latency import PROTOCOL as LATENCY_PROTOCOL  # noqa: E402
 from src.common.val_stats import ARTIFACT, ValStats  # noqa: E402
+from src.platform.simulation.judge import RECORDING, RIG, RULES, SCENARIOS  # noqa: E402
 from src.platform.tracking.mlflow_helpers import (  # noqa: E402
+    hash_config_file,
     log_required_params,
     resolve_tracking_uri,
     start_apcl_run,
@@ -41,6 +43,7 @@ from src.platform.training import gate  # noqa: E402
 EXPERIMENT = "apcl/track-c/kitti-retraining"
 EVAL_EXPERIMENT = "apcl/track-a/kitti-detection-eval"
 LATENCY_EXPERIMENT = "apcl/track-a/kitti-latency"
+CARLA_EXPERIMENT = "apcl/track-a/carla-scenarios"
 # Budget of one frame, encoded image to boxes, on this GPU (owner, 2026-12-25). YOLO11n needs 11 ms on the laptop and 14 ms
 # in the training pod, so a model that is only a little slower still passes.
 P99_BUDGET_MS = 20.0
@@ -120,6 +123,31 @@ def latency_of(run_id: str) -> tuple[str, float] | None:
     return None
 
 
+def scenarios_of(run_id: str) -> tuple[str, bool, str] | None:
+    """(run that judged it, whether every scenario passed, hash of the recordings) of the newest result under the present
+    rules and with the present vehicle."""
+    rig = hash_config_file(REPO_ROOT / RIG)
+    found = mlflow.search_runs(
+        experiment_names=[CARLA_EXPERIMENT], filter_string=f"tags.evaluated_run = '{run_id}'",
+        order_by=["attributes.start_time DESC"], output_format="list",
+    )
+    for run in found:
+        params, metrics = run.data.params, run.data.metrics
+        if (
+            run.info.status == "FINISHED"
+            and run.data.tags.get("archived") != "true"
+            and run.data.tags.get("source") == "carla"
+            and params.get("rules") == RULES
+            and params.get("scenarios") == ",".join(SCENARIOS)
+            and params.get("profile") == RECORDING
+            and params.get("model_config_hash") == rig
+            and "split_hash" in params
+            and "scenarios_failed" in metrics
+        ):
+            return run.info.run_id, metrics["scenarios_failed"] == 0, params["split_hash"]
+    return None
+
+
 def pair_by_seed(baselines: list[gate.Scored], candidates: list[gate.Scored]) -> list[tuple[gate.Scored, gate.Scored]]:
     def by_seed(models: list[gate.Scored]) -> dict[str, gate.Scored]:
         out = {m.params["seed"]: m for m in models}
@@ -141,7 +169,14 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
     interval = gate.gain_interval(pairs, drives) if gate.same_images(pairs) else None
     latency = {c.params["seed"]: latency_of(c.run_id) for _, c in pairs}
     p99_ms = {seed: found[1] if found else None for seed, found in latency.items()}
-    reasons = gate.quality_failures(pairs, interval) + gate.release_failures(p99_ms, P99_BUDGET_MS, "not_run")
+    scenarios = {c.params["seed"]: scenarios_of(c.run_id) for _, c in pairs}
+    if None in scenarios.values():
+        carla = "not_run"
+    elif len({recordings for _, _, recordings in scenarios.values()}) > 1:
+        carla = "not_run on the same recordings for every seed"
+    else:
+        carla = "passed" if all(passed for _, passed, _ in scenarios.values()) else "failed"
+    reasons = gate.quality_failures(pairs, interval) + gate.release_failures(p99_ms, P99_BUDGET_MS, carla)
     result = {
         "decision": "rejected" if reasons else "eligible",
         "reasons": reasons,
@@ -154,6 +189,10 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
         "latency": {
             "budget_p99_ms": P99_BUDGET_MS, "protocol": LATENCY_PROTOCOL, "gpu": LATENCY_GPU,
             "seeds": {s: {"run": found[0], "p99_ms": found[1]} if found else None for s, found in latency.items()},
+        },
+        "carla": {
+            "result": carla, "rules": RULES,
+            "seeds": {s: {"run": found[0], "passed": found[1], "recordings": found[2]} if found else None for s, found in scenarios.items()},
         },
         "interval_pp": dataclasses.asdict(interval) if interval else None,
         "split": "KITTI object val (3DOP)",

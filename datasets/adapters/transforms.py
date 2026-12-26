@@ -22,6 +22,16 @@ def carla_to_ros_point(x: float, y: float, z: float) -> tuple[float, float, floa
     return x, -y, z
 
 
+def carla_to_ros_pose(pose: list[list[float]]) -> list[list[float]]:
+    """Convert a 4x4 pose between two left-handed CARLA frames to the same pose between right-handed ones.
+
+    Frame in:  actor (X fwd, Y right, Z up) -> carla_world.
+    Frame out: ego (X fwd, Y left, Z up) -> map. The same function converts back.
+    """
+    return [[-value if (row == 1) != (column == 1) else value for column, value in enumerate(values)]
+            for row, values in enumerate(pose)]
+
+
 def carla_to_ros_bbox(box: BoundingBox3D, *, yaw_in_degrees: bool = True) -> BoundingBox3D:
     """Convert a CARLA bounding box to the ROS convention.
 

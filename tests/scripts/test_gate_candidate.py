@@ -16,7 +16,7 @@ def env(tmp_path, monkeypatch):
     uri = f"sqlite:///{tmp_path / 'm.db'}"
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
     mlflow.set_tracking_uri(uri)
-    for name in (gc.EXPERIMENT, gc.EVAL_EXPERIMENT, gc.LATENCY_EXPERIMENT, "apcl/track-a/kitti-trainjob"):
+    for name in (gc.EXPERIMENT, gc.EVAL_EXPERIMENT, gc.LATENCY_EXPERIMENT, gc.CARLA_EXPERIMENT, "apcl/track-a/kitti-trainjob"):
         mlflow.create_experiment(name, artifact_location=(tmp_path / "art" / name.replace("/", "_")).as_uri())
     monkeypatch.setattr(gc, "load_object_drive_map", lambda *a: DRIVES)
     interval = gate.gain_interval
@@ -51,6 +51,41 @@ def test_better_model_is_still_rejected_without_latency_and_carla(env):
     assert run.data.metrics["gain_pp_ci_low"] > 0 and run.data.params["seeds"] == "42,43"
     saved = json.loads(mlflow.artifacts.load_text(f"{run.info.artifact_uri}/gate.json"))
     assert saved["reasons"] == result["reasons"] and [p["seed"] for p in saved["pairs"]] == ["42", "43"]
+
+
+def _scenarios(run_id, failed, **changes):
+    exp = mlflow.get_experiment_by_name(gc.CARLA_EXPERIMENT)
+    tags = {"source": "carla", "evaluated_run": run_id} | changes.pop("tags", {})
+    with mlflow.start_run(experiment_id=exp.experiment_id, tags=tags) as run:
+        mlflow.log_params({
+            "rules": gc.RULES, "scenarios": ",".join(gc.SCENARIOS), "profile": gc.RECORDING, "split_hash": "r",
+            "model_config_hash": gc.hash_config_file(gc.REPO_ROOT / gc.RIG)} | changes)
+        mlflow.log_metric("scenarios_failed", failed)
+    return run.info.run_id
+
+
+def test_every_seed_must_pass_the_scenarios(env):
+    baseline, candidate = _runs(env)
+    for c in candidate:
+        _latency(12.0, tags={"evaluated_run": c})
+    judged = _scenarios(candidate[1], 0)
+    assert gc.decide(baseline, candidate, env)["reasons"] == ["CARLA scenario: not_run"]
+    _scenarios(candidate[0], 1)
+    result = gc.decide(baseline, candidate, env)
+    assert result["reasons"] == ["CARLA scenario: failed"] and result["decision"] == "rejected"
+    assert result["carla"]["seeds"]["42"] == {"run": judged, "passed": True, "recordings": "r"}
+    _scenarios(candidate[0], 0, rules="older rules")  # these do not count
+    _scenarios(candidate[0], 0, profile="run_002")
+    _scenarios(candidate[0], 0, model_config_hash="another vehicle")
+    _scenarios(candidate[0], 0, scenarios="clear_highway")
+    _scenarios(candidate[0], 0, tags={"archived": "true"})
+    assert gc.decide(baseline, candidate, env)["carla"]["result"] == "failed"
+    _scenarios(candidate[0], 0, split_hash="other pictures")
+    assert gc.decide(baseline, candidate, env)["reasons"] == [
+        "CARLA scenario: not_run on the same recordings for every seed"]
+    _scenarios(candidate[0], 0)
+    result = gc.decide(baseline, candidate, env)
+    assert result["reasons"] == [] and result["decision"] == "eligible"
 
 
 def _latency(p99, experiment=gc.LATENCY_EXPERIMENT, tags=None, **params):

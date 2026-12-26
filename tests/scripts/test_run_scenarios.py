@@ -1,0 +1,42 @@
+"""scripts/run_scenarios.py on a local MLflow store, with a detector that sees nothing."""
+
+import json
+
+import mlflow
+import pytest
+
+from scripts import gate_candidate, run_scenarios
+from src.platform.simulation import judge as rules
+from tests.platform.test_simulation import blind, record
+
+
+@pytest.fixture
+def model(tmp_path, monkeypatch):
+    uri = f"sqlite:///{tmp_path / 'm.db'}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    mlflow.set_tracking_uri(uri)
+    for name in (run_scenarios.EXPERIMENT, "apcl/track-a/t"):
+        mlflow.create_experiment(name, artifact_location=(tmp_path / "art" / name.replace("/", "_")).as_uri())
+    monkeypatch.setattr(run_scenarios, "detector", lambda weights, imgsz: blind)
+    (tmp_path / "best.pt").write_bytes(b"weights")
+    with mlflow.start_run(experiment_id=mlflow.get_experiment_by_name("apcl/track-a/t").experiment_id) as run:
+        mlflow.log_params({"model": "yolo11n", "seed": 42, "train_imgsz": 640})
+        mlflow.log_artifact(str(tmp_path / "best.pt"))
+    return run.info.run_id
+
+
+def test_the_gate_finds_the_result(model, tmp_path, capsys):
+    root = tmp_path / "carla"
+    for name, contact in (("sudden_brake", 5.9), ("pedestrian_crossing", 5.0)):
+        record(root, name, contact)
+    assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 1
+    assert "no recording run_001 of clear_highway" in capsys.readouterr().err
+    record(root, "clear_highway")
+    assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 0
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    assert [x["passed"] for x in lines] == [name == "clear_highway" for name in rules.SCENARIOS]
+    assert gate_candidate.CARLA_EXPERIMENT == run_scenarios.EXPERIMENT
+    run_id, passed, _ = gate_candidate.scenarios_of(model)
+    assert run_id == lines[0]["judged_by"] and not passed
+    run = mlflow.get_run(run_id)
+    assert run.data.tags["source"] == "carla" and run.data.metrics["scenarios_failed"] == 2
