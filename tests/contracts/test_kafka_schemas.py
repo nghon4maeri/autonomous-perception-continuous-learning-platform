@@ -23,7 +23,10 @@ from tests.helpers import FakeKafkaClient, FakeOnnxSession, write_png
 
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schemas" / "kafka"
 ALL_TOPICS = sorted(TOPICS.values())
-SENSOR_AND_INFERENCE = ["apcl.sensor.camera", "apcl.sensor.lidar", "apcl.inference.results"]
+SENSOR_AND_INFERENCE = [
+    "apcl.sensor.camera", "apcl.sensor.lidar", "apcl.inference.results",
+    "apcl.vehicle.state", "apcl.lidar.objects", "apcl.fusion.objects",
+]
 
 INTRINSIC = [[721.5, 0.0, 609.6], [0.0, 721.5, 172.9], [0.0, 0.0, 1.0]]
 
@@ -50,6 +53,40 @@ GOOD: dict[str, dict] = {
         "object_uri": "s3://apcl-raw/kitti/replay/9c1d22e0/000000.bin",
         "point_cloud_format": "kitti_bin",
         "coordinate_frame": "lidar",
+    },
+    "apcl.vehicle.state": {
+        "schema_version": "1.0",
+        "timestamp": 12.3,
+        "sequence_id": "0001",
+        "coordinate_frame": "odom",
+        "pose": [[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        "velocity": [8.0, 0.0],
+    },
+    "apcl.lidar.objects": {
+        "schema_version": "1.0",
+        "timestamp": 12.3,
+        "sequence_id": "0001",
+        "frame_id": "000000",
+        "model": "pointpillars",
+        "model_version": "v1",
+        "objects": [{
+            "class_name": "Car", "confidence": 0.8,
+            "bbox_3d": {"center_x": 10.0, "center_y": 1.0, "center_z": 0.8, "length": 4.0, "width": 1.8,
+                        "height": 1.6, "yaw": 0.1, "coordinate_frame": "ego"},
+        }],
+    },
+    "apcl.fusion.objects": {
+        "schema_version": "1.0",
+        "timestamp": 12.3,
+        "sequence_id": "0001",
+        "coordinate_frame": "odom",
+        "sensor": "lidar",
+        "level": "warning",
+        "objects": [{
+            "tracking_id": "1", "class_name": "car", "position": [15.0, 1.0], "position_std_m": 0.2,
+            "velocity": [0.0, 0.0], "heading": None, "size": [4.0, 1.8, 1.6],
+            "risk": {"level": "warning", "closest_gap_m": 0.0, "time_to_closest_s": 3.0, "ttc_s": 3.0, "probability": 0.9},
+        }],
     },
     "apcl.inference.results": {
         "schema_version": "1.0",
@@ -453,18 +490,19 @@ class TestSensorProducer:
         assert len(client.messages("apcl.sensor.camera")) == 1
 
     @pytest.mark.parametrize(
-        ("method", "topic"),
+        ("method", "topic", "key"),
         [
-            ("publish_camera", "apcl.sensor.camera"),
-            ("publish_lidar", "apcl.sensor.lidar"),
-            ("publish_inference_result", "apcl.inference.results"),
+            ("publish_camera", "apcl.sensor.camera", "0001/000000"),
+            ("publish_lidar", "apcl.sensor.lidar", "0001/000000"),
+            # one drive in one partition: live fusion needs the pictures in their order
+            ("publish_inference_result", "apcl.inference.results", "0001"),
         ],
     )
-    def test_valid_payload_is_produced_with_seq_frame_key(self, method, topic):
+    def test_valid_payload_is_produced_with_its_key(self, method, topic, key):
         producer, client = _producer()
         payload = copy.deepcopy(GOOD[topic])
         getattr(producer, method)(sequence_id="0001", frame_id="000000", payload=payload)
-        assert client.messages(topic) == [("0001/000000", payload)]
+        assert client.messages(topic) == [(key, payload)]
         assert client.poll_calls >= 1
         assert client.total() == 1
 
@@ -564,7 +602,7 @@ class TestInferencePublisher:
         msgs = client.messages("apcl.inference.results")
         assert len(msgs) == 1
         key, payload = msgs[0]
-        assert key == "scn/run1/00000000"
+        assert key == "scn/run1"
         schemas.validate_message("apcl.inference.results", payload)
         assert payload["model"] == "yolov8n"
         assert payload["model_version"] == "v-test"

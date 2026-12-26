@@ -48,12 +48,19 @@ class SensorConsumer:
 
     def stream(self, poll_timeout: float = 1.0) -> Iterator[dict]:
         """Yield decoded message values indefinitely."""
+        for item in self.messages(poll_timeout):
+            if item is not None:
+                yield item[1]
+
+    def messages(self, poll_timeout: float = 1.0) -> Iterator[tuple[str, dict] | None]:
+        """Yield (topic, decoded value), or None after ``poll_timeout`` seconds without a message."""
         from confluent_kafka import KafkaError
         assert self._consumer is not None
         try:
             while True:
                 msg = self._consumer.poll(poll_timeout)
                 if msg is None:
+                    yield None
                     continue
                 if msg.error():
                     if msg.error().code() == KafkaError._PARTITION_EOF:
@@ -61,9 +68,11 @@ class SensorConsumer:
                     logger.error("Kafka consumer error: %s", msg.error())
                     continue
                 try:
-                    yield json.loads(msg.value())
-                except json.JSONDecodeError as exc:
-                    logger.warning("Failed to decode Kafka message: %s", exc)
+                    value = json.loads(msg.value())
+                except (ValueError, TypeError, RecursionError) as exc:  # not JSON, not UTF-8, empty, or nested too deep
+                    logger.warning("Failed to decode Kafka message: %.300s", exc)
+                    continue
+                yield msg.topic(), value
         finally:
             self.close()
 

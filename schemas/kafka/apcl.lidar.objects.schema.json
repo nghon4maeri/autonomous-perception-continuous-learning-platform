@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.lidar.objects/1.0",
+  "title": "apcl.lidar.objects message",
+  "description": "Objects that a 3D detector found in one LiDAR scan. Boxes are in the ego frame, yaw in radians.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "timestamp",
+    "sequence_id",
+    "frame_id",
+    "model",
+    "model_version",
+    "objects"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "timestamp": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Sensor time in seconds.",
+      "maximum": 10000000000.0
+    },
+    "sequence_id": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[ -~]+$"
+    },
+    "frame_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/object"
+      },
+      "maxItems": 1000
+    }
+  },
+  "$defs": {
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class_name",
+        "confidence",
+        "bbox_3d"
+      ],
+      "properties": {
+        "class_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "bbox_3d": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "center_x",
+            "center_y",
+            "center_z",
+            "length",
+            "width",
+            "height",
+            "yaw",
+            "coordinate_frame"
+          ],
+          "properties": {
+            "center_x": {
+              "type": "number",
+              "minimum": -1000,
+              "maximum": 1000
+            },
+            "center_y": {
+              "type": "number",
+              "minimum": -1000,
+              "maximum": 1000
+            },
+            "center_z": {
+              "type": "number",
+              "minimum": -1000,
+              "maximum": 1000
+            },
+            "length": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100
+            },
+            "width": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100
+            },
+            "height": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100
+            },
+            "yaw": {
+              "type": "number",
+              "minimum": -7,
+              "maximum": 7
+            },
+            "coordinate_frame": {
+              "enum": [
+                "ego",
+                "base_link"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

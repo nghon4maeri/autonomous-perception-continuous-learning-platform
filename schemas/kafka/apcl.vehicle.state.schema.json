@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.vehicle.state/1.0",
+  "title": "apcl.vehicle.state message",
+  "description": "Where the vehicle is and how it moves. pose: 4x4, ego frame (X forward, Y left, Z up) to coordinate_frame. velocity: (vx, vy) in m/s along the axes of coordinate_frame.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "timestamp",
+    "sequence_id",
+    "coordinate_frame",
+    "pose",
+    "velocity"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "timestamp": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Sensor time in seconds.",
+      "maximum": 10000000000.0
+    },
+    "sequence_id": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[ -~]+$"
+    },
+    "coordinate_frame": {
+      "enum": [
+        "odom",
+        "map"
+      ]
+    },
+    "pose": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "array",
+        "minItems": 4,
+        "maxItems": 4,
+        "items": {
+          "type": "number",
+          "minimum": -10000000.0,
+          "maximum": 10000000.0
+        }
+      }
+    },
+    "velocity": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number",
+        "minimum": -1000,
+        "maximum": 1000
+      }
+    }
+  }
+}

@@ -93,12 +93,19 @@ class _Track:
 
 
 class FusionTracker:
-    def __init__(self, config: FusionConfig | None = None, frame: CoordinateFrame = CoordinateFrame.ODOM) -> None:
+    def __init__(
+        self, config: FusionConfig | None = None, frame: CoordinateFrame = CoordinateFrame.ODOM, first_id: int = 1
+    ) -> None:
         self.config = config or FusionConfig()
         self.frame = frame
         self._tracks: list[_Track] = []
         self._time: float | None = None
-        self._next_id = 1
+        self._next_id = first_id
+
+    @property
+    def next_id(self) -> int:
+        """Number of the next new object. A tracker that replaces this one starts with it, so that no name comes twice."""
+        return self._next_id
 
     def add_lidar(self, timestamp: float, objects: Sequence[Detection3D], ego_pose: np.ndarray) -> list[FusedTrack]:
         pose = check_pose("ego_pose", ego_pose)

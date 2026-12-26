@@ -17,6 +17,10 @@ TOPICS: list[dict] = [
     {"name": "apcl.sensor.lidar", "partitions": 4, "config": {"retention.ms": "86400000"}},
     {"name": "apcl.inference.results", "partitions": 2, "config": {"retention.ms": "259200000"}},  # 3 days
     {"name": "apcl.inference.logs", "partitions": 5, "config": {"retention.ms": "259200000"}},     # 3 days
+    # keyed by drive, so the messages of one drive stay in one partition
+    {"name": "apcl.vehicle.state", "partitions": 2, "config": {"retention.ms": "86400000"}},
+    {"name": "apcl.lidar.objects", "partitions": 2, "config": {"retention.ms": "86400000"}},
+    {"name": "apcl.fusion.objects", "partitions": 2, "config": {"retention.ms": "259200000"}},     # 3 days
     {"name": "apcl.pipeline.events", "partitions": 2, "config": {"retention.ms": "604800000"}},    # 7 days
     {"name": "apcl.pipeline.dlq", "partitions": 1, "config": {"retention.ms": "2592000000"}},     # 30 days
 ]

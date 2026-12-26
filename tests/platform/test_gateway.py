@@ -102,7 +102,7 @@ def test_results_and_log_published_after_drain_and_valid():
     (lkey, log), = client.messages(LOGS)
     validate_message(RESULTS, res)
     validate_message(LOGS, log)
-    assert rkey == "0017/000001" and lkey == "rid-1"
+    assert rkey == "0017" and lkey == "rid-1"
     assert log["result_ref"] == {"sequence_id": "0017", "frame_id": "000001"}
     assert log["status"] == "ok" and log["object_uri"] is None
     assert log["image_stats"]["width"] == 64 and log["image_stats"]["brightness"] == pytest.approx(50)

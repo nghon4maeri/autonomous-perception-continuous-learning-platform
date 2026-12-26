@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "apcl/kafka/apcl.fusion.objects/1.0",
+  "title": "apcl.fusion.objects message",
+  "description": "Objects around the vehicle after one measurement of a sensor, with their risk. Positions [m], velocities [m/s] and headings [rad] are in coordinate_frame and for the time in timestamp. level: the highest level of all objects.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "timestamp",
+    "sequence_id",
+    "coordinate_frame",
+    "sensor",
+    "level",
+    "objects"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "timestamp": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Sensor time in seconds."
+    },
+    "sequence_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "coordinate_frame": {
+      "enum": [
+        "odom",
+        "map"
+      ]
+    },
+    "sensor": {
+      "enum": [
+        "lidar",
+        "camera"
+      ]
+    },
+    "level": {
+      "$ref": "#/$defs/level"
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/object"
+      }
+    }
+  },
+  "$defs": {
+    "level": {
+      "enum": [
+        "none",
+        "warning",
+        "danger"
+      ]
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tracking_id",
+        "class_name",
+        "position",
+        "position_std_m",
+        "velocity",
+        "heading",
+        "size",
+        "risk"
+      ],
+      "properties": {
+        "tracking_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "class_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "position": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "number"
+          }
+        },
+        "position_std_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Along the direction in which the position is least certain."
+        },
+        "velocity": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "number"
+          }
+        },
+        "heading": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "description": "Length, width, height [m]."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "risk": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level",
+            "closest_gap_m",
+            "time_to_closest_s",
+            "ttc_s",
+            "probability"
+          ],
+          "properties": {
+            "level": {
+              "$ref": "#/$defs/level"
+            },
+            "closest_gap_m": {
+              "type": "number",
+              "minimum": 0
+            },
+            "time_to_closest_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ttc_s": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "probability": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -15,9 +15,14 @@ TOPICS = {
     "lidar": "apcl.sensor.lidar",
     "inference": "apcl.inference.results",
     "logs": "apcl.inference.logs",
+    "vehicle": "apcl.vehicle.state",
+    "lidar_objects": "apcl.lidar.objects",
+    "fusion": "apcl.fusion.objects",
     "events": "apcl.pipeline.events",
     "dlq": "apcl.pipeline.dlq",
 }
+
+MAX_DLQ_PAYLOAD, MAX_DLQ_ERROR, MAX_DLQ_KEY = 100_000, 2_000, 500  # characters
 
 _BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 
@@ -94,11 +99,22 @@ class SensorProducer:
         self._publish(TOPICS["lidar"], f"{sequence_id}/{frame_id}", payload)
 
     def publish_inference_result(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
-        self._publish(TOPICS["inference"], f"{sequence_id}/{frame_id}", payload)
+        """Keyed by drive: live fusion needs the pictures of a drive in their order and in one place."""
+        self._publish(TOPICS["inference"], sequence_id, payload)
 
     def publish_inference_log(self, payload: dict[str, Any]) -> None:
         """apcl.inference.logs, keyed by ``request_id`` (the consumers' idempotency key)."""
         self._publish(TOPICS["logs"], str(payload.get("request_id", "")), payload)
+
+    def publish_vehicle_state(self, payload: dict[str, Any]) -> None:
+        self._publish(TOPICS["vehicle"], payload["sequence_id"], payload)
+
+    def publish_lidar_objects(self, payload: dict[str, Any]) -> None:
+        self._publish(TOPICS["lidar_objects"], payload["sequence_id"], payload)
+
+    def publish_fusion_objects(self, payload: dict[str, Any]) -> None:
+        """Keyed by drive, so that a reader gets the scenes of a drive in their order."""
+        self._publish(TOPICS["fusion"], payload["sequence_id"], payload)
 
     def publish_dlq(
         self,
@@ -112,13 +128,17 @@ class SensorProducer:
         key = "dlq"
         seq, frame = original_payload.get("sequence_id"), original_payload.get("frame_id")
         if seq and frame:
-            key = f"{seq}/{frame}"
+            key = f"{seq}/{frame}"[:MAX_DLQ_KEY].encode(errors="replace").decode()
+        # Kafka refuses messages above about 1 MB, and a dead letter must always get through
+        packed = json.dumps(sanitize_non_finite(original_payload))
+        if len(packed) > MAX_DLQ_PAYLOAD:
+            original_payload = {"cut_to_first_characters": packed[:MAX_DLQ_PAYLOAD]}
         message = {
             "schema_version": SCHEMA_VERSION,
             "timestamp": time.time(),
             "original_topic": original_topic,
             "original_payload": sanitize_non_finite(original_payload),
-            "error": error,
+            "error": error[:MAX_DLQ_ERROR],
             "retry_count": retry_count,
         }
         self._publish(TOPICS["dlq"], key, message)

@@ -98,6 +98,21 @@ class InferenceMetrics:
         return generate_latest(self.registry), CONTENT_TYPE_LATEST
 
 
+class LiveFusionMetrics:
+    """Live fusion: scenes sent, measurements that could not be used, and how long a message takes through the service."""
+
+    def __init__(self, registry: CollectorRegistry | None = None) -> None:
+        self.registry = reg = registry if registry is not None else CollectorRegistry()
+        self.scenes = Counter("apcl_fusion_scenes", "Scenes sent, by their highest risk.", ["level"], registry=reg)
+        self.dropped = Counter("apcl_fusion_dropped", "Measurements not used.", ["reason"], registry=reg)
+        for reason in ("late", "duplicate", "no_state", "wrong_time", "failed", "invalid", "too_many_drives"):
+            self.dropped.labels(reason=reason).inc(0)
+        self.compute = Histogram(
+            "apcl_fusion_compute_seconds", "Time to handle one message, without waiting for others.",
+            buckets=LATENCY_BUCKETS_S, registry=reg,
+        )
+
+
 class LogMonitorMetrics:
     """Log monitor counters (see the module docstring). ``flags`` are pre-created at 0 so
     ``rate()`` sees the first increment and dashboards show 0 instead of "no data"."""

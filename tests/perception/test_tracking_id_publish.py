@@ -82,7 +82,7 @@ def test_track_manager_publishes_once_with_string_tracking_ids():
 
     msgs = client.messages("apcl.inference.results")
     assert len(msgs) == 2  # one per frame, no duplicate publish
-    assert [k for k, _ in msgs] == ["seq/000000", "seq/000001"]
+    assert [k for k, _ in msgs] == ["seq", "seq"]
     dets = msgs[0][1]["detections"]
     assert len(dets) == 2
     assert all(isinstance(d["tracking_id"], str) for d in dets)

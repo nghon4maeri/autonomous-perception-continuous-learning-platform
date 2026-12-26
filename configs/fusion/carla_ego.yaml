@@ -1,0 +1,22 @@
+# The simulated vehicle: where its sensors are, its outline, and how the detectors name things.
+# Ego frame: origin on the ground in the middle of the vehicle, X forward, Y left, Z up [m].
+coordinate_frame: map  # of the vehicle state; CARLA has one fixed world
+
+camera:  # same picture as KITTI camera 2, so that a detector trained on KITTI fits
+  width: 1242
+  height: 375
+  intrinsic: [[721.5, 0, 621.0], [0, 721.5, 187.5], [0, 0, 1]]
+  to_ego:  # looks straight ahead: X right, Y down, Z forward -> ego
+    - [0, 0, 1, 1.0]
+    - [-1, 0, 0, 0]
+    - [0, -1, 0, 1.65]
+    - [0, 0, 0, 1]
+
+lidar:
+  position: [0, 0, 1.9]  # not turned against the vehicle
+
+outline: {front_m: 2.4, rear_m: 2.4, width_m: 2.0}
+
+classes: {Car: car, Van: car, Truck: car, Pedestrian: pedestrian, Person_sitting: pedestrian, Cyclist: cyclist}
+
+delay_s: 0.15  # longest wait for a message that comes late
