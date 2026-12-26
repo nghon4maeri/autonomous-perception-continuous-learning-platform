@@ -58,6 +58,13 @@ def link_kitti(root: Path, bundle: Path, data: Path) -> None:
     (data / "kitti" / "tracking").symlink_to(tracking)
 
 
+def copy_inputs(source: Path, target: Path) -> None:
+    """Packed files were uploaded as <name>.gz.bin, because Kaggle unpacks <name>.gz."""
+    shutil.copytree(source, target)
+    for path in target.glob("*.gz.bin"):
+        path.rename(path.with_suffix(""))
+
+
 def link_bdd100k(root: Path, data: Path, hashes: Path) -> dict[str, str]:
     """Links the pictures as bdd100k/images/<split>. -> path below ``data`` -> sha256 in the official archive"""
     expected = json.loads(gzip.decompress(hashes.read_bytes()))
@@ -214,12 +221,12 @@ def main() -> int:
     for folder in (WORK, store, logs):
         folder.mkdir(parents=True)
     shutil.copytree(bundle / "code", app)
-    shutil.copytree(bundle / "inputs", WORK / "inputs")
+    copy_inputs(bundle / "inputs", WORK / "inputs")
     subprocess.run(["nvidia-smi", "-L"], check=True)
     link_kitti(INPUT, bundle, data)
     verify(data, json.loads((bundle / "inputs" / "kitti_sha256.json").read_text()))
     if "bdd100k" in job:
-        verify(data, link_bdd100k(INPUT, data, bundle / "inputs" / job["bdd100k"]))
+        verify(data, link_bdd100k(INPUT, data, WORK / "inputs" / job["bdd100k"]))
     get_weights(WORK / "weights", job["weights"])
     manifest = check_velodyne(data, WORK / "inputs", OUTPUT, job["velodyne"]) if "velodyne" in job else None
     python = install(app, WORK / "venv", job.get("requirements", "train-cu121.txt"))

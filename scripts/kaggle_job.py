@@ -135,7 +135,8 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
     for split in ("train", "val"):
         shutil.copy(resolve_dataset_root("kitti") / "ImageSets" / f"{split}.txt", bundle / "inputs" / "ImageSets")
     for p in inputs:
-        shutil.copy(p, bundle / "inputs")
+        # Kaggle unpacks what ends in .gz, but the runs record the hash of the packed file; the notebook restores the name
+        shutil.copy(p, bundle / "inputs" / (f"{p.name}.bin" if p.suffix == ".gz" else p.name))
     (bundle / "inputs" / "kitti_sha256.json").write_text(json.dumps(kitti_hashes(frames_of(inputs), calib=det3d), indent=0))
     job = {"commit": git("rev-parse", "HEAD"), "queues": commands,
            "weights": {w: {"url": WEIGHTS_URL.format(w), "sha256": hashlib.sha256((weights_dir / f"{w}.pt").read_bytes()).hexdigest()}

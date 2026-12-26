@@ -347,7 +347,11 @@ def test_bdd100k_is_attached_when_its_hashes_are_an_input(kitti, monkeypatch):
     (kitti / job.BDD100K_HASHES).write_bytes(b"x")
     out = job.build("b", [["scripts/frame_selection.py pick --work-dir {work}"]], [kitti / job.BDD100K_HASHES], ["yolo11n"], kitti / "data/weights")
     assert json.loads((out / "bundle/job.json").read_text())["bdd100k"] == job.BDD100K_HASHES
-    assert (out / "bundle/inputs" / job.BDD100K_HASHES).is_file()
+    # Kaggle unpacks *.gz, so it is uploaded under another name and gets its own name back in the notebook
+    assert not list((out / "bundle/inputs").glob("*.gz"))
+    entry.copy_inputs(out / "bundle/inputs", kitti / "work")
+    assert (kitti / "work" / job.BDD100K_HASHES).read_bytes() == b"x"
+    assert (kitti / "work/ImageSets/train.txt").is_file() and not list((kitti / "work").glob("*.bin"))
 
 
 def _archive(path, files):
