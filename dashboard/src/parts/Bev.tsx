@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import type { Frame } from '../api'
 import { colour, label, number } from '../format'
 import { t } from '../i18n'
@@ -13,8 +14,17 @@ export function Bev({ frame, compare, active, onHover, onPin }: Props) {
   const objects = frame.objects.filter((o) => o.box3d && o.box3d.x < FRONT + 3 && Math.abs(o.box3d.y) < SIDE + 3)
   const half = frame.focal ? Math.atan(frame.width / 2 / frame.focal) : null
   const far = FRONT + BACK
+  // The drawing gets smaller in a low window, its words do not: 11 px, and then only every second distance.
+  const drawing = useRef<SVGSVGElement>(null)
+  const [metre, setMetre] = useState(5) // px
+  useEffect(() => {
+    const watch = new ResizeObserver(([e]) => { if (e?.contentRect.width) setMetre(Math.min(e.contentRect.width / (2 * SIDE), e.contentRect.height / far)) })
+    watch.observe(drawing.current!)
+    return () => watch.disconnect()
+  }, [far])
+  const words = 11 / metre
   return (
-    <svg viewBox={`${-SIDE} ${-FRONT} ${2 * SIDE} ${FRONT + BACK}`} className="w-full" role="group" aria-label={t().frames.above(objects.length)}>
+    <svg ref={drawing} viewBox={`${-SIDE} ${-FRONT} ${2 * SIDE} ${FRONT + BACK}`} className="min-h-0 w-full" role="group" aria-label={t().frames.above(objects.length)}>
       {half && <path d={`M0 0 L${-Math.tan(half) * far} ${-far} L${Math.tan(half) * far} ${-far} Z`} fill="var(--sunken)" />}
       {RINGS.map((d) => <circle key={d} r={d} fill="none" stroke="var(--grid)" strokeWidth={0.15} />)}
       <rect x={-0.9} y={-2.4} width={1.8} height={4.8} rx={0.5} fill="var(--ink)" />
@@ -33,8 +43,8 @@ export function Bev({ frame, compare, active, onHover, onPin }: Props) {
           </g>
         )
       })}
-      {RINGS.map((d) => (
-        <text key={d} x={d * Math.sin(RAY) + 0.4} y={-d * Math.cos(RAY) - 0.4} fontSize={2.1} fill="var(--ink-2)" stroke="var(--sunken)" strokeWidth={0.7} paintOrder="stroke" pointerEvents="none">{d} m</text>
+      {RINGS.filter((d) => metre > 4 || d % 20 === 0).map((d) => (
+        <text key={d} x={d * Math.sin(RAY) + 0.4} y={-d * Math.cos(RAY) - 0.4} fontSize={words} fill="var(--ink-2)" stroke="var(--sunken)" strokeWidth={words / 3} paintOrder="stroke" pointerEvents="none">{d} m</text>
       ))}
     </svg>
   )

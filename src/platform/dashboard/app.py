@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from src.platform.dashboard.sources import Cached, Datasets, Experiments, NotFound, overview
+from src.platform.dashboard.sources import MOST, Cached, Datasets, Experiments, NotFound, overview
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +76,10 @@ def create_app(datasets: Datasets, experiments: Experiments, page: Path | None =
         return experiments.queues()
 
     @app.get("/api/queues/{dataset}/{strategy}")
-    def get_queue(dataset: str, strategy: str, page: int = 0, timeofday: str = "", weather: str = "", has: str = "") -> dict[str, Any]:
-        if page < 0:
-            raise NotFound("pages start at 0")
-        return experiments.queue(f"{dataset}/{strategy}", page, datasets.keyframes.get("train", {}),
+    def get_queue(dataset: str, strategy: str, start: int = 0, limit: int = MOST, timeofday: str = "", weather: str = "", has: str = "") -> dict[str, Any]:
+        if start < 0 or not 1 <= limit <= MOST:
+            raise NotFound(f"pictures start at 0, and one answer has 1 to {MOST}")
+        return experiments.queue(f"{dataset}/{strategy}", start, limit, datasets.keyframes.get("train", {}),
                                  {"timeofday": timeofday, "weather": weather, "has": has})
 
     @app.get("/api/pictures/kitti_tracking/{sequence}/{index}")

@@ -75,7 +75,7 @@ body {
 }
 
 /* inside a drawing in metres an outline of 2px is 2 m wide; these parts show the focus with their own edge */
-.own-focus:focus-visible {
+.own-focus:focus {
   outline: none;
 }
 

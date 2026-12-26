@@ -26,22 +26,23 @@ function One({ gate, gates }: { gate: Gate; gates: Gate[] }) {
   const mean = gate.pairs.reduce((s, p) => s + p.gain_pp, 0) / (gate.pairs.length || 1)
   return (
     <>
-      <Title note={say.note}>{gate.decision === 'eligible' ? say.eligible : say.rejected(rows.filter((r) => r.kind === 'bad').length)}</Title>
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-ink-2">
-        {gates.length > 1
-          ? <Choice label={say.attempt} value={gate.run} onChange={(run) => go(link('gate', { run }))} options={gates.map((g) => [g.run, day(g.time)])} />
-          : <time>{day(gate.time)}</time>}
-        <RunId id={gate.run} />
-      </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-6 xl:grid-cols-2">
+      <Title note={say.note} aside={(
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-ink-2">
+          {gates.length > 1
+            ? <Choice label={say.attempt} value={gate.run} onChange={(run) => go(link('gate', { run }))} options={gates.map((g) => [g.run, day(g.time)])} />
+            : <time>{day(gate.time)}</time>}
+          <RunId id={gate.run} />
+        </div>
+      )}>{gate.decision === 'eligible' ? say.eligible : say.rejected(rows.filter((r) => r.kind === 'bad').length)}</Title>
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <Section title={say.conditions}>
           <Panel>
             <ul>
               {rows.map((r, i) => (
-                <li key={`${r.id}${i}`} className="grid gap-x-6 gap-y-1 border-b border-line px-4 py-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_auto]">
+                <li key={`${r.id}${i}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 border-b border-line px-4 py-2 text-sm last:border-0 sm:grid-cols-[150px_minmax(0,1fr)_96px]">
                   <h3 className="font-medium">{say.names[r.id]}</h3>
-                  <span className="text-sm whitespace-nowrap"><Mark kind={r.kind}>{say.states[r.kind]}</Mark></span>
-                  <div className="text-sm sm:col-span-2">
+                  <span className="whitespace-nowrap sm:order-last"><Mark kind={r.kind}>{say.states[r.kind]}</Mark></span>
+                  <div className="max-sm:col-span-2">
                     {r.found.map((f) => <p key={f}>{f}</p>)}
                     {say.needed[r.id] && <p className="text-ink-2">{say.needs(say.needed[r.id])}</p>}
                   </div>

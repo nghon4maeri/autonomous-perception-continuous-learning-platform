@@ -4,7 +4,7 @@ import { t } from '../i18n'
 
 type Row = { name: string; points: { label: string; value: number }[]; mean: number; low: number | null; high: number | null }
 
-const W = 560, SIDE = 20, ROW = 72, TOP = 24, FOOT = 26
+const W = 460, SIDE = 20, ROW = 72, TOP = 24, FOOT = 26
 
 /** Gains in percentage points: one dot for each seed, a bar for the confidence interval, a tick for the mean. */
 export function IntervalChart({ rows, needed, note }: { rows: Row[]; needed: number; note: string }) {
@@ -17,7 +17,7 @@ export function IntervalChart({ rows, needed, note }: { rows: Row[]; needed: num
   const ticks = Array.from({ length: Math.floor(reach / step) * 2 + 1 }, (_, i) => (i - Math.floor(reach / step)) * step)
   const height = TOP + rows.length * ROW + FOOT
   return (
-    <figure className="relative p-4">
+    <figure className="relative p-3">
       <svg viewBox={`0 0 ${W} ${height}`} className="w-full" role="group" aria-label={note}>
         {ticks.map((v) => (
           <g key={v}>

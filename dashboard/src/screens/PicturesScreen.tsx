@@ -1,6 +1,6 @@
 import { Dialog } from '@animate-ui/react/primitives/radix-ui/dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useApi, type Item, type Queue, type QueuePage } from '../api'
 import { colour, day, label, number, percent, strategy } from '../format'
 import { t } from '../i18n'
@@ -16,6 +16,9 @@ type Filter = Partial<Record<Facet, string>>
 
 const value = (facet: Facet, v: string) => (facet === 'has' ? label(v) : (facet === 'timeofday' ? t().pictures.times[v] : t().pictures.weathers[v]) ?? v)
 
+/** Addresses count pictures from 1. */
+const place = (text: string | null) => (text && /^[1-9]\d*$/.test(text) ? Number(text) - 1 : null)
+
 export function PicturesScreen({ query }: { query: URLSearchParams }) {
   const state = useApi<Queue[]>('/api/queues')
   return (
@@ -26,92 +29,147 @@ export function PicturesScreen({ query }: { query: URLSearchParams }) {
           const chosen = queues.find((q) => q.id === query.get('set')) ?? queues.find((q) => q.strategy === 'instability') ?? queues[0]
           if (!chosen) return <Panel className="p-4 lg:m-6"><Mark kind="none">{t().pictures.none}</Mark></Panel>
           const filter = Object.fromEntries(FACETS.flatMap((f) => (query.get(f) ? [[f, query.get(f)!]] : []))) as Filter
-          return <PictureSet key={chosen.id} queues={queues} queue={chosen} filter={filter} page={Math.max(Number(query.get('page') ?? 1) || 1, 1)} />
+          return <PictureSet key={chosen.id} queues={queues} queue={chosen} filter={filter} from={place(query.get('from')) ?? 0} picture={place(query.get('picture'))} />
         }}
       </Loaded>
     </div>
   )
 }
 
-function PictureSet({ queues, queue, filter, page }: { queues: Queue[]; queue: Queue; filter: Filter; page: number }) {
+const GAP = 6, MOST = 60 // MOST: what the server gives in one answer
+type Grid = { columns: number; limit: number; width: number }
+const FLOWING: Grid = { columns: 0, limit: 24, width: 0 }
+
+/** How many pictures of `least` to twice `least` px fill `width` x `height` without scrolling: as many as possible among the grids that leave almost no space empty. */
+export function fit(width: number, height: number, ratio: number, least: number): Grid {
+  const grids: (Grid & { covered: number })[] = []
+  for (let columns = 1; columns <= MOST; columns++)
+    for (let rows = 1; rows * columns <= MOST; rows++) {
+      const w = Math.floor(Math.min((width - (columns - 1) * GAP) / columns, ((height - (rows - 1) * GAP) / rows) * ratio))
+      if (w >= least && w <= 2 * least) grids.push({ columns, limit: rows * columns, width: w, covered: (rows * columns * w * w) / ratio })
+    }
+  const best = Math.max(...grids.map((g) => g.covered))
+  const { columns, limit, width: w } = grids.filter((g) => g.covered >= 0.95 * best).sort((a, b) => b.limit - a.limit)[0] ?? { columns: 1, limit: 1, width: Math.floor(Math.min(width, height * ratio)) }
+  return { columns, limit, width: w }
+}
+
+/** Measures the free space for the pictures, also when the window changes. On a small window the pictures flow and the page scrolls. */
+function useFit(box: RefObject<HTMLDivElement | null>, ratio: number, least: number) {
+  const [grid, setGrid] = useState<Grid | null>(null)
+  useLayoutEffect(() => {
+    const measure = () => {
+      const { clientWidth: w = 0, clientHeight: h = 0 } = box.current ?? {}
+      const next = w && h && window.matchMedia('(min-width: 1024px)').matches ? fit(w, h, ratio, least) : FLOWING
+      setGrid((g) => (g?.columns === next.columns && g.limit === next.limit && g.width === next.width ? g : next))
+    }
+    measure()
+    const watch = new ResizeObserver(measure)
+    if (box.current) watch.observe(box.current)
+    return () => watch.disconnect()
+  }, [box, ratio, least])
+  return grid
+}
+
+/** The arrow keys, on the whole window: a button that gets disabled at the end of the set takes the focus with it. */
+function useArrows(act: (by: -1 | 1) => void) {
+  const latest = useRef(act)
+  latest.current = act
+  useEffect(() => {
+    const listen = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.('input, select, [role=radio]')) return
+      if (e.key === 'ArrowLeft') latest.current(-1)
+      if (e.key === 'ArrowRight') latest.current(1)
+    }
+    window.addEventListener('keydown', listen)
+    return () => window.removeEventListener('keydown', listen)
+  }, [])
+}
+
+/** `picture` is the one that is open large, by its number in the set: that number stays true when the window and so the page gets another size. */
+function PictureSet({ queues, queue, filter, from, picture }: { queues: Queue[]; queue: Queue; filter: Filter; from: number; picture: number | null }) {
   const say = t().pictures
-  const state = useApi<QueuePage>(`/api/queues/${queue.id}?${new URLSearchParams({ page: String(page - 1), ...filter })}`)
+  const wide = queue.strategy === 'log' // KITTI pictures are three times as wide as high
   const [boxes, setBoxes] = useState(true)
   const [size, setSize] = useState<'small' | 'large'>('small')
-  const [details, setDetails] = useState(false) // only on a narrow window, where the filters would push the pictures away
-  const [open, setOpen] = useState<number | null>(null)
-  const to = (next: { set?: string; page?: number; filter?: Filter }) => go(link('pictures', { set: next.set ?? queue.id, ...(next.filter ?? filter), ...(next.page && next.page > 1 ? { page: next.page } : {}) }))
-  const wide = queue.strategy === 'log' // KITTI pictures are three times as wide as high
+  const room = useRef<HTMLDivElement>(null)
+  const grid = useFit(room, wide ? 1242 / 375 : 16 / 9, size === 'small' ? 180 : 340)
+  const limit = grid?.limit ?? 1, start = Math.floor((picture ?? from) / limit) * limit
+  const state = useApi<QueuePage>(grid && `/api/queues/${queue.id}?${new URLSearchParams({ start: String(start), limit: String(limit), ...filter })}`)
+  const matching = state.data?.matching ?? 0
+  const to = (next: { from?: number; picture?: number; filter?: Filter }, replace = false) =>
+    go(link('pictures', { set: queue.id, ...(next.filter ?? filter), from: next.from ? next.from + 1 : undefined, picture: next.picture === undefined ? undefined : next.picture + 1 }), replace)
+  const more = { [-1]: start > 0, 1: start + limit < matching }
+  const turn = (by: -1 | 1) => { if (more[by]) to({ from: start + by * limit }) }
+
+  useArrows((by) => { if (picture === null) turn(by) })
+  const beyond = state.data?.start === start && start > 0 && start >= matching // an old address, or a filter that leaves fewer pictures
+  useEffect(() => { if (beyond) to({ from: Math.max(matching - 1, 0) }, true) }, [beyond])
+
   return (
-    <div className="grid gap-6 lg:min-h-dvh lg:grid-cols-[272px_minmax(0,1fr)] lg:gap-0">
-      <aside className="text-[13px] lg:sticky lg:top-0 lg:h-dvh lg:overflow-y-auto lg:border-r lg:border-line lg:p-4">
-        <h2 className="px-2 pb-1 text-ink-2">{say.sets}</h2>
-        <ul className="mb-6">
-          {queues.map((q) => (
-            <li key={q.id}>
-              <a href={link('pictures', { set: q.id })} aria-current={q === queue ? 'true' : undefined}
-                className="flex min-h-8 items-center justify-between gap-2 rounded-lg px-2 transition-colors hover:bg-sunken aria-[current=true]:bg-sunken">
-                {strategy(q.strategy)}<span className="text-ink-2 tabular-nums">{number(q.count)}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-        <button className={`${BUTTON} mb-4 w-full lg:hidden`} aria-expanded={details} onClick={() => setDetails(!details)}>{say.filters}</button>
-        <div className={details ? '' : 'max-lg:hidden'}>
-        <Against queue={queue} queues={queues} />
-        {FACETS.map((facet) => {
-          const counts = Object.entries(state.data?.facets[facet] ?? {})
-          if (!counts.length) return null
-          const most = Math.max(...counts.map(([, n]) => n))
-          return (
-            <fieldset key={facet} className="mb-6">
-              <legend className="px-2 pb-1 text-ink-2">{{ timeofday: say.time, weather: say.weather, has: say.has }[facet]}</legend>
-              {counts.map(([v, n]) => {
-                const on = filter[facet] === v
-                return (
-                  <button key={v} aria-pressed={on} onClick={() => to({ filter: { ...filter, [facet]: on ? undefined : v } })}
-                    className={`relative grid h-8 w-full grid-cols-[1fr_auto] items-center rounded-lg px-2 text-left transition-colors hover:bg-sunken ${on ? 'bg-sunken font-medium' : ''}`}>
-                    <span className="inline-flex items-center gap-2">{facet === 'has' && <span className="size-2 rounded-full" style={{ background: colour(v) }} />}{value(facet, v)}</span>
-                    <span className="font-normal text-ink-2 tabular-nums">{number(n)}</span>
-                    <span aria-hidden className={`absolute bottom-0.5 left-2 h-0.5 ${on ? 'bg-ink' : 'bg-grid'}`} style={{ width: `calc((100% - 16px) * ${n / most})` }} />
-                  </button>
-                )
-              })}
-            </fieldset>
-          )
-        })}
+    <div className="flex flex-col gap-6 lg:grid lg:h-dvh lg:min-h-[560px] lg:grid-cols-[248px_minmax(0,1fr)] lg:gap-0">
+      <aside className="text-[13px] max-lg:contents lg:flex lg:flex-col lg:overflow-y-auto lg:border-r lg:border-line lg:p-4">
+        <div className="mb-5 max-lg:mb-0">
+          <h2 className="px-2 pb-1 text-ink-2">{say.sets}</h2>
+          <ul>
+            {queues.map((q) => (
+              <li key={q.id}>
+                <a href={link('pictures', { set: q.id })} aria-current={q === queue ? 'true' : undefined}
+                  className="flex min-h-8 items-center justify-between gap-2 rounded-lg px-2 transition-colors hover:bg-sunken aria-[current=true]:bg-sunken">
+                  {strategy(q.strategy)}<span className="text-ink-2 tabular-nums">{number(q.count)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
         </div>
+        <Against queue={queue} queues={queues} />
+        <p className="mt-auto flex flex-wrap items-center gap-x-3 px-2 text-ink-2 max-lg:order-last"><time>{day(queue.time)}</time><RunId id={queue.run} /></p>
       </aside>
-      <section aria-label={strategy(queue.strategy)} className="min-w-0 lg:p-6">
-        <header className="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          <div>
-            <h2 className="text-xl font-medium">{strategy(queue.strategy)}</h2>
-            <p className="text-sm text-ink-2">{say.about[queue.strategy.startsWith('random') ? 'random' : queue.strategy]}</p>
+      <section aria-label={strategy(queue.strategy)} className="flex min-h-0 min-w-0 flex-col lg:p-4">
+        <header className="mb-3 grid shrink-0 gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+            <div className="min-w-0 flex-1 basis-72">
+              <h2 className="text-lg leading-tight font-medium">{strategy(queue.strategy)}</h2>
+              <p className="mt-0.5 text-[13px] text-ink-2">{say.about[queue.strategy.startsWith('random') ? 'random' : queue.strategy]}</p>
+            </div>
+            <nav aria-label={say.pages} className="flex items-center gap-2 text-[13px]">
+              <button className={BUTTON} aria-label={say.before} aria-keyshortcuts="ArrowLeft" disabled={!more[-1]} onClick={() => turn(-1)}><ChevronLeft size={16} strokeWidth={1.5} aria-hidden /></button>
+              <span className="text-ink-2 tabular-nums">{say.page(number(start / limit + 1), number(Math.max(Math.ceil(matching / limit), 1)))}</span>
+              <button className={BUTTON} aria-label={say.after} aria-keyshortcuts="ArrowRight" disabled={!more[1]} onClick={() => turn(1)}><ChevronRight size={16} strokeWidth={1.5} aria-hidden /></button>
+            </nav>
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-            <span className="text-ink-2">{state.data && say.count(number(state.data.matching), number(queue.count))}</span>
-            {Object.keys(filter).length > 0 && <button className={BUTTON} onClick={() => to({ filter: {} })}><X size={14} strokeWidth={1.5} aria-hidden />{say.clear}</button>}
-            {!wide && <label className="inline-flex min-h-8 cursor-pointer items-center gap-2"><input type="checkbox" checked={boxes} onChange={(e) => setBoxes(e.target.checked)} className="size-4 accent-(--ink)" />{say.boxes}</label>}
-            <Choice label={say.pageSize} value={size} onChange={setSize} options={[['small', say.small], ['large', say.large]]} />
+          <div className="flex flex-wrap items-center gap-2 text-[13px]">
+            {FACETS.map((facet) => {
+              const counts = Object.entries(state.data?.facets[facet] ?? {})
+              const name = { timeofday: say.time, weather: say.weather, has: say.has }[facet]
+              return counts.length > 0 && (
+                <select key={facet} aria-label={name} value={filter[facet] ?? ''} onChange={(e) => to({ filter: { ...filter, [facet]: e.target.value || undefined } })}
+                  className={`h-8 rounded-lg border bg-surface px-2 ${filter[facet] ? 'border-ink' : 'border-line text-ink-2'}`}>
+                  <option value="">{say.any(name)}</option>
+                  {counts.map(([v, n]) => <option key={v} value={v}>{value(facet, v)} ({number(n)})</option>)}
+                </select>
+              )
+            })}
+            {Object.keys(filter).length > 0 && <button className={BUTTON} aria-label={say.clear} title={say.clear} onClick={() => to({ filter: {} })}><X size={16} strokeWidth={1.5} aria-hidden /></button>}
+            <span className="text-ink-2">{state.data && say.count(number(matching), number(queue.count))}</span>
+            <span className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-2">
+              {!wide && <label className="inline-flex min-h-8 cursor-pointer items-center gap-2"><input type="checkbox" checked={boxes} onChange={(e) => setBoxes(e.target.checked)} className="size-4 accent-(--ink)" />{say.boxes}</label>}
+              <Choice label={say.pageSize} value={size} onChange={setSize} options={[['small', say.small], ['large', say.large]]} />
+            </span>
           </div>
         </header>
-        <Loaded state={state}>
-          {(data) => (
-            <>
-              {!data.items.length && <p className="text-sm"><Mark kind="none">{say.noMatch}</Mark></p>}
-              <ul className={`grid gap-1.5 ${size === 'small' ? 'grid-cols-[repeat(auto-fill,minmax(180px,1fr))]' : 'grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))]'}`}>
-                {data.items.map((item, i) => <li key={item.name}><Tile item={item} by={PICKED_BY[queue.strategy]} boxes={boxes} onOpen={() => setOpen(i)} /></li>)}
-              </ul>
-              <nav aria-label={say.pages} className="mt-6 flex flex-wrap items-center gap-3 text-[13px]">
-                <button className={BUTTON} disabled={page <= 1} onClick={() => to({ page: page - 1 })}>{say.before}</button>
-                <span className="text-ink-2">{say.page(page, data.pages)}</span>
-                <button className={BUTTON} disabled={page >= data.pages} onClick={() => to({ page: page + 1 })}>{say.after}</button>
-                <span className="ml-auto flex items-center gap-3 text-ink-2"><time>{day(queue.time)}</time><RunId id={queue.run} /></span>
-              </nav>
-              <Viewer items={data.items} index={open} onIndex={setOpen} boxes={boxes} />
-            </>
-          )}
-        </Loaded>
+        <div ref={room} className="lg:min-h-0 lg:flex-1 lg:overflow-hidden">
+          <Loaded state={state}>
+            {(data) => (
+              <>
+                {!data.items.length && <p className="text-sm"><Mark kind="none">{say.noMatch}</Mark></p>}
+                <ul className={`grid gap-1.5 ${grid?.columns ? '' : size === 'small' ? 'grid-cols-[repeat(auto-fill,minmax(150px,1fr))]' : 'grid-cols-1'}`} style={grid?.columns ? { gridTemplateColumns: `repeat(${grid.columns}, ${grid.width}px)` } : undefined}>
+                  {data.items.slice(0, limit).map((item, i) => <li key={item.name}><Tile item={item} number={data.start + i} by={PICKED_BY[queue.strategy]} boxes={boxes} onOpen={() => to({ picture: data.start + i })} /></li>)}
+                </ul>
+                <Viewer number={picture} count={matching} item={picture === null ? undefined : data.items[picture - data.start]} boxes={boxes} onClose={() => to({ from: picture ?? from }, true)} onMove={(n) => to({ picture: n }, true)} />
+              </>
+            )}
+          </Loaded>
+        </div>
       </section>
     </div>
   )
@@ -130,13 +188,13 @@ function Against({ queue, queues }: { queue: Queue; queues: Queue[] }) {
     return [{ name, mine: show(mine), usual: show(usual), at: mine / (Math.max(mine, usual) || 1), tick: usual / (Math.max(mine, usual) || 1) }]
   })
   return (
-    <div className="mb-6 px-2">
+    <div className="mb-5 px-2 max-lg:order-1">
       <h2 className="pb-2 text-ink-2">{say.against}</h2>
-      <dl className="grid gap-3">
+      <dl className="grid gap-2.5">
         {rows.map((r) => (
           <div key={r.name}>
             <div className="flex justify-between gap-2"><dt>{r.name}</dt><dd className="font-medium tabular-nums">{r.mine}</dd></div>
-            <div aria-hidden className="relative my-1 h-1.5 rounded-xs bg-sunken">
+            <div aria-hidden className="relative my-0.5 h-1.5 rounded-xs bg-sunken">
               <span className="absolute inset-y-0 left-0 rounded-xs bg-(--bar)" style={{ width: `${r.at * 100}%` }} />
               <span className="absolute -inset-y-0.5 w-0.5 bg-ink" style={{ left: `calc(${r.tick * 100}% - 2px)` }} />
             </div>
@@ -178,7 +236,7 @@ function Shot({ item, boxes, stroke, lazy }: { item: Item; boxes: boolean; strok
   )
 }
 
-function Tile({ item, by, boxes, onOpen }: { item: Item; by: Score | undefined; boxes: boolean; onOpen: () => void }) {
+function Tile({ item, number: n, by, boxes, onOpen }: { item: Item; number: number; by: Score | undefined; boxes: boolean; onOpen: () => void }) {
   const why = by ? score(item, by) : ''
   const named = (name: string) => (why ? `${name}, ${why}` : name)
   const inside = (
@@ -190,32 +248,41 @@ function Tile({ item, by, boxes, onOpen }: { item: Item; by: Score | undefined; 
   const look = 'relative block w-full overflow-hidden rounded-md outline-offset-2 hover:outline-2 hover:outline-ink'
   return item.sequence
     ? <a className={look} href={link('frames', { sequence: item.sequence, frame: item.index ?? 0 })} aria-label={named(t().pictures.openFrame(item.name))}>{inside}</a>
-    : <button className={look} onClick={onOpen} aria-label={named(t().pictures.open(item.name))}>{inside}</button>
+    : <button className={look} data-picture={n} onClick={onOpen} aria-label={named(t().pictures.open(item.name))}>{inside}</button>
 }
 
-function Viewer({ items, index, onIndex, boxes }: { items: Item[]; index: number | null; onIndex: (i: number | null) => void; boxes: boolean }) {
+/** Picture `number` of `count` as large as the window allows. Its neighbours can be on another page. */
+function Viewer({ number: n, count, item, onMove, onClose, boxes }: { number: number | null; count: number; item: Item | undefined; onMove: (n: number) => void; onClose: () => void; boxes: boolean }) {
   const say = t().pictures
-  const item = index === null ? undefined : items[index]
-  const move = (by: number) => { if (index !== null && items[index + by]) onIndex(index + by) }
+  const held = useRef({ item, n }) // the picture before stays until the next page is there
+  if (item) held.current = { item, n }
+  const shown = n === null ? undefined : item ?? held.current.item
+  const [w, h] = shown?.size ?? [1242, 375]
+  const can = (by: -1 | 1) => n !== null && n + by >= 0 && n + by < count
+  const move = (by: -1 | 1) => { if (n !== null && can(by)) onMove(n + by) }
+  useArrows(move)
   return (
-    <Dialog.Root open={!!item} onOpenChange={(open) => !open && onIndex(null)}>
+    <Dialog.Root open={!!shown} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-20 bg-black/70" />
-        {item && (
-          <Dialog.Content aria-describedby={undefined} onKeyDown={(e) => { if (e.key === 'ArrowLeft') move(-1); if (e.key === 'ArrowRight') move(1) }}
-            className="fixed inset-0 z-20 m-auto h-fit max-h-dvh w-[min(1180px,calc(100vw-32px))] overflow-y-auto rounded-xl border border-line bg-surface outline-none">
-            <Shot key={item.name} item={item} boxes={boxes} stroke={2} />
-            <div className="flex flex-wrap items-start justify-between gap-4 p-4">
-              <div className="text-sm">
-                <Dialog.Title className="text-[17px] font-medium">{objects(item) || say.noObjects}</Dialog.Title>
-                <p className="mt-1 text-ink-2">
-                  {[item.timeofday && (say.times[item.timeofday] ?? item.timeofday), item.weather && (say.weathers[item.weather] ?? item.weather), ...scores(item)].filter(Boolean).join(', ')}
+        {shown && (
+          <Dialog.Content aria-describedby={undefined} onCloseAutoFocus={(e) => { // to the picture that was open last, not to the first one
+            const tile = document.querySelector<HTMLElement>(`[data-picture="${held.current.n}"]`)
+            if (tile) { e.preventDefault(); tile.focus() }
+          }}
+            className="fixed inset-0 z-20 m-auto h-fit max-h-dvh overflow-y-auto rounded-xl border border-line bg-surface outline-none" style={{ width: `min(1600px, 100vw - 32px, (100dvh - 128px) * ${w / h})` }}>
+            <Shot key={shown.name} item={shown} boxes={boxes} stroke={2} />
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+              <div className="min-w-0 flex-1 text-[13px]">
+                <Dialog.Title className="text-[15px] font-medium">{objects(shown) || say.noObjects}</Dialog.Title>
+                <p className="text-ink-2">
+                  {[shown.timeofday && (say.times[shown.timeofday] ?? shown.timeofday), shown.weather && (say.weathers[shown.weather] ?? shown.weather), ...scores(shown)].filter(Boolean).join(', ')}
+                  <span className="ml-3 font-mono">{shown.name}</span>
                 </p>
-                <p className="mt-1 font-mono text-[13px] text-ink-2">{item.name}</p>
               </div>
               <div className="flex gap-1">
-                <button className={BUTTON} aria-label={say.previous} disabled={!index} onClick={() => move(-1)}><ChevronLeft size={16} strokeWidth={1.5} aria-hidden /></button>
-                <button className={BUTTON} aria-label={say.next} disabled={index === items.length - 1} onClick={() => move(1)}><ChevronRight size={16} strokeWidth={1.5} aria-hidden /></button>
+                <button className={BUTTON} aria-label={say.previous} disabled={!can(-1)} onClick={() => move(-1)}><ChevronLeft size={16} strokeWidth={1.5} aria-hidden /></button>
+                <button className={BUTTON} aria-label={say.next} disabled={!can(1)} onClick={() => move(1)}><ChevronRight size={16} strokeWidth={1.5} aria-hidden /></button>
                 <Dialog.Close className={BUTTON}>{t().close}</Dialog.Close>
               </div>
             </div>

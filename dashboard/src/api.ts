@@ -22,7 +22,7 @@ export type Item = {
   name: string; picture: string; sequence?: string; index?: number; score?: number; instability?: number | null; novelty?: number | null
   weather?: string | null; timeofday?: string | null; size?: [number, number]; boxes?: { class: string; box: number[] }[] | null
 }
-export type QueuePage = Queue & { page: number; pages: number; matching: number; facets: Record<string, Record<string, number>>; items: Item[] }
+export type QueuePage = Queue & { start: number; matching: number; facets: Record<string, Record<string, number>>; items: Item[] }
 export type Verdict = { strategy: string; gains_pp: Record<string, number>; mean_pp: number; low_pp: number; high_pp: number; better: boolean; against: string[] }
 export type Overview = {
   services: { name: string; port: number; up: boolean; page: string | null }[]

@@ -4,7 +4,7 @@ import { conditions } from '../gate'
 import { day, label, number, percent, signed, strategy } from '../format'
 import { t } from '../i18n'
 import { Camera } from '../parts/Camera'
-import { Loaded, Mark, Page, Panel, RunId, Section, Title } from '../parts/basics'
+import { Fit, Loaded, Mark, Page, Panel, RunId, Section, Title } from '../parts/basics'
 import { link } from '../route'
 
 type Step = { name: string; kind: 'good' | 'bad' | 'none'; state: string; detail: string; run?: string; time?: number; to?: string }
@@ -46,11 +46,11 @@ const SIGNS = { good: [Check, 'border-good text-good'], bad: [X, 'border-bad tex
 /** The way of a model as a road with stations. Behind a station that is not passed the road is broken. */
 function Road({ data }: { data: Overview }) {
   return (
-    <ol className="mb-10 grid lg:grid-cols-4">
+    <ol className="mb-8 grid shrink-0 lg:mb-6 lg:grid-cols-4">
       {steps(data).map((s, i, all) => {
         const [Icon, tone] = SIGNS[s.kind]
         return (
-          <li key={s.name} className="relative pb-8 pl-12 last:pb-0 lg:pt-12 lg:pr-6 lg:pb-0 lg:pl-0">
+          <li key={s.name} className="relative pb-8 pl-12 last:pb-0 lg:pt-10 lg:pr-6 lg:pb-0 lg:pl-0">
             {i < all.length - 1 && (
               <span aria-hidden className={`absolute top-8 bottom-0 left-[15px] border-l-2 lg:top-[15px] lg:right-0 lg:bottom-auto lg:left-8 lg:border-t-2 lg:border-l-0 ${s.kind === 'good' ? 'border-good' : 'border-dashed border-grid'}`} />
             )}
@@ -77,9 +77,9 @@ function Unusual() {
   if (!first || !frame.data) return null // an extra: the screen is complete without it
   const f = frame.data, say = t().loop
   return (
-    <Section title={say.unusual} note={say.unusualNote(number(first.score ?? 0, 2), f.sequence, f.frame)}
+    <Section className="max-lg:mb-8 lg:flex lg:min-h-[220px] lg:flex-col" title={say.unusual} note={say.unusualNote(number(first.score ?? 0, 2), f.sequence, f.frame)}
       aside={<a className="text-sm text-link hover:underline" href={link('frames', { sequence: f.sequence, frame: f.index })}>{say.openFrame}</a>}>
-      <Camera frame={f} picture={first.picture} />
+      <Fit ratio={f.width / f.height}><Camera frame={f} picture={first.picture} /></Fit>
     </Section>
   )
 }
@@ -94,14 +94,15 @@ export function LoopScreen(_: { query: URLSearchParams }) {
           <>
             <Title note={say.note}>{say.title[data.gate?.decision ?? 'none']}</Title>
             <Road data={data} />
-            <Unusual />
+            <div className="lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_216px] lg:gap-6">
+            <div className="lg:grid lg:min-h-0"><Unusual /></div>
             <Section title={say.services}>
               <Panel>
-                <ul className="grid grid-cols-2 gap-x-6 gap-y-3 p-4 text-sm sm:grid-cols-3 xl:grid-cols-6">
+                <ul className="grid grid-cols-2 gap-x-6 gap-y-3 p-4 text-sm sm:grid-cols-3 lg:grid-cols-1 lg:gap-y-0 lg:px-3 lg:py-1.5">
                   {data.services.map((s) => {
                     const name = say.serviceNames[s.name] ?? s.name
                     return (
-                      <li key={s.name}>
+                      <li key={s.name} className="lg:flex lg:h-8 lg:items-center lg:justify-between">
                         {s.page && s.up ? <a className="text-link hover:underline" href={s.page} target="_blank" rel="noreferrer">{name}</a> : name}
                         <span className="block text-[13px]"><Mark kind={s.up ? 'good' : 'none'}>{s.up ? say.up : say.down}</Mark></span>
                       </li>
@@ -110,6 +111,7 @@ export function LoopScreen(_: { query: URLSearchParams }) {
                 </ul>
               </Panel>
             </Section>
+            </div>
           </>
         )}
       </Loaded>

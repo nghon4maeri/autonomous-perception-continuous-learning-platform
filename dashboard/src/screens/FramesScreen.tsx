@@ -1,5 +1,5 @@
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { load, useApi, type Datasets, type Frame, type Sequence, type State } from '../api'
 import { t } from '../i18n'
 import { Bev } from '../parts/Bev'
@@ -98,7 +98,7 @@ export function FramesScreen({ query }: { query: URLSearchParams }) {
   const say = t().frames
   const PlayIcon = playing ? Pause : Play
   return (
-    <div className="flex flex-col gap-3 p-3 lg:h-dvh lg:min-h-[640px]">
+    <div className="flex flex-col gap-3 p-3 lg:h-dvh lg:min-h-[560px]">
       <h1 className="sr-only">{t().nav.frames}</h1>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="inline-flex items-center gap-2 text-[13px]">
@@ -122,18 +122,20 @@ export function FramesScreen({ query }: { query: URLSearchParams }) {
         {(f) => (
           <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
             <div className="flex min-h-0 min-w-0 flex-col gap-3">
-              <Camera frame={f} picture={picture(f)} view={view} active={active} onHover={setHovered} onPin={pin} />
+              {/* In a wide and low window the picture gives way, so that the bars below keep their room. */}
+              <div className="mx-auto w-full shrink-0 lg:max-w-[calc((100dvh-360px)*var(--ratio))]" style={{ '--ratio': f.width / f.height } as CSSProperties}>
+                <Camera frame={f} picture={picture(f)} view={view} active={active} onHover={setHovered} onPin={pin} />
+              </div>
               <Panel className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <h2 className="flex flex-wrap justify-between gap-x-4 px-3 pt-3 pb-1 text-[13px]">{say.tracks}<span className="text-ink-2">{all && say.tracksCount(f.objects.length, all.tracks.length)}</span></h2>
                 <Loaded state={{ ...tracks, data: all }}>{(s) => <Tracks sequence={s} index={Math.min(index, last)} active={active} pinned={pinned} onHover={setHovered} onPin={pin} onSeek={(i) => { setPlaying(false); seek(i) }} />}</Loaded>
               </Panel>
             </div>
-            <Panel className="min-h-0 overflow-y-auto">
-              <figure className="border-b border-line">
+            <Panel className="flex min-h-0 flex-col overflow-hidden">
+              <figure className="flex min-h-0 flex-col border-b border-line">
                 <Bev frame={f} compare={view === 'compare'} active={active} onHover={setHovered} onPin={pin} />
-                <figcaption className="px-4 py-2 text-xs text-ink-2">{say.aboveNote}</figcaption>
+                <figcaption className="shrink-0 px-3 py-1.5 text-xs text-ink-2">{say.aboveNote}</figcaption>
               </figure>
-              <Inspector frame={f} pinned={all?.tracks.find((x) => x.track_id === pinned)} active={active} onHover={setHovered} onPin={pin} />
+              <div className="min-h-0 lg:flex lg:flex-[1_0_304px] lg:flex-col lg:overflow-y-auto"><Inspector frame={f} pinned={all?.tracks.find((x) => x.track_id === pinned)} active={active} onHover={setHovered} onPin={pin} /></div>
             </Panel>
           </div>
         )}

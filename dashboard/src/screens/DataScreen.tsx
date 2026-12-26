@@ -14,10 +14,10 @@ export function DataScreen(_: { query: URLSearchParams }) {
       <Title note={say.note}>{t().nav.data}</Title>
       <Loaded state={state}>
         {({ datasets, sequences }) => (
-          <>
-            {datasets.map((d) => <Split key={d.id} dataset={d} />)}
+          <div className="lg:grid lg:grid-cols-2 lg:gap-x-10">
+            <div className="lg:flex lg:flex-col lg:gap-6">{datasets.map((d) => <Split key={d.id} dataset={d} />)}</div>
             {sequences.length > 0 && <Sequences sequences={sequences} />}
-          </>
+          </div>
         )}
       </Loaded>
     </Page>
@@ -35,10 +35,9 @@ function Split({ dataset: d }: { dataset: Dataset }) {
         {d.splits.map((s) => (
           <li key={s.name} className="min-w-36" style={{ flexGrow: s.pictures, flexBasis: 0 }}>
             <div className={`h-3 rounded-xs ${FILL[s.name] ?? 'bg-ink-2'}`} aria-hidden />
-            <h3 className="mt-2 font-medium">{t().splits[s.name] ?? s.name} <span className="font-normal text-ink-2">{percent(s.pictures / all)}</span></h3>
-            <p className="text-sm">{say.pictures(number(s.pictures))}</p>
-            <p className="text-sm text-ink-2">{say.groups(number(s.groups), text.unit)}{s.night !== undefined && `, ${say.night(percent(s.night / (s.pictures || 1), 0))}`}</p>
-            {s.hash && <p className="mt-1 font-mono text-xs break-all text-ink-2" title={say.hash}>{s.hash}</p>}
+            <h3 className="mt-1.5 text-sm font-medium">{t().splits[s.name] ?? s.name} <span className="font-normal text-ink-2">{percent(s.pictures / all)}</span></h3>
+            <p className="text-[13px]">{say.pictures(number(s.pictures))}<span className="text-ink-2">, {say.groups(number(s.groups), text.unit)}{s.night !== undefined && `, ${say.night(percent(s.night / (s.pictures || 1), 0))}`}</span></p>
+            {s.hash && <p className="font-mono text-xs break-all text-ink-2" title={say.hash}>{s.hash}</p>}
           </li>
         ))}
       </ul>
@@ -59,7 +58,7 @@ function Sequences({ sequences }: { sequences: Datasets['sequences'] }) {
               {sequences.filter((s) => s.split === split).map((s) => (
                 <li key={s.name}>
                   <a href={link('frames', { sequence: s.name, frame: 0 })} aria-label={say.open(s.name, number(s.frames))}
-                    className="-mx-2 grid h-7 grid-cols-[48px_minmax(0,1fr)_48px] items-center gap-2 rounded px-2 text-[13px] transition-colors hover:bg-sunken">
+                    className="-mx-2 grid h-6 grid-cols-[40px_minmax(0,1fr)_48px] items-center gap-2 rounded px-2 text-[13px] transition-colors hover:bg-sunken">
                     <span className="font-mono">{s.name}</span>
                     <span className={`h-2 rounded-xs ${FILL[split]}`} style={{ width: `${(s.frames / longest) * 100}%` }} />
                     <span className="text-right text-ink-2 tabular-nums">{number(s.frames)}</span>

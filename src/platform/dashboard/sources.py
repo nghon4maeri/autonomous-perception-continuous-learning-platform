@@ -32,7 +32,7 @@ SERVICES = {  # name -> (port on this machine, has a web page)
 }
 GATE_EXPERIMENT, FLYWHEEL_EXPERIMENT = "apcl/track-c/kitti-retraining", "apcl/track-c/kitti-flywheel"
 SELECTION_EXPERIMENT, TEACHER_EXPERIMENT = "apcl/track-a/bdd100k-selection", "apcl/track-a/kitti-teacher"
-PAGE = 60
+MOST = 60  # pictures in one answer
 SAME_OBJECT_IOU = 0.5  # the limit of mAP50
 
 Box = Sequence[float]
@@ -305,17 +305,16 @@ class Experiments:
         """Hardest first; the manifest itself is in the order of the log."""
         return sorted(self._load_dict(run_id, "flywheel_manifest.json")["frames"], key=lambda f: (-f["score"], f["ref"]))
 
-    def queue(self, name: str, page: int, keyframes: Mapping[str, kf.Keyframe], only: Mapping[str, str] | None = None) -> dict[str, Any]:
-        """One page of a set. ``only``: facet -> value that a picture must have; a set without labels has no facets."""
+    def queue(self, name: str, start: int, limit: int, keyframes: Mapping[str, kf.Keyframe], only: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """``limit`` pictures of a set from number ``start`` on. ``only``: facet -> value that a picture must have; a set without labels has no facets."""
         queue = next((q for q in self.queues() if q["id"] == name), None)
         if queue is None:
             raise NotFound(f"no queue {name}")
-        start = page * PAGE
         if queue["strategy"] == "log":
             frames = self._log_frames(queue["run"])
             matching, facets = len(frames), {}
             items = []
-            for f in frames[start : start + PAGE]:
+            for f in frames[start : start + limit]:
                 _, _, s, n = f["ref"].split("/")
                 items.append({"name": f"{s}/{n}", "picture": f"/api/pictures/kitti_tracking/{s}/{int(n)}", "sequence": s, "index": int(n), "score": f["score"]})
         else:
@@ -327,8 +326,8 @@ class Experiments:
             matching = len(names)
             arrays = self._load_arrays(queue["run"], "scores.npz")
             row = {n: i for i, n in enumerate(arrays["names"].tolist())} if "row" not in arrays else arrays["row"]
-            items = [self._picked(n, arrays, row[n], keyframes.get(n)) for n in names[start : start + PAGE]]
-        return {**queue, "page": page, "pages": max(-(-matching // PAGE), 1), "matching": matching, "facets": facets, "items": items}
+            items = [self._picked(n, arrays, row[n], keyframes.get(n)) for n in names[start : start + limit]]
+        return {**queue, "start": start, "matching": matching, "facets": facets, "items": items}
 
     @staticmethod
     def _picked(name: str, arrays: Mapping[str, Any], i: int, labels: kf.Keyframe | None) -> dict[str, Any]:

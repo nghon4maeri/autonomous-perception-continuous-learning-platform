@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 import App from './App'
@@ -6,9 +6,10 @@ import type { Frame, Gate, Overview, Queue, QueuePage, Sequence } from './api'
 import { conditions } from './gate'
 import { number, reason, signed } from './format'
 import { setLanguage, t } from './i18n'
-import { runs } from './parts/Tracks'
+import { lanes, runs } from './parts/Tracks'
 import { link, parse } from './route'
 import { steps } from './screens/LoopScreen'
+import { fit } from './screens/PicturesScreen'
 
 const gate: Gate = {
   run: 'a'.repeat(32), time: 1798169476059, decision: 'rejected', split: 'KITTI object val (3DOP)',
@@ -44,8 +45,8 @@ test('numbers are Vietnamese, with a real minus sign', () => {
 })
 
 test('a link keeps its question', () => {
-  const { screen: name, query } = parse(link('frames', { sequence: '0001', frame: 5, page: undefined }))
-  expect([name, query.get('sequence'), query.get('frame'), query.has('page')]).toEqual(['frames', '0001', '5', false])
+  const { screen: name, query } = parse(link('frames', { sequence: '0001', frame: 5, from: undefined }))
+  expect([name, query.get('sequence'), query.get('frame'), query.has('from')]).toEqual(['frames', '0001', '5', false])
 })
 
 test('every reason of the gate stands under its condition', () => {
@@ -131,6 +132,25 @@ test('an object that is hidden for a while has two runs', () => {
   expect(runs([0, 1, 2, 5, 6])).toEqual([[0, 2], [5, 6]])
 })
 
+test('objects share a row when they are not there together', () => {
+  const track = (id: string, from: number, to: number) => ({ track_id: id, class: 'Car', frames: Array.from({ length: to - from + 1 }, (_, i) => from + i), distance: [] })
+  const rows = lanes([track('c', 9, 12), track('a', 0, 5), track('b', 3, 8), track('d', 6, 7)], 13)
+  expect(rows.map((r) => r.map((x) => x.track_id))).toEqual([['a', 'c'], ['b'], ['d']]) // d starts right after a, so their bars would touch
+})
+
+test('the pictures fill the window without scrolling', () => {
+  expect(fit(912, 504, 16 / 9, 180)).toEqual({ columns: 4, limit: 16, width: 216 })
+  expect(fit(912, 504, 16 / 9, 340)).toEqual({ columns: 2, limit: 4, width: 442 })
+  for (const [w, h] of [[870, 500], [1250, 640], [2170, 1300], [700, 90], [300, 2000]] as const)
+    for (const ratio of [16 / 9, 1242 / 375])
+      for (const least of [180, 340]) {
+        const { columns, limit, width } = fit(w, h, ratio, least), rows = limit / columns
+        expect([Number.isInteger(rows), limit >= 1, limit <= 60]).toEqual([true, true, true])
+        expect(rows * (width / ratio + 6) - 6).toBeLessThanOrEqual(h)
+        expect(columns * (width + 6) - 6).toBeLessThanOrEqual(w)
+      }
+})
+
 test('a chosen object shows its numbers, and one that is elsewhere opens at its first frame', async () => {
   const calls = serve({ ...sequence, '/api/frames/0001/5': frame(5), '/api/frames/0001/2': frame(2) })
   window.location.hash = link('frames', { sequence: '0001', frame: 5 })
@@ -141,18 +161,18 @@ test('a chosen object shows its numbers, and one that is elsewhere opens at its 
   await waitFor(() => expect(calls).toContain('/api/frames/0001/2'))
 })
 
-test('a click on the row of a pinned object goes there and keeps it, whatever the pointer passes', async () => {
+test('a click on the bar of a pinned object goes there and keeps it, whatever the pointer passes', async () => {
   const calls = serve({ ...sequence, '/api/frames/0001/5': frame(5), '/api/frames/0001/6': frame(6) })
   window.location.hash = link('frames', { sequence: '0001', frame: 5 })
   render(<App />)
   const name = await screen.findByRole('button', { name: 'Xe hơi 4, khung 0 đến 6' })
   await userEvent.click(name)
-  const row = name.nextElementSibling as HTMLElement
-  row.getBoundingClientRect = () => ({ left: 0, width: 60 }) as DOMRect
-  fireEvent.click(row, { clientX: 60 })
+  const area = name.parentElement!.parentElement!
+  area.getBoundingClientRect = () => ({ left: 0, width: 60 }) as DOMRect
+  fireEvent.click(name, { clientX: 60, detail: 1 })
   await waitFor(() => expect(calls).toContain('/api/frames/0001/6'))
   await userEvent.hover(screen.getByRole('button', { name: 'Người đi xe đạp 12, khung 2 đến 3' }))
-  expect(name.getAttribute('aria-pressed')).toBe('true')
+  expect(name.getAttribute('aria-current')).toBe('true')
   expect(screen.getByText('4,0 × 2,0 × 1,5 m')).toBeTruthy()
 })
 
@@ -172,7 +192,7 @@ test('the space bar plays to the last frame and stops, also without the list of 
 
 test('no set shows a score that did not pick it', async () => {
   const random = { ...queue, id: 'bdd100k/random-42', strategy: 'random-42' }
-  serve({ '/api/queues': [random], '/api/queues/bdd100k/random-42?page=0': { ...page, ...random } })
+  serve({ '/api/queues': [random], '/api/queues/bdd100k/random-42?start=0&limit=24': { ...page, ...random } })
   window.location.hash = link('pictures')
   render(<App />)
   expect(await screen.findByRole('button', { name: 'Xem ảnh a' })).toBeTruthy()
@@ -196,29 +216,74 @@ test('the comparison names what the model missed and what it added', async () =>
 })
 
 const queue: Queue = { id: 'bdd100k/instability', run: 'r', time: 1, dataset: 'BDD100K', strategy: 'instability', count: 2, content: { night: 1 } }
-const page: QueuePage = { ...queue, page: 0, pages: 1, matching: 2, facets: { timeofday: { night: 1, daytime: 1 } },
+const page: QueuePage = { ...queue, start: 0, matching: 2, facets: { timeofday: { night: 1, daytime: 1 } },
   items: ['a', 'b'].map((name) => ({ name, picture: `/${name}`, instability: 0.5, timeofday: 'night', size: [1280, 720], boxes: name === 'a' ? [{ class: 'Car', box: [0, 0, 9, 9] }] : [] })) }
 
 test('a filter goes to the address and to the server', async () => {
-  const calls = serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?page=0': page, '/api/queues/bdd100k/instability?page=0&timeofday=night': { ...page, matching: 1, items: [page.items[0]] } })
+  const calls = serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?start=0&limit=24': page, '/api/queues/bdd100k/instability?start=0&limit=24&timeofday=night': { ...page, matching: 1, items: [page.items[0]] } })
   window.location.hash = link('pictures')
   render(<App />)
-  await userEvent.click(await screen.findByRole('button', { name: /^Đêm/ }))
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Thời điểm' }), 'Đêm (1)')
   expect(await screen.findByText('1 trong 2 ảnh')).toBeTruthy()
-  expect(calls).toContain('/api/queues/bdd100k/instability?page=0&timeofday=night')
+  expect(calls).toContain('/api/queues/bdd100k/instability?start=0&limit=24&timeofday=night')
   expect(window.location.hash).toContain('timeofday=night')
   await userEvent.click(screen.getByRole('button', { name: 'Bỏ lọc' }))
   expect(await screen.findByText('2 ảnh')).toBeTruthy()
 })
 
 test('a picture opens large and the next one follows', async () => {
-  serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?page=0': page })
+  serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?start=0&limit=24': page })
   window.location.hash = link('pictures')
   render(<App />)
   await userEvent.click(await screen.findByRole('button', { name: 'Xem ảnh a, Lúng túng 0,50' }))
   expect(await screen.findByRole('dialog', { name: '1 xe hơi' })).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: 'Ảnh sau' }))
   expect(await screen.findByRole('dialog', { name: 'Không có vật thể' })).toBeTruthy()
+})
+
+test('the large view goes on to the next page and stops at the end of the set', async () => {
+  const items = Array.from({ length: 25 }, (_, i) => ({ ...page.items[0]!, name: `p${i}`, picture: `/p${i}`, boxes: Array.from({ length: i + 1 }, () => ({ class: 'Car', box: [0, 0, 9, 9] })) }))
+  const at = (start: number) => ({ ...page, count: 25, matching: 25, start, items: items.slice(start, start + 24) })
+  serve({ '/api/queues': [{ ...queue, count: 25 }], '/api/queues/bdd100k/instability?start=0&limit=24': at(0), '/api/queues/bdd100k/instability?start=24&limit=24': at(24) })
+  window.location.hash = link('pictures')
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: /^Xem ảnh p23,/ }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Ảnh sau' }))
+  expect(await screen.findByRole('dialog', { name: '25 xe hơi' })).toBeTruthy()
+  expect(window.location.hash).toContain('picture=25')
+  expect(screen.getByRole('button', { name: 'Ảnh sau' })).toHaveProperty('disabled', true)
+  await userEvent.keyboard('{ArrowLeft}')
+  expect(await screen.findByRole('dialog', { name: '24 xe hơi' })).toBeTruthy()
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(document.activeElement?.getAttribute('data-picture')).toBe('23')) // where one left, not where one began
+})
+
+test('an open picture stays open and can be left when the window gets another size', async () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({ ...page.items[0]!, name: `p${i}`, picture: `/p${i}`, boxes: Array.from({ length: i + 1 }, () => ({ class: 'Car', box: [0, 0, 9, 9] })) }))
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/queues') return Response.json([{ ...queue, count: 40 }])
+    const q = new URL(path, 'http://x').searchParams, start = Number(q.get('start')), limit = Number(q.get('limit'))
+    return Response.json({ ...page, count: 40, matching: 40, start, items: items.slice(start, start + limit) })
+  }))
+  const measure: (() => void)[] = []
+  vi.stubGlobal('ResizeObserver', class { constructor(act: () => void) { measure.push(act) } observe() {} unobserve() {} disconnect() {} })
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(504), width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(912)
+  window.location.hash = link('pictures', { from: 20 }) // not the start of a page of 16
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: /^Xem ảnh p17,/ }))
+  expect(await screen.findByRole('dialog', { name: '18 xe hơi' })).toBeTruthy()
+  height.mockReturnValue(1000)
+  act(() => measure.forEach((m) => m()))
+  await userEvent.keyboard('{ArrowRight}')
+  expect(await screen.findByRole('dialog', { name: '19 xe hơi' })).toBeTruthy()
+  height.mockRestore(); width.mockRestore()
+})
+
+test('an address behind the end shows the last page', async () => {
+  serve({ '/api/queues': [queue], '/api/queues/bdd100k/instability?start=96&limit=24': { ...page, start: 96, items: [] }, '/api/queues/bdd100k/instability?start=0&limit=24': page })
+  window.location.hash = link('pictures', { from: 99 })
+  render(<App />)
+  expect(await screen.findByRole('button', { name: /^Xem ảnh a,/ })).toBeTruthy()
 })
 
 test('the language changes at once and is remembered', async () => {

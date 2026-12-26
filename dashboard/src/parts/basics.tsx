@@ -1,29 +1,37 @@
 import { ToggleGroup } from '@animate-ui/react/primitives/radix-ui/toggle-group'
 import { AlertCircle, Check, CheckCircle2, CircleDashed, Copy, RefreshCw, XCircle } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 import type { State } from '../api'
 import { t } from '../i18n'
 
-/** A screen that is read from top to bottom. The frame screen fills the window instead. */
-export const Page = ({ children }: { children: ReactNode }) => <div className="mx-auto w-full max-w-[1440px] px-4 py-6 lg:px-8 lg:py-8">{children}</div>
+/** A screen fits the window, so nobody has to scroll to see all of it. Only a window that is too small for its content scrolls. */
+export const Page = ({ children }: { children: ReactNode }) => <div className="mx-auto w-full max-w-[1760px] px-4 py-6 lg:flex lg:h-dvh lg:flex-col lg:overflow-y-auto lg:px-6 lg:py-5">{children}</div>
 
-export function Title({ children, note }: { children: ReactNode; note?: ReactNode }) {
+/** Shows something of a fixed shape as large as the free space allows. On a small window it is as wide as the window. */
+export const Fit = ({ ratio, children }: { ratio: number; children: ReactNode }) => (
+  <div className="lg:min-h-0 lg:flex-1 lg:[container-type:size]"><div className="lg:w-[min(100cqw,calc(100cqh*var(--ratio)))]" style={{ '--ratio': ratio } as CSSProperties}>{children}</div></div>
+)
+
+export function Title({ children, note, aside }: { children: ReactNode; note?: ReactNode; aside?: ReactNode }) {
   return (
-    <header className="mb-6 max-w-3xl">
-      <h1 className="text-[28px] leading-tight font-medium text-balance">{children}</h1>
-      {note && <p className="mt-1 text-ink-2">{note}</p>}
+    <header className="mb-5 flex shrink-0 flex-wrap items-end justify-between gap-x-8 gap-y-3">
+      <div className="max-w-4xl min-w-0 flex-1 basis-80">
+        <h1 className="text-2xl leading-tight font-medium text-balance">{children}</h1>
+        {note && <p className="mt-1 text-sm text-ink-2">{note}</p>}
+      </div>
+      {aside}
     </header>
   )
 }
 
-export function Section({ title, note, children, aside }: { title: string; note?: ReactNode; children: ReactNode; aside?: ReactNode }) {
+export function Section({ title, note, children, aside, className = 'max-lg:mb-8' }: { title: string; note?: ReactNode; children: ReactNode; aside?: ReactNode; className?: string }) {
   return (
-    <section className="mb-8" aria-label={title}>
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+    <section className={className} aria-label={title}>
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2 className="text-base font-medium">{title}</h2>
         {aside}
       </div>
-      {note && <p className="-mt-2 mb-3 max-w-3xl text-sm text-ink-2">{note}</p>}
+      {note && <p className="-mt-1 mb-2 max-w-3xl text-[13px] text-ink-2">{note}</p>}
       {children}
     </section>
   )
@@ -55,13 +63,13 @@ export function Table({ head, rows, caption }: { head: ReactNode[]; rows: ReactN
         <caption className="sr-only">{caption}</caption>
         <thead>
           <tr className="border-b border-line text-ink-2">
-            {head.map((h, i) => <th key={i} scope="col" className="px-4 py-2 font-medium">{h}</th>)}
+            {head.map((h, i) => <th key={i} scope="col" className="px-3 py-2 font-medium">{h}</th>)}
           </tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={i} className="border-b border-line last:border-0">
-              {r.map((c, j) => <td key={j} className="px-4 py-2 align-top">{c}</td>)}
+              {r.map((c, j) => <td key={j} className="px-3 py-2 align-top">{c}</td>)}
             </tr>
           ))}
         </tbody>

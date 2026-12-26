@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { XCircle } from 'lucide-react'
 import type { Box3D, Frame, Track } from '../api'
 import { colour, label, number } from '../format'
 import { t } from '../i18n'
@@ -16,15 +17,16 @@ export function Inspector({ frame, pinned, active, onHover, onPin }: { frame: Fr
   if (!near.length) return <p className="p-4 text-[13px]"><Mark kind="none">{say.none}</Mark></p>
   return (
     <>
-      <h2 className="px-4 pt-3 pb-1 text-[13px] text-ink-2">{say.objects}</h2>
-      <ul className="px-2 pb-2 text-[13px]">
+      <h2 className="shrink-0 px-3 pt-2 pb-1 text-[13px] text-ink-2">{say.objects}</h2>
+      {/* As many rows as there is room for; the rest goes on in a second column. */}
+      <ul className="px-1.5 pb-1.5 text-[13px] lg:grid lg:min-h-0 lg:flex-1 lg:auto-cols-[minmax(0,1fr)] lg:grid-flow-col lg:grid-rows-[repeat(auto-fill,24px)]">
         {near.map((o) => (
           <li key={o.track_id}>
-            <button onClick={() => onPin(o.track_id)} onMouseEnter={() => onHover(o.track_id)} onMouseLeave={() => onHover(null)}
-              className={`flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-sunken ${active === o.track_id ? 'bg-sunken' : ''}`}>
-              <Dot name={o.class} />{label(o.class)}<span className="font-mono text-ink-2">{o.track_id}</span>
-              {o.found === false && <span className="text-bad">{say.missedTag}</span>}
-              <span className="ml-auto tabular-nums">{o.box3d ? `${number(distance(o.box3d), 1)} m` : <span className="text-ink-2">{say.noBox}</span>}</span>
+            <button title={`${label(o.class)} ${o.track_id}`} onClick={() => onPin(o.track_id)} onMouseEnter={() => onHover(o.track_id)} onMouseLeave={() => onHover(null)}
+              className={`flex h-8 w-full items-center gap-1.5 rounded px-1.5 text-left lg:h-6 transition-colors hover:bg-sunken ${active === o.track_id ? 'bg-sunken' : ''}`}>
+              <Dot name={o.class} /><span className="truncate">{label(o.class)}</span><span className="font-mono text-ink-2">{o.track_id}</span>
+              {o.found === false && <span className="shrink-0 text-bad" title={say.missedTag}><XCircle size={14} strokeWidth={1.5} aria-hidden /><span className="sr-only">{say.missedTag}</span></span>}
+              <span className="ml-auto whitespace-nowrap tabular-nums">{o.box3d ? `${number(distance(o.box3d), 1)} m` : <span className="text-ink-2">{say.noBox}</span>}</span>
             </button>
           </li>
         ))}
@@ -46,14 +48,14 @@ function One({ frame, track, onBack }: { frame: Frame; track: Track; onBack: () 
     [say.seen, say.seenValue(track.frames[0]!, track.frames.at(-1)!)],
   ]
   return (
-    <div className="p-4 text-[13px]">
-      <div className="mb-3 flex items-center gap-2">
+    <div className="p-3 text-[13px]">
+      <div className="mb-2 flex items-center gap-2">
         <Dot name={track.class} /><h2 className="text-[15px] font-medium">{label(track.class)} <span className="font-mono font-normal text-ink-2">{track.track_id}</span></h2>
         <button onClick={onBack} className="ml-auto rounded px-1 text-link hover:underline">{say.back}</button>
       </div>
       {!o && <p className="mb-2"><Mark kind="none">{say.absent}</Mark></p>}
       {o && !b && <p className="mb-2"><Mark kind="none">{say.noBox}</Mark></p>}
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
         {facts.map(([name, value]) => <div key={name} className="contents"><dt className="text-ink-2">{name}</dt><dd className="text-right tabular-nums">{value}</dd></div>)}
       </dl>
       <Distance track={track} index={frame.index} />
@@ -61,7 +63,7 @@ function One({ frame, track, onBack }: { frame: Frame; track: Track; onBack: () 
   )
 }
 
-const W = 320, H = 88, LEFT = 28, TOP = 8, BOTTOM = 18
+const W = 320, H = 68, LEFT = 28, TOP = 8, BOTTOM = 18
 
 function Distance({ track, index }: { track: Track; index: number }) {
   const values = track.distance.filter((d): d is number => d !== null)
@@ -73,7 +75,7 @@ function Distance({ track, index }: { track: Track; index: number }) {
   const lines = runs(track.frames.filter((f) => at.get(f) !== null)).map(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => `${x(a + i)},${y(at.get(a + i)!)}`).join(' '))
   const now = at.get(index)
   return (
-    <figure className="mt-4">
+    <figure className="mt-3">
       <figcaption className="mb-1 text-ink-2">{t().frames.overTime}</figcaption>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={`${t().frames.overTime}: ${number(Math.min(...values), 1)} – ${number(Math.max(...values), 1)}`}>
         {[0, top / 2, top].map((d) => (

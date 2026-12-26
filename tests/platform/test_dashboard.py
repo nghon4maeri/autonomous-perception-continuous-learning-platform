@@ -145,7 +145,7 @@ def test_the_page_has_the_words_not_the_server(world):
 @pytest.mark.parametrize("path", [
     "/api/frames/0000/3", "/api/frames/0000/-1", "/api/frames/..%2F0000/0", "/api/frames/9999/0", "/api/sequences/9999", "/api/sequences/..%2F0000", "/api/queues/bdd100k/nothing",
     "/api/pictures/bdd100k/..%2F..%2F..%2Fsecret", "/api/pictures/bdd100k/unlisted", "/api/pictures/bdd100k/a-0", "/api/pictures/bdd100k/b-9", "/api/nothing",
-    "/api/queues/bdd100k/instability?page=-1",
+    "/api/queues/bdd100k/instability?start=-1", "/api/queues/bdd100k/instability?limit=0", "/api/queues/bdd100k/instability?limit=61",
 ])  # fmt: skip
 def test_what_is_not_in_a_list_does_not_exist(world, path):
     answer = world.get(path)
@@ -211,8 +211,9 @@ def test_the_log_queue_is_hardest_first(world):
 
 
 def test_a_queue_comes_in_pages(world):
-    first, second = (world.get(f"/api/queues/bdd100k/instability?page={p}").json() for p in (0, 1))
-    assert (len(first["items"]), len(second["items"]), first["pages"]) == (60, 1, 2)
+    first, second, small = (world.get(f"/api/queues/bdd100k/instability?{q}").json() for q in ("", "start=60", "start=1&limit=7"))
+    assert (len(first["items"]), len(second["items"]), first["matching"], second["start"]) == (60, 1, 61, 60)
+    assert small["items"] == first["items"][1:8]
     top = first["items"][0]
     assert (top["name"], top["instability"], top["novelty"], top["timeofday"]) == ("b-2", 1.0, None, "night")
     assert top["boxes"] == [{"class": "Car", "box": [0, 0, 9, 9]}, {"class": "Car", "box": [1, 1, 9, 9]}] and top["size"] == [1280, 720]
@@ -225,10 +226,10 @@ def test_a_queue_can_be_filtered(world):
     assert everything["facets"] == {"timeofday": {"night": 1, "daytime": 1}, "weather": {"clear": 1, "rainy": 1}, "has": {"Car": 1, "Pedestrian": 1}}  # of the labelled ones
     for question, names in (("timeofday=night", ["b-2"]), ("weather=rainy", ["a-0"]), ("has=Pedestrian", ["a-0"]), ("timeofday=night&has=Pedestrian", [])):
         some = ask(question)
-        assert ([i["name"] for i in some["items"]], some["matching"], some["pages"]) == (names, len(names), 1)
+        assert ([i["name"] for i in some["items"]], some["matching"]) == (names, len(names))
         assert some["facets"] == everything["facets"]
     nothing = ask("weather=snowy")
-    assert (nothing["items"], nothing["matching"], nothing["pages"]) == ([], 0, 1)
+    assert (nothing["items"], nothing["matching"]) == ([], 0)
 
 
 def test_a_recording_in_both_splits_is_counted(world):
