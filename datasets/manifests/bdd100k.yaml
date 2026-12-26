@@ -54,27 +54,26 @@ tasks:
   - drivable_area_segmentation
 
 access_requirements:
-  status: registration_required
-  registration_required: true
+  status: available
+  registration_required: false
   approval_required: false
-  registration_url: "https://bdd-data.berkeley.edu/"
+  registration_url: "http://bdd-data.berkeley.edu/download.html"
   notes: >
-    Free academic registration required at bdd-data.berkeley.edu. Users must
-    agree to the BDD100K license terms. Provide name, institution, and intended
-    use. After account creation, dataset files are available for download.
+    Checked on 2026-12-26: the download page works without a login. The server
+    offers no valid HTTPS, so check the archives after the download. The
+    documentation site and the mirror of ETH Zurich are gone.
 
 storage_estimate:
-  verified_at_source: false
+  verified_at_source: true
   splits:
-    images_10k: "~7 GB"
+    images_100k: "5.7 GB"
+    images_10k: "1.1 GB"
+    labels: "0.2 GB"
     videos_full: "~1.8 TB"
-    annotations: "~1 GB"
   notes: >
-    The images-only subset (BDD100K Images, 10K frames from each of train/val/test)
-    is suitable for 2D detection development without downloading full videos.
-    The full video dataset (~100K clips at ~40s each) is approximately 1.8 TB;
-    verify current figures at https://bdd-data.berkeley.edu/ before provisioning.
-    Label files in JSON and bitmask format are small relative to media.
+    Sizes of the archives on the official server, 2026-12-26. bdd100k_labels.zip
+    holds one JSON file for each of the 100000 pictures (70000 train, 10000 val,
+    20000 test without labels), with weather and time of day.
 
 coordinate_frame:
   primary: "camera_front"

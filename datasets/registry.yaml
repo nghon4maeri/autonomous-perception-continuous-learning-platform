@@ -59,7 +59,7 @@ datasets:
   - id: bdd100k
     name: "BDD100K"
     tier: primary
-    status: registration_required
+    status: available
     manifest: manifests/bdd100k.yaml
     local_available: false
     priority: 5
