@@ -1,6 +1,7 @@
 """scripts/kaggle_job.py and scripts/kaggle_entry.py without network, Kaggle or GPU."""
 
 import ast
+import gzip
 import hashlib
 import json
 import sys
@@ -188,6 +189,7 @@ def pushed(tmp_path, monkeypatch):
     monkeypatch.setattr(job.time, "sleep", lambda s: None)
     calls = []
 
+    (tmp_path / "bundle" / "job.json").write_text("{}")
     def push(*states):
         def kaggle(*args):
             calls.append(args)
@@ -205,6 +207,15 @@ def pushed(tmp_path, monkeypatch):
         return calls
 
     return push
+
+
+def test_push_attaches_bdd100k_only_when_the_job_needs_it(tmp_path, pushed):
+    pushed("404", "ready")
+    meta = tmp_path / "notebook/kernel-metadata.json"
+    assert job.BDD100K not in json.loads(meta.read_text())["dataset_sources"]
+    (tmp_path / "bundle/job.json").write_text('{"bdd100k": "h"}')
+    pushed("ready")
+    assert job.BDD100K in json.loads(meta.read_text())["dataset_sources"]
 
 
 def test_push_is_public_and_waits_for_the_dataset(tmp_path, pushed):
@@ -311,3 +322,26 @@ def test_det3d_environment_is_its_lock_file_alone(tmp_path, monkeypatch):
     assert text.split("--index-strategy ")[1].split()[0] == calls[-1][calls[-1].index("--index-strategy") + 1]
     assert {"numpy==1.26.4", "torch==2.5.1+cu121", "mlflow==3.18.2", "spconv-cu121==2.3.8"} <= {
         line.split(" ")[0] for line in text.splitlines()}
+
+
+def test_bdd100k_pictures_are_linked_and_compared_with_the_official_archive(mounted, tmp_path):
+    folder = mounted / "bdd"
+    for name in ("train/a-1.jpg", "val/b-2.jpg"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(name)
+    hashes = {n: hashlib.sha256(n.encode()).hexdigest() for n in ("train/a-1.jpg", "val/b-2.jpg")}
+    (tmp_path / "h.gz").write_bytes(gzip.compress(json.dumps(hashes).encode()))
+    expected = entry.link_bdd100k(mounted, tmp_path / "data", tmp_path / "h.gz")
+    entry.verify(tmp_path / "data", expected)
+    assert sorted(expected) == ["bdd100k/images/train/a-1.jpg", "bdd100k/images/val/b-2.jpg"]
+    (folder / "val/b-2.jpg").write_text("other")
+    with pytest.raises(SystemExit, match="1 of 2"):
+        entry.verify(tmp_path / "data", expected)
+
+
+def test_bdd100k_is_attached_when_its_hashes_are_an_input(kitti, monkeypatch):
+    monkeypatch.setattr(job, "CODE", ("src/common", "requirements/train-cu121.txt"))
+    (kitti / job.BDD100K_HASHES).write_bytes(b"x")
+    out = job.build("b", [["scripts/frame_selection.py pick --work-dir {work}"]], [kitti / job.BDD100K_HASHES], ["yolo11n"], kitti / "data/weights")
+    assert json.loads((out / "bundle/job.json").read_text())["bdd100k"] == job.BDD100K_HASHES
+    assert (out / "bundle/inputs" / job.BDD100K_HASHES).is_file()

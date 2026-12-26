@@ -10,6 +10,7 @@ after every command, so a later failure or the time limit does not cost the fini
 from __future__ import annotations
 
 import contextlib
+import gzip
 import hashlib
 import json
 import os
@@ -57,6 +58,16 @@ def link_kitti(root: Path, bundle: Path, data: Path) -> None:
     (data / "kitti" / "tracking").symlink_to(tracking)
 
 
+def link_bdd100k(root: Path, data: Path, hashes: Path) -> dict[str, str]:
+    """Links the pictures as bdd100k/images/<split>. -> path below ``data`` -> sha256 in the official archive"""
+    expected = json.loads(gzip.decompress(hashes.read_bytes()))
+    folder = find(root, next(iter(expected)))
+    (data / "bdd100k" / "images").mkdir(parents=True)
+    for split in sorted({name.split("/")[0] for name in expected}):
+        (data / "bdd100k" / "images" / split).symlink_to(folder / split)
+    return {f"bdd100k/images/{name}": sha256 for name, sha256 in expected.items()}
+
+
 def verify(data: Path, expected: Mapping[str, str]) -> None:
     """``expected``: path below ``data`` -> sha256."""
 
@@ -70,8 +81,8 @@ def verify(data: Path, expected: Mapping[str, str]) -> None:
     with ThreadPoolExecutor(8) as pool:
         bad = [p for p in pool.map(wrong, expected.items()) if p]
     if bad:
-        raise SystemExit(f"{len(bad)} of {len(expected)} KITTI files are missing or differ, e.g. {bad[:3]}")
-    print(f"{len(expected)} KITTI files are identical to the local copy", flush=True)
+        raise SystemExit(f"{len(bad)} of {len(expected)} dataset files are missing or differ, e.g. {bad[:3]}")
+    print(f"{len(expected)} dataset files are identical to the local copy", flush=True)
 
 
 def check_velodyne(data: Path, inputs: Path, output: Path, scans: int) -> str:
@@ -192,6 +203,8 @@ def main() -> int:
     subprocess.run(["nvidia-smi", "-L"], check=True)
     link_kitti(INPUT, bundle, data)
     verify(data, json.loads((bundle / "inputs" / "kitti_sha256.json").read_text()))
+    if "bdd100k" in job:
+        verify(data, link_bdd100k(INPUT, data, bundle / "inputs" / job["bdd100k"]))
     get_weights(WORK / "weights", job["weights"])
     manifest = check_velodyne(data, WORK / "inputs", OUTPUT, job["velodyne"]) if "velodyne" in job else None
     python = install(app, WORK / "venv", job.get("requirements", "train-cu121.txt"))

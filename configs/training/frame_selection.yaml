@@ -19,6 +19,7 @@ pool:
 # instability: YOLO sees the picture and its mirror image; boxes that do not agree mean that the model is unsure.
 instability:
   model_run: 789e5d91aecd4e6985c8a315ef600010   # YOLO11n trained on KITTI only, seed 42
+  model_sha256: cf309e26daa45790f6a2b5a41e01aae0153434696a4d308865b69e32c7fbec72   # its best.pt
   confidence: 0.25
 # novelty_diversity: far from every KITTI training picture and from the pictures already picked (DINOv2 ViT-S/14).
 novelty_diversity:

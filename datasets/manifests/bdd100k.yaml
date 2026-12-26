@@ -19,11 +19,11 @@ license:
   commercial_use: false
   attribution_required: true
   notes: >
-    Non-commercial academic research use only. The license is not a standard
-    SPDX identifier; it is a custom license specific to BDD100K maintained by
-    the Berkeley DeepDrive consortium. Redistribution and commercial use are
-    prohibited. Attribution to Yu et al. (CVPR 2020) required in publications.
-    Verify current terms at https://doc.bdd100k.com/license.html before use.
+    Copyright 2018 The Regents of the University of California. The licence on the
+    official download page (read on 2026-12-26) permits to use, copy, modify and
+    distribute the data for educational, research and not-for-profit purposes,
+    with its notice; commercial use only for members of BDD and BAIR Commons.
+    Cite Yu et al. (CVPR 2020).
 
 sensors:
   - type: camera_rgb

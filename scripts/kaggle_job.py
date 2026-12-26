@@ -35,14 +35,16 @@ if str(REPO_ROOT) not in sys.path:
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 
 CODE = ("src", "datasets/adapters", "configs/detection", "configs/training", "schemas/kafka", "scripts/train_detection.py",
-        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt")
+        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt", "scripts/frame_selection.py", "THIRD_PARTY_NOTICES.txt")
 DET3D, DET3D_REQUIREMENTS, DET3D_SCANS = "scripts/train_det3d.py", "det3d-cu121.txt", 7481  # its own environment and data
 KITTI = ("garymk/kitti-3d-object-detection-dataset", "leducnhuan/kitti-tracking")  # object benchmark with devkit, tracking
+BDD100K, BDD100K_HASHES = "marquis03/bdd100k", "bdd100k_sha256.json.gz"  # attached when these hashes are among the inputs
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/{}.pt"
 MAX_HOURS = 11
 NOTE = (
     "Public training job of the APCL project: code, frame lists and file hashes. It contains no pictures. KITTI (CC BY-NC-SA 3.0, "
-    "www.cvlibs.net/datasets/kitti) and the Ultralytics weights (AGPL-3.0) come from their own public sources."
+    "www.cvlibs.net/datasets/kitti), BDD100K (Copyright 2018 The Regents of the University of California, for education, research "
+    "and not-for-profit use) and the Ultralytics weights (AGPL-3.0) come from their own public sources."
 )
 
 
@@ -132,6 +134,8 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
                        for w in weights}}
     if det3d:  # the point clouds have no local copy: the notebook counts them and records their hashes
         job |= {"requirements": DET3D_REQUIREMENTS, "velodyne": DET3D_SCANS}
+    if BDD100K_HASHES in {p.name for p in inputs}:
+        job["bdd100k"] = BDD100K_HASHES
     (bundle / "job.json").write_text(json.dumps(job, indent=1))
     shutil.copy(REPO_ROOT / "scripts" / "kaggle_entry.py", notebook)
     return out
@@ -168,10 +172,11 @@ def push(name: str) -> str:
         time.sleep(10)
     else:
         raise RuntimeError(f"{dataset} is not ready after 10 minutes: {state or 'not visible'}")
+    extra = [BDD100K] if "bdd100k" in json.loads((out / "bundle" / "job.json").read_text()) else []
     (out / "notebook" / "kernel-metadata.json").write_text(json.dumps({
         "id": notebook, "title": f"APCL {name}", "code_file": "kaggle_entry.py", "language": "python", "kernel_type": "script",
         "is_private": "false", "enable_gpu": "true", "enable_internet": "true", "machine_shape": "NvidiaTeslaT4",
-        "dataset_sources": [dataset, *KITTI], "competition_sources": [], "kernel_sources": [], "model_sources": [],
+        "dataset_sources": [dataset, *KITTI, *extra], "competition_sources": [], "kernel_sources": [], "model_sources": [],
     }))
     return kaggle("kernels", "push", "-p", str(out / "notebook"), "--timeout", str(MAX_HOURS * 3600)).strip()
 
