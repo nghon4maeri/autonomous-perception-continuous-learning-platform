@@ -11,8 +11,8 @@ from tests.fusion.test_fusion_tracker import lidar, pose
 CONFIG = RiskConfig()
 
 
-def track(position, velocity=(0, 0), name="Car", std=0.05, frame=CoordinateFrame.ODOM):
-    return FusedTrack("1", name, position, velocity, np.eye(4) * std**2, 0.0, frame)
+def track(position, velocity=(0, 0), name="Car", std=0.05, frame=CoordinateFrame.ODOM, heading=None, size=None):
+    return FusedTrack("1", name, position, velocity, np.eye(4) * std**2, 0.0, frame, heading, size)
 
 
 def ego(velocity=(0, 0), heading=0.0, position=(0, 0)):
@@ -143,6 +143,86 @@ def test_distances_and_times_match_a_simulation_in_small_steps():
             missing += 1
             assert risk.ttc_s is None or risk.ttc_s >= horizon - step
     assert touching > 100 and missing > 100  # both kinds of case were really tried
+
+
+CAR = (4.4, 1.8, 1.5)
+
+
+def box_gaps(times, position, velocity, heading, size, vehicle):
+    """Independent check: points along both outlines in the fixed frame, and how far they are from the other rectangle."""
+    def outline(front, rear, half_width):
+        x, y = np.linspace(-rear, front, 90), np.linspace(-half_width, half_width, 40)
+        sides = [np.stack(np.broadcast_arrays(x, s * half_width), axis=1) for s in (-1, 1)]
+        return np.concatenate(sides + [np.stack(np.broadcast_arrays(e, y), axis=1) for e in (-rear, front)])
+
+    def place(points, center, angle):
+        c, s = math.cos(angle), math.sin(angle)
+        return points @ np.array([[c, s], [-s, c]]) + center
+
+    def outside(points, center, angle, front, rear, half_width):
+        c, s = math.cos(angle), math.sin(angle)
+        q = (points - center) @ np.array([[c, -s], [s, c]])
+        dx, dy = np.maximum(np.maximum(q[:, 0] - front, -rear - q[:, 0]), 0), np.maximum(np.abs(q[:, 1]) - half_width, 0)
+        return np.hypot(dx, dy).min()
+
+    me = CONFIG.ego_front_m, CONFIG.ego_rear_m, CONFIG.ego_width_m / 2
+    it = size[0] / 2, size[0] / 2, size[1] / 2
+    out = []
+    for t in times:
+        a, b = vehicle.position + vehicle.velocity * t, position + velocity * t
+        out.append(min(outside(place(outline(*it), b, heading), a, vehicle.heading, *me),
+                       outside(place(outline(*me), a, vehicle.heading), b, heading, *it)))
+    return np.array(out)
+
+
+def test_known_shape_replaces_the_circle():
+    ahead = one(track((20, 0), heading=0.0, size=CAR), ego((10, 0)))
+    assert ahead.ttc_s == pytest.approx((20 - 2.5 - 2.2) / 10)
+    across = one(track((20, 0), heading=math.pi / 2, size=CAR), ego((10, 0)))
+    assert across.ttc_s == pytest.approx((20 - 2.5 - 0.9) / 10)
+    beside = one(track((0, 3.5), heading=math.pi, size=CAR))
+    assert beside.closest_gap_m == pytest.approx(3.5 - 1.0 - 0.9) and beside.ttc_s is None
+    only_one = [track((20, 0), heading=0.0), track((20, 0), size=CAR)]  # half of the shape is no shape
+    assert all(one(t, ego((10, 0))).ttc_s == pytest.approx((20 - 2.5 - 1.5) / 10) for t in only_one)
+
+
+def test_long_truck_across_the_road_is_hit_where_a_circle_is_missed():
+    truck = {"name": "Truck", "heading": math.pi / 2, "size": (16.0, 2.5, 3.5)}
+    assert one(track((30, 6), **truck), ego((10, 0))).ttc_s == pytest.approx((30 - 2.5 - 1.25) / 10)
+    assert one(track((30, 6), name="Truck"), ego((10, 0))).ttc_s is None
+
+
+def test_turned_rectangles_match_a_simulation_in_small_steps():
+    rng, horizon = np.random.default_rng(3), 6.0
+    times = np.linspace(0, horizon, 241)
+    touching = missing = 0
+    for _ in range(120):
+        vehicle = ego(rng.uniform(-10, 10, 2), rng.uniform(-math.pi, math.pi), rng.uniform(-50, 50, 2))
+        position, heading = vehicle.position + rng.uniform(-25, 25, 2), rng.uniform(-math.pi, math.pi)
+        velocity = vehicle.velocity + (vehicle.position - position) / rng.uniform(1, 5) + rng.normal(0, 1.5, 2)
+        size = (rng.uniform(1.5, 14), rng.uniform(0.6, 2.6), 1.5)
+        risk = one(track(position, velocity, heading=heading, size=size), vehicle)
+        gaps = box_gaps(times, position, velocity, heading, size, vehicle)
+        allowed = np.linalg.norm(velocity - vehicle.velocity) * (times[1] - times[0]) + 0.1  # one step, and the points on the outline
+        if risk.time_to_closest_s < horizon:
+            assert gaps.min() == pytest.approx(risk.closest_gap_m, abs=allowed)
+            at = box_gaps([risk.time_to_closest_s], position, velocity, heading, size, vehicle)[0]
+            assert at == pytest.approx(risk.closest_gap_m, abs=0.1)
+        if risk.ttc_s is not None and risk.ttc_s < horizon:
+            touching += 1
+            before = times[times < risk.ttc_s - 1e-6]
+            assert not len(before) or box_gaps(before, position, velocity, heading, size, vehicle).min() > 0
+        elif gaps.min() > allowed:
+            missing += 1
+    assert touching > 30 and missing > 15
+
+
+def test_shape_and_result_turn_with_the_fixed_frame():
+    angle = 1.3
+    turn = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+    a = one(track((20, 4), (-4, -1), heading=2.0, size=CAR), ego((8, 0), 0.2))
+    b = one(track(turn @ [20, 4], turn @ [-4, -1], heading=2.0 + angle, size=CAR), ego(turn @ [8, 0], 0.2 + angle))
+    assert (b.ttc_s, b.closest_gap_m, b.time_to_closest_s) == pytest.approx((a.ttc_s, a.closest_gap_m, a.time_to_closest_s))
 
 
 def test_probability_matches_a_separate_sampling():
