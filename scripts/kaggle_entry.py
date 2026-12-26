@@ -66,12 +66,20 @@ def copy_inputs(source: Path, target: Path) -> None:
 
 
 def link_bdd100k(root: Path, data: Path, hashes: Path) -> dict[str, str]:
-    """Links the pictures as bdd100k/images/<split>. -> path below ``data`` -> sha256 in the official archive"""
+    """Links the pictures as bdd100k/images/<split>. -> path below ``data`` -> sha256 in the official archive.
+    The public copy keeps them in <split>/images, the official archive in <split>."""
     expected = json.loads(gzip.decompress(hashes.read_bytes()))
-    folder = find(root, next(iter(expected)))
+    first: dict[str, str] = {}  # split -> one of its pictures
+    for name in expected:
+        split, picture = name.split("/")
+        first.setdefault(split, picture)
     (data / "bdd100k" / "images").mkdir(parents=True)
-    for split in sorted({name.split("/")[0] for name in expected}):
-        (data / "bdd100k" / "images" / split).symlink_to(folder / split)
+    for split, picture in first.items():
+        try:
+            folder = find(root, f"{split}/images/{picture}") / split / "images"
+        except FileNotFoundError:
+            folder = find(root, f"{split}/{picture}") / split
+        (data / "bdd100k" / "images" / split).symlink_to(folder)
     return {f"bdd100k/images/{name}": sha256 for name, sha256 in expected.items()}
 
 

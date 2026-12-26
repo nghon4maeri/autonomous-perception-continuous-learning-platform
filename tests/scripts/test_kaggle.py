@@ -327,19 +327,26 @@ def test_det3d_environment_is_its_lock_file_alone(tmp_path, monkeypatch):
         line.split(" ")[0] for line in text.splitlines()}
 
 
-def test_bdd100k_pictures_are_linked_and_compared_with_the_official_archive(mounted, tmp_path):
-    folder = mounted / "bdd"
-    for name in ("train/a-1.jpg", "val/b-2.jpg"):
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(name)
-    hashes = {n: hashlib.sha256(n.encode()).hexdigest() for n in ("train/a-1.jpg", "val/b-2.jpg")}
+@pytest.mark.parametrize("below", ["", "images/"])  # the official archive and the public copy
+def test_bdd100k_pictures_are_linked_and_compared_with_the_official_archive(mounted, tmp_path, below):
+    names = {"train/a-1.jpg": f"train/{below}a-1.jpg", "val/b-2.jpg": f"val/{below}b-2.jpg"}
+    for name, place in names.items():
+        (mounted / "bdd" / place).parent.mkdir(parents=True, exist_ok=True)
+        (mounted / "bdd" / place).write_text(name)
+    hashes = {n: hashlib.sha256(n.encode()).hexdigest() for n in names}
     (tmp_path / "h.gz").write_bytes(gzip.compress(json.dumps(hashes).encode()))
     expected = entry.link_bdd100k(mounted, tmp_path / "data", tmp_path / "h.gz")
     entry.verify(tmp_path / "data", expected)
     assert sorted(expected) == ["bdd100k/images/train/a-1.jpg", "bdd100k/images/val/b-2.jpg"]
-    (folder / "val/b-2.jpg").write_text("other")
+    (mounted / "bdd" / names["val/b-2.jpg"]).write_text("other")
     with pytest.raises(SystemExit, match="1 of 2"):
         entry.verify(tmp_path / "data", expected)
+
+
+def test_missing_bdd100k_pictures_are_named(mounted, tmp_path):
+    (tmp_path / "h.gz").write_bytes(gzip.compress(b'{"train/a-1.jpg": "0"}'))
+    with pytest.raises(FileNotFoundError, match="train/a-1.jpg"):
+        entry.link_bdd100k(mounted, tmp_path / "data", tmp_path / "h.gz")
 
 
 def test_bdd100k_is_attached_when_its_hashes_are_an_input(kitti, monkeypatch):
