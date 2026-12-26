@@ -304,3 +304,12 @@ test('both languages say the same number of things about the server errors, the 
   setLanguage('en')
   expect(keys()).toEqual(vietnamese)
 })
+
+test('every result of the simulator test that refuses a model has its own words', () => {
+  for (const language of ['vi', 'en'] as const) {
+    setLanguage(language)
+    const words = ['not_run', 'failed', 'not_run on the same recordings for every seed'].map((r) => reason(`CARLA scenario: ${r}`))
+    expect(new Set(words).size).toBe(3)
+    expect(words.join()).not.toContain('CARLA scenario')
+  }
+})

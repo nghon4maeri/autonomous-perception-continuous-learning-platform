@@ -17,6 +17,7 @@ export function reason(text: string): string {
     [/^label_source ([^:]+):/, ([, s = '']) => say.source(say.sources[s] ?? say.unknownSource(s))],
     [/^seed (\S+): mAP50 gain ([+-][\d.]+) pp, needs \+([\d.]+)/, ([, seed = '', v, need]) => say.gain(seed, signed(Number(v)), number(Number(need), 1))],
     [/^95% interval of the gain \[([+-][\d.]+), ([+-][\d.]+)\]/, ([, low, high]) => say.interval(signed(Number(low)), signed(Number(high)))],
+    [/^CARLA scenario: not_run on the same/, () => say.carlaMixed],
     [/^CARLA scenario: not_run/, () => say.carla],
     [/^CARLA scenario: failed/, () => say.carlaFailed],
     [/^latency not measured/, () => say.latency],
