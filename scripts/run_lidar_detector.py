@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     model.min_score = args.min_confidence
     camera, names = rig.to_camera(), {n: n for n in model.names}
     model.detect(np.zeros((1, 4), dtype=np.float32))  # the first call on a GPU is slow
-    producer = SensorProducer(args.bootstrap)
+    producer = SensorProducer(args.bootstrap, role="detector")
     service = LidarService(
         producer, lambda points: ego_boxes(model, points, camera, names, rig.road_z), read_from(get_client("ingest")),
         position=rig.lidar.position, model="pointpillars", model_version=args.run,
@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     stopping = threading.Event()  # looked at between two scans
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stopping.set())
-    consumer = SensorConsumer(group_id=args.group, topics=[INPUT], bootstrap_servers=args.bootstrap, max_age_s=MAX_AGE_S)
+    consumer = SensorConsumer(group_id=args.group, topics=[INPUT], role="detector", bootstrap_servers=args.bootstrap, max_age_s=MAX_AGE_S)
     items, skipped = consumer.messages(), 0
     logging.info("ready on %s", device)
     try:

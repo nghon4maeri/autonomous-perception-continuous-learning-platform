@@ -175,7 +175,7 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
     metrics, contact = LiveFusionMetrics(), []
     monkeypatch.setattr(run_live_fusion, "FusionService", functools.partial(FusionService, metrics=metrics))
     monkeypatch.setattr(run_live_fusion, "SensorConsumer", Consumer)
-    monkeypatch.setattr(run_live_fusion, "SensorProducer", lambda _: SensorProducer(client=client))
+    monkeypatch.setattr(run_live_fusion, "SensorProducer", lambda _, role: SensorProducer(client=client))
     before = [(n, signal.getsignal(n)) for n in (signal.SIGTERM, signal.SIGINT)]
     try:
         assert run_live_fusion.main(["--rig", str(RIG)]) == 0

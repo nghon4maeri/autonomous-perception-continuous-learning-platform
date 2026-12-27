@@ -6,6 +6,7 @@ import copy
 import json
 
 import pytest
+from confluent_kafka import KafkaError, KafkaException
 
 pd = pytest.importorskip("pandas")
 pytest.importorskip("pyarrow")
@@ -218,7 +219,7 @@ class FakeConsumer:
 def test_run_consumer_commits_after_each_written_batch(tmp_path):
     mon, store = _monitor(tmp_path)
     batches = [
-        [_KMsg(0, 0, json.dumps(_log("a")).encode()), _KMsg(0, 1, None, err="boom")],
+        [_KMsg(0, 0, json.dumps(_log("a")).encode()), _KMsg(0, 1, None, err=KafkaError(KafkaError._TRANSPORT))],
         [],
         [_KMsg(0, 2, json.dumps(_log("b")).encode())],
     ]
@@ -228,6 +229,15 @@ def test_run_consumer_commits_after_each_written_batch(tmp_path):
     assert consumer.commits == 2
     assert stats.rows == 2 and stats.consumer_errors == 1
     assert sorted(read_logs(store)["request_id"]) == ["a", "b"]
+
+
+def test_run_consumer_ends_without_the_right_to_read(tmp_path):
+    """It would wait for ever otherwise. What it has not written is not committed."""
+    refused = _KMsg(0, 1, None, err=KafkaError(KafkaError.TOPIC_AUTHORIZATION_FAILED))
+    consumer = FakeConsumer([[_KMsg(0, 0, json.dumps(_log("a")).encode())], [refused]])
+    with pytest.raises(KafkaException):
+        run_consumer(consumer, _monitor(tmp_path)[0], batch_size=10, batch_timeout_s=0.01, max_polls=3)
+    assert consumer.commits == 0
 
 
 def test_run_consumer_does_not_commit_when_write_fails(tmp_path):

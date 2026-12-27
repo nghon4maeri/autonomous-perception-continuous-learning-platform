@@ -217,9 +217,12 @@ def test_golden_path_real_kafka(tmp_path):
         pytest.skip(f"Kafka broker not reachable at {bootstrap} (start it; this test never does)")
     confluent_kafka = pytest.importorskip("confluent_kafka")
 
+    from src.platform.ingestion.kafka_login import kafka_login
     from src.platform.ingestion.kafka_producer import SensorProducer
     from src.platform.ingestion.schemas import validate_message
 
+    if not os.getenv("APCL_KAFKA_ADMIN_PASSWORD"):
+        pytest.skip("no Kafka login: load .env")
     consumer = None
     try:
         consumer = confluent_kafka.Consumer(
@@ -229,6 +232,7 @@ def test_golden_path_real_kafka(tmp_path):
                 "auto.offset.reset": "earliest",
                 "enable.auto.commit": False,
             }
+            | kafka_login("admin", bootstrap)
         )
         # Start at the current end of each partition: the dev broker is shared with replays and
         # demos (tens of thousands of older messages), which the 30 s fetch deadline cannot skip.
@@ -265,7 +269,7 @@ def test_golden_path_real_kafka(tmp_path):
                 seen.setdefault(msg.topic(), []).append((msg.key().decode(), payload))
             return [(k, v) for k, v in seen[topic] if v["sequence_id"] == seq]
 
-        producer = SensorProducer(bootstrap_servers=bootstrap)
+        producer = SensorProducer(bootstrap_servers=bootstrap, role="admin")
         out = _run_golden_path(tmp_path, producer, fetch, strict_order=False)
         for topic in (CAMERA_TOPIC, INFERENCE_TOPIC):
             for _key, payload in out["cam"] if topic == CAMERA_TOPIC else out["inf"]:

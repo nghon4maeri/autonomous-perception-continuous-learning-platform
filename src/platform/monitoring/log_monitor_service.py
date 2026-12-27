@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from src.platform.ingestion.kafka_login import kafka_login, stop_if_refused
 from src.platform.ingestion.kafka_producer import TOPICS
 from src.platform.ingestion.replay_producer import parse_loop_frame_id
 from src.platform.ingestion.schemas import MessageSchemaError, validate_message
@@ -488,6 +489,7 @@ def run_consumer(
         msgs = consumer.consume(num_messages=batch_size, timeout=batch_timeout_s)
         for m in msgs:
             if m.error():
+                stop_if_refused(m.error())
                 stats.consumer_errors += 1
                 logger.error("kafka consumer error: %s", m.error())
                 continue
@@ -598,6 +600,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "enable.auto.commit": False,
             "auto.offset.reset": "earliest",
         }
+        | kafka_login("monitor", args.bootstrap)
     )
     consumer.subscribe([TOPICS["logs"]])
     from src.platform.monitoring.rate_alert import RateAlertConfig, RateAlerter

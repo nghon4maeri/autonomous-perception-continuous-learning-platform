@@ -72,7 +72,7 @@ def test_base_images_are_pinned():
 
 
 def test_kafka_is_open_to_this_machine_only():
-    """It has no login."""
+    """It has no TLS."""
     services = yaml.safe_load((DOCKER / "kafka-compose.yml").read_text())["services"]
     ports = [port for service in services.values() for port in service.get("ports", [])]
     assert ports and all(port.startswith("127.0.0.1:") for port in ports)

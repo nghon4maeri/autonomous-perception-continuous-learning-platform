@@ -128,7 +128,7 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
 
     store = SimpleNamespace(get_object=lambda **_: {"ContentLength": SCAN.nbytes, "Body": io.BytesIO(SCAN.tobytes())})
     monkeypatch.setattr(run_lidar_detector, "SensorConsumer", Consumer)
-    monkeypatch.setattr(run_lidar_detector, "SensorProducer", lambda _: SensorProducer(client=client))
+    monkeypatch.setattr(run_lidar_detector, "SensorProducer", lambda _, role: SensorProducer(client=client))
     monkeypatch.setattr(run_lidar_detector, "get_client", lambda role: store)
     model = SimpleNamespace(names=("Car",), detect=lambda scan: None, min_score=0.1)
     monkeypatch.setattr(run_lidar_detector, "load_model", lambda *_: model)

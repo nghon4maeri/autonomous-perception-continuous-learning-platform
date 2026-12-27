@@ -1,10 +1,23 @@
 #!/usr/bin/env python3
-"""Create all required APCL Kafka topics. Idempotent — safe to re-run."""
+"""Create the APCL Kafka topics, and set what each user may read and write. Safe to run again."""
 
 import logging
 import sys
+from pathlib import Path
 
-from confluent_kafka.admin import AdminClient, NewTopic
+from confluent_kafka.admin import (
+    AclBinding,
+    AclBindingFilter,
+    AclOperation,
+    AclPermissionType,
+    AdminClient,
+    NewTopic,
+    ResourcePatternType,
+    ResourceType,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.platform.ingestion.kafka_login import kafka_login  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -25,9 +38,57 @@ TOPICS: list[dict] = [
     {"name": "apcl.pipeline.dlq", "partitions": 1, "config": {"retention.ms": "2592000000"}},     # 30 days
 ]
 
+# user: (topics it reads, topics it writes, start of its consumer group names); "*" = all. admin may do everything.
+RIGHTS: dict[str, tuple[list[str], list[str], str | None]] = {
+    "replay": ([], ["apcl.sensor.camera", "apcl.sensor.lidar", "apcl.vehicle.state", "apcl.pipeline.dlq"], None),
+    "gateway": ([], ["apcl.inference.results", "apcl.inference.logs", "apcl.pipeline.dlq"], None),
+    "detector": (["apcl.sensor.lidar"], ["apcl.lidar.objects", "apcl.pipeline.dlq"], "apcl-lidar-detector"),
+    "fusion": (
+        ["apcl.inference.results", "apcl.lidar.objects", "apcl.vehicle.state"],
+        ["apcl.fusion.objects", "apcl.pipeline.dlq"], "apcl-live-fusion",
+    ),
+    "monitor": (["apcl.inference.logs"], [], "apcl-log-monitor"),
+    "viewer": (["*"], [], None),
+}
+
+
+def bindings() -> list[AclBinding]:
+    def allow(user: str, kind: ResourceType, name: str, operation: AclOperation, prefix: bool = False) -> AclBinding:
+        pattern = ResourcePatternType.PREFIXED if prefix else ResourcePatternType.LITERAL
+        return AclBinding(kind, name, pattern, f"User:{user}", "*", operation, AclPermissionType.ALLOW)
+
+    rules = []
+    for user, (reads, writes, group) in RIGHTS.items():
+        rules += [allow(user, ResourceType.TOPIC, t, AclOperation.READ) for t in reads]
+        rules += [allow(user, ResourceType.TOPIC, t, AclOperation.WRITE) for t in writes]
+        if group:
+            rules.append(allow(user, ResourceType.GROUP, group, AclOperation.READ, prefix=True))
+    rules.append(allow("viewer", ResourceType.GROUP, "*", AclOperation.DESCRIBE))
+    rules.append(allow("viewer", ResourceType.BROKER, "kafka-cluster", AclOperation.DESCRIBE))
+    return rules
+
+
+def set_rights(admin: AdminClient) -> None:
+    """Exactly ``bindings()``: a right that is no longer listed is taken away."""
+    everything = AclBindingFilter(
+        ResourceType.ANY, None, ResourcePatternType.ANY, None, None, AclOperation.ANY, AclPermissionType.ANY,
+    )
+    present, wanted = set(admin.describe_acls(everything).result()), set(bindings())
+    for old in present - wanted:
+        as_filter = AclBindingFilter(
+            old.restype, old.name, old.resource_pattern_type, old.principal, old.host, old.operation, old.permission_type,
+        )
+        for future in admin.delete_acls([as_filter]).values():
+            future.result()
+    if wanted - present:
+        for future in admin.create_acls(list(wanted - present)).values():
+            future.result()
+    logger.info("Rights: %d set, %d added, %d taken away", len(wanted), len(wanted - present), len(present - wanted))
+
 
 def main() -> int:
-    admin = AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS})
+    admin = AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS} | kafka_login("admin", BOOTSTRAP_SERVERS))
+    set_rights(admin)
 
     existing = set(admin.list_topics(timeout=10).topics.keys())
     logger.info("Existing topics: %s", existing)

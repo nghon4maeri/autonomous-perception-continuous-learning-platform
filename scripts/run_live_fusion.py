@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     rig = Rig.load(args.rig)
-    producer = SensorProducer(args.bootstrap)
+    producer = SensorProducer(args.bootstrap, role="fusion")
     service = FusionService(producer, rig.to_camera(), rig.classes, frame=rig.frame, config=rig.live_config())
     if args.metrics_port is not None:
         from prometheus_client import start_http_server
@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     stopping = threading.Event()  # looked at between two messages, so that no message is cut in half
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stopping.set())
-    consumer = SensorConsumer(group_id=args.group, topics=list(INPUTS), bootstrap_servers=args.bootstrap)
+    consumer = SensorConsumer(group_id=args.group, topics=list(INPUTS), role="fusion", bootstrap_servers=args.bootstrap)
     items = consumer.messages()
     try:
         for item in items:

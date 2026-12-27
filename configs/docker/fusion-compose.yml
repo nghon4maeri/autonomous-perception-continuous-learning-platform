@@ -1,6 +1,6 @@
 # Live fusion for one kind of vehicle, next to Kafka (configs/docker/kafka-compose.yml).
 #
-#   APCL_RIG=kitti_0926 docker compose -f configs/docker/fusion-compose.yml up -d --build --wait
+#   APCL_RIG=kitti_0926 docker compose --env-file .env -f configs/docker/fusion-compose.yml up -d --build --wait
 #
 # network_mode: host, because Kafka names itself localhost:9092 and Prometheus reads the metrics at 127.0.0.1:9105.
 # One copy only: it keeps the tracks of every drive in memory.
@@ -13,6 +13,8 @@ services:
     container_name: apcl-fusion
     command: ["--rig", "/rig.yaml", "--metrics-port", "9105"]
     network_mode: host
+    environment:
+      APCL_KAFKA_FUSION_PASSWORD: ${APCL_KAFKA_FUSION_PASSWORD:?run scripts/init_dev_env.py}
     volumes:
       - type: bind
         source: ../fusion/${APCL_RIG:?the vehicle, a file in configs/fusion without .yaml}.yaml

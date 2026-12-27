@@ -96,7 +96,9 @@ def _minio():
 @check("Kafka broker", warn_only=True)
 def _kafka():
     from confluent_kafka.admin import AdminClient
-    adm = AdminClient({"bootstrap.servers": "localhost:9092", "socket.timeout.ms": 3000})
+
+    from src.platform.ingestion.kafka_login import kafka_login
+    adm = AdminClient({"bootstrap.servers": "localhost:9092", "socket.timeout.ms": 3000} | kafka_login("viewer", "localhost:9092"))
     meta = adm.list_topics(timeout=5)
     return f"{len(meta.topics)} topics found"
 

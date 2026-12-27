@@ -1,4 +1,21 @@
 # Kafka KRaft mode — no ZooKeeper, lower RAM footprint (~700MB vs ~1.5GB with ZK)
+#
+#   docker compose --env-file .env -f configs/docker/kafka-compose.yml up -d --wait
+#   python scripts/init_kafka_topics.py   # topics, and what each user may do
+#
+# Every listener asks for a login, also those that are not published: this machine reaches a container by its address.
+# The passwords are sent as they are, so a listener for other machines needs TLS (SASL_SSL).
+x-users: &users >-
+  org.apache.kafka.common.security.plain.PlainLoginModule required
+  username="admin" password="${APCL_KAFKA_ADMIN_PASSWORD:?run scripts/init_dev_env.py}"
+  user_admin="${APCL_KAFKA_ADMIN_PASSWORD:?run scripts/init_dev_env.py}"
+  user_replay="${APCL_KAFKA_REPLAY_PASSWORD:?run scripts/init_dev_env.py}"
+  user_gateway="${APCL_KAFKA_GATEWAY_PASSWORD:?run scripts/init_dev_env.py}"
+  user_detector="${APCL_KAFKA_DETECTOR_PASSWORD:?run scripts/init_dev_env.py}"
+  user_fusion="${APCL_KAFKA_FUSION_PASSWORD:?run scripts/init_dev_env.py}"
+  user_monitor="${APCL_KAFKA_MONITOR_PASSWORD:?run scripts/init_dev_env.py}"
+  user_viewer="${APCL_KAFKA_VIEWER_PASSWORD:?run scripts/init_dev_env.py}";
+
 services:
   kafka:
     image: confluentinc/cp-kafka:7.7.1
@@ -7,12 +24,23 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      # HOST for programs on this machine, DOCKER for containers next to it (the UI)
+      KAFKA_LISTENERS: HOST://0.0.0.0:9092,DOCKER://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,DOCKER://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:SASL_PLAINTEXT,DOCKER:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      KAFKA_LISTENER_NAME_HOST_PLAIN_SASL_JAAS_CONFIG: *users
+      KAFKA_LISTENER_NAME_DOCKER_PLAIN_SASL_JAAS_CONFIG: *users
+      KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: *users
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
+      KAFKA_OPTS: -Djava.awt.headless=true  # the image refuses to start with a login and without this variable
+      APCL_KAFKA_VIEWER_PASSWORD: ${APCL_KAFKA_VIEWER_PASSWORD}  # for the health check
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
@@ -25,14 +53,22 @@ services:
       # JVM heap — stay under 512MB on dev hardware
       KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
     ports:
-      - "127.0.0.1:9092:9092"  # no login yet, so not for the network
+      - "127.0.0.1:9092:9092"  # no TLS, so not for the network
     # Both VOLUME paths declared by the cp-kafka image get a named volume; an unmapped one
     # (/etc/kafka/secrets) left a new anonymous volume behind on every container re-create.
     volumes:
       - kafka_data:/var/lib/kafka/data
       - kafka_secrets:/etc/kafka/secrets
     healthcheck:
-      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          kafka-broker-api-versions --bootstrap-server localhost:9092 --command-config <(printf '%s\n'
+          security.protocol=SASL_PLAINTEXT sasl.mechanism=PLAIN
+          "sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required
+          username=\"viewer\" password=\"$$APCL_KAFKA_VIEWER_PASSWORD\";")
       interval: 15s
       timeout: 10s
       retries: 10
@@ -47,7 +83,16 @@ services:
         condition: service_healthy
     environment:
       KAFKA_CLUSTERS_0_NAME: apcl-local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL: SASL_PLAINTEXT
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_MECHANISM: PLAIN
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="viewer" password="${APCL_KAFKA_VIEWER_PASSWORD}";
+      AUTH_TYPE: LOGIN_FORM  # user viewer
+      SPRING_SECURITY_USER_NAME: viewer
+      SPRING_SECURITY_USER_PASSWORD: ${APCL_KAFKA_VIEWER_PASSWORD}
       SERVER_PORT: 8080
     ports:
       - "127.0.0.1:8080:8080"

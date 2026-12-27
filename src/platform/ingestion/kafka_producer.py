@@ -6,6 +6,7 @@ import os
 import time
 from typing import Any
 
+from .kafka_login import kafka_login
 from .schemas import SCHEMA_VERSION, sanitize_non_finite, validate_message
 
 logger = logging.getLogger(__name__)
@@ -39,10 +40,11 @@ class SensorProducer:
         client: A ``confluent_kafka.Producer``-compatible object (produce/poll/flush). When
             given, ``confluent_kafka`` is never imported (offline tests).
         validate: Validate payloads before producing (default True).
+        role: Kafka user, see ``kafka_login.py``. Needed without ``client``.
 
     Usage::
 
-        producer = SensorProducer()
+        producer = SensorProducer(role="replay")
         producer.publish_camera(sequence_id="seq_001", frame_id="000000", payload={...})
     """
 
@@ -51,6 +53,7 @@ class SensorProducer:
         bootstrap_servers: str = _BOOTSTRAP,
         client: Any = None,
         validate: bool = True,
+        role: str = "",
     ) -> None:
         self.bootstrap_servers = bootstrap_servers
         self.validate = validate
@@ -71,6 +74,7 @@ class SensorProducer:
                 "batch.size": 65536,
                 "compression.type": "lz4",
             }
+            | kafka_login(role, bootstrap_servers)
         )
 
     def _publish(self, topic: str, key: str, value: dict[str, Any]) -> None:

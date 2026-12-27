@@ -862,7 +862,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             from .kafka_producer import SensorProducer
 
-            producer = SensorProducer(bootstrap_servers=args.bootstrap)
+            producer = SensorProducer(bootstrap_servers=args.bootstrap, role="replay")
             store = BronzeObjectStore()
         time_scale = _resolve_time_scale(args, adapter)
         replayer = ReplayProducer(

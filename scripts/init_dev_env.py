@@ -5,7 +5,7 @@ Adds a random value for every name in ``GENERATED`` that is missing, empty or st
 ``change-me...``, and the entries in ``DEFAULTS`` that are missing. Values already set are never
 changed and no value is printed, so the script is safe to run again.
 
-To rotate an S3 secret, empty its line, run this script and recreate the containers with
+To rotate an S3 secret or a Kafka password, empty its line, run this script and recreate the containers with
 ``docker compose ... up -d --force-recreate`` (a changed value alone does not recreate them).
 MLflow keeps its passwords in its own user database (below): change them there.
 
@@ -39,6 +39,13 @@ GENERATED = (
     "APCL_MLFLOW_MONITOR_PASSWORD",
     "APCL_MLFLOW_FLASK_SECRET_KEY",
     "APCL_METRICS_PASSWORD",  # Prometheus and Alertmanager
+    "APCL_KAFKA_ADMIN_PASSWORD",
+    "APCL_KAFKA_REPLAY_PASSWORD",
+    "APCL_KAFKA_GATEWAY_PASSWORD",
+    "APCL_KAFKA_DETECTOR_PASSWORD",
+    "APCL_KAFKA_FUSION_PASSWORD",
+    "APCL_KAFKA_MONITOR_PASSWORD",
+    "APCL_KAFKA_VIEWER_PASSWORD",
 )
 DEFAULTS = {  # after GENERATED in the file: the second one refers to a name defined there
     "MLFLOW_TRACKING_USERNAME": "admin",

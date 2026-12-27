@@ -8,6 +8,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from .kafka_login import kafka_login, stop_if_refused
+
 logger = logging.getLogger(__name__)
 
 _BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
@@ -19,13 +21,14 @@ class SensorConsumer:
 
     Usage::
 
-        consumer = SensorConsumer(group_id="silver-processor", topics=["apcl.sensor.camera"])
+        consumer = SensorConsumer(group_id="apcl-live-fusion", topics=["apcl.vehicle.state"], role="fusion")
         for msg in consumer.stream():
             process(msg)
     """
 
     group_id: str
     topics: list[str]
+    role: str  # Kafka user, see kafka_login.py
     bootstrap_servers: str = _BOOTSTRAP
     auto_offset_reset: str = "latest"
     max_age_s: float | None = None  # older messages are skipped; for a reader that needs the present and must not catch up
@@ -49,6 +52,7 @@ class SensorConsumer:
                 "statistics.interval.ms": 2000,
                 "stats_cb": self._on_statistics,
             }
+            | kafka_login(self.role, self.bootstrap_servers)
         )
         self._consumer.subscribe(self.topics)
         logger.info("Subscribed to Kafka topics: %s", self.topics)
@@ -79,6 +83,7 @@ class SensorConsumer:
                 if msg.error():
                     if msg.error().code() == KafkaError._PARTITION_EOF:
                         continue
+                    stop_if_refused(msg.error())
                     logger.error("Kafka consumer error: %s", msg.error())
                     continue
                 if self.max_age_s is not None and time.time() - msg.timestamp()[1] / 1000 > self.max_age_s:

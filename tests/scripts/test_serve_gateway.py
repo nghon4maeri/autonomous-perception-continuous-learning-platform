@@ -128,3 +128,13 @@ def test_cli_starts_and_trusts_forwarded_headers_only_when_told(
     assert mod.main(argv) == 0
     assert built["token"] == token and built["rate_limiter"].rate == 100
     assert ran["proxy_headers"] is bool(proxies) and ran["forwarded_allow_ips"] == proxies
+
+
+def test_without_a_kafka_login_images_are_still_answered(monkeypatch, caplog):
+    monkeypatch.delenv("APCL_KAFKA_GATEWAY_PASSWORD", raising=False)
+    app, publisher = _load().build_app(onnx=Path("fake.onnx"), model="yolo11n", model_version="v", start_worker=False)
+    publisher._sess = FakeOnnxSession(lambda _i: [(320.0, 320.0, 100.0, 50.0, 1, 0.8)])
+    publisher._input_name = "images"
+    with TestClient(app) as web:
+        assert web.post("/v1/detect", content=_png()).status_code == 200
+    assert "APCL_KAFKA_GATEWAY_PASSWORD is not set" in caplog.text

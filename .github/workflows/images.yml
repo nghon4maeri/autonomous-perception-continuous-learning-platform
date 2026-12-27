@@ -67,7 +67,7 @@ jobs:
         run: docker build --file configs/docker/fusion.Dockerfile --build-arg GIT_COMMIT="$GITHUB_SHA" --tag fusion .
       - name: It starts and reads a vehicle
         run: |
-          docker run --detach --name fusion --volume "$PWD/configs/fusion/kitti_0926.yaml:/rig.yaml:ro" --read-only \
+          docker run --detach --name fusion --env APCL_KAFKA_FUSION_PASSWORD=none --volume "$PWD/configs/fusion/kitti_0926.yaml:/rig.yaml:ro" --read-only \
             fusion --rig /rig.yaml --metrics-port 9105
           sleep 10
           docker logs fusion

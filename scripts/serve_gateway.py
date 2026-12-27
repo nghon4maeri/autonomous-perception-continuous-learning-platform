@@ -31,6 +31,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.perception.detection.inference_publisher import InferencePublisher  # noqa: E402
+from src.platform.ingestion.kafka_login import password_name  # noqa: E402
 from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
 from src.platform.observability.metrics import InferenceMetrics  # noqa: E402
 from src.platform.serving.auth import RateLimiter, load_token  # noqa: E402
@@ -57,6 +58,19 @@ def build_predictor(onnx: Path, imgsz: int = 640, conf: float | None = None, thr
     return predict, publisher
 
 
+class _NoKafka:
+    """Refuses each message, so that the gateway counts it as dropped."""
+
+    def produce(self, **_: Any) -> None:
+        raise ConnectionError("no Kafka login")
+
+    def poll(self, _: float) -> int:
+        return 0
+
+    def flush(self, _: float = 0) -> int:
+        return 0
+
+
 def build_app(
     *, onnx: Path, model: str, model_version: str, imgsz: int = 640,
     bootstrap: str = "localhost:9092", kafka_client: Any = None, queue_size: int = 10_000,
@@ -65,7 +79,10 @@ def build_app(
 ):
     predict, publisher = build_predictor(onnx, imgsz, threads=threads)
     metrics = InferenceMetrics()
-    producer = SensorProducer(bootstrap_servers=bootstrap, client=kafka_client)
+    if kafka_client is None and not os.getenv(password_name("gateway")):
+        logger.warning("%s is not set: images are answered, but nothing is logged to Kafka", password_name("gateway"))
+        kafka_client = _NoKafka()
+    producer = SensorProducer(bootstrap_servers=bootstrap, client=kafka_client, role="gateway")
     log_queue = LogQueue(producer, maxsize=queue_size, metrics=metrics)
     app = create_app(
         predict, log_queue=log_queue, metrics=metrics, model=model, model_version=model_version,
