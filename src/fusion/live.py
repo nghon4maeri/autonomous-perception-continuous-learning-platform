@@ -16,7 +16,7 @@ import heapq
 import itertools
 import logging
 import math
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -25,6 +25,7 @@ from scipy.spatial.transform import Rotation
 
 from src.common.types import CoordinateFrame, Detection, FusedTrack
 from src.fusion.calibration.camera import Camera, check_pose
+from src.fusion.ekf.filter import wrap
 from src.fusion.risk.assessment import EgoState, Risk, RiskConfig, assess_risk
 from src.fusion.tracker import Detection3D, FusionConfig, FusionTracker
 
@@ -34,6 +35,7 @@ _RANK = {_LIDAR: 0, _CAMERA: 1}
 _VEHICLE = "vehicle"
 SOURCES = (_LIDAR, _CAMERA, _VEHICLE)
 _MAX_STATES = 1000  # kept while no measurement comes; 10 s at 100 Hz
+_TURN_OVER_S = 0.3
 _MAX_WAITING = 200  # measurements
 _RESTART_AFTER = 3  # vehicle states
 REASONS = ("late", "duplicate", "no_state", "wrong_time", "failed")  # why a message was not used
@@ -111,6 +113,7 @@ class LiveFusion:
         self._tracker = FusionTracker(self.config.fusion, self.frame, first_id=self._tracker.next_id)
         self._states: list[VehicleState] = []
         self._jumped: list[VehicleState] = []
+        self._headings: deque[tuple[float, float]] = deque()  # time and heading at the last measurements
         self._waiting: list[tuple[float, int, int, Sequence]] = []  # heap: time, rank of the sensor, arrival, objects
         self._newest: dict[int, float] = {}  # newest time by rank of the sensor
         self._heard: dict[str, float] = {}  # newest time by source
@@ -225,8 +228,19 @@ class LiveFusion:
             sensor, tracks = _LIDAR, self._tracker.add_lidar(state.timestamp, objects, state.pose)
         else:
             sensor, tracks = _CAMERA, self._tracker.add_camera(state.timestamp, objects, self.camera, state.pose)
-        ego = EgoState(state.pose[:2, 3], state.heading, state.velocity, self.frame)
+        ego = EgoState(state.pose[:2, 3], state.heading, state.velocity, self.frame, self._turn_rate(state))
         return Scene(state.timestamp, sensor, tracks, assess_risk(tracks, ego, self.config.risk), self.frame)
+
+    def _turn_rate(self, state: VehicleState) -> float:
+        """[rad/s], over the last third of a second or a little more; 0 while that is not known."""
+        now = state.timestamp
+        self._headings.append((now, state.heading))
+        while len(self._headings) > 2 and now - self._headings[1][0] >= _TURN_OVER_S:
+            self._headings.popleft()
+        then, heading = self._headings[0]
+        if not _TURN_OVER_S <= now - then <= self.config.max_jump_s:
+            return 0.0
+        return wrap(state.heading - heading) / (now - then)
 
     def _state_at(self, timestamp: float) -> VehicleState | None:
         """The vehicle state at a moment between two known ones, or None."""

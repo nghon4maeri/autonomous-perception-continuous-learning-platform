@@ -31,6 +31,16 @@ groups:
           service: fusion
         annotations:
           summary: 'Live fusion drops more than one measurement a second ({{ $labels.reason }})'
+      - alert: FusionTooSlow
+        # Messages wait for each other in one program: near 1 every warning comes later than the one before. Many objects
+        # around a vehicle that turns take the longest.
+        # An overload of less than about 45 s does not show here, because this is the average of one minute.
+        expr: rate(apcl_fusion_compute_seconds_sum[1m]) > 0.8
+        labels:
+          severity: critical
+          service: fusion
+        annotations:
+          summary: 'Live fusion is busy {{ $value | humanizePercentage }} of the time, so its warnings come late'
       - alert: FusionProgramDown
         # Without these programs there is no collision warning, and none of the rules above has data.
         expr: up{job=~"fusion|lidar-detector"} == 0

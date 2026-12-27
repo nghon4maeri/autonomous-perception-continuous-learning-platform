@@ -254,3 +254,42 @@ def test_rejects_wrong_input():
         LiveConfig(delay_s=0)
     with pytest.raises(ValueError, match="shorter than max_jump_s"):
         LiveConfig(silent_s=2)
+
+
+def in_a_circle(t: float, rate: float, start: float = 0.0) -> VehicleState:
+    angle, radius = start + rate * t, SPEED / rate
+    pose = np.eye(4)
+    pose[:2, :2] = [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]]
+    pose[:2, 3] = radius * (math.sin(angle) - math.sin(start)), radius * (math.cos(start) - math.cos(angle))
+    return VehicleState(t, pose, SPEED * np.array([math.cos(angle), math.sin(angle)]), MAP)
+
+
+@pytest.mark.parametrize("rate", [0.4, -0.4])
+@pytest.mark.parametrize("start", [0.0, 3.0])  # from 3.0 the heading passes pi, where it jumps
+def test_a_car_parked_along_a_bend_is_no_danger(rate, start, monkeypatch):
+    """The vehicle drives a circle of 25 m. A car stands 20 m ahead, where only a vehicle without the bend would hit it."""
+    def last_level() -> tuple[float, RiskLevel]:
+        live, scenes = LiveFusion(CAMERA, MAP), []
+        end = in_a_circle(2.0, rate, start)
+        parked = end.pose @ [20.0, 0.0, 0.0, 1.0]
+        for i in range(41):
+            now = in_a_circle(i / 20, rate, start)
+            scenes += live.add_state(now)
+            if i % 2 == 0:
+                x, y = (np.linalg.inv(now.pose) @ parked)[:2]
+                yaw = end.heading - now.heading
+                box = BoundingBox3D(x, y, 0.8, 4.0, 1.8, 1.6, yaw, CoordinateFrame.EGO)
+                scenes += live.add_lidar(now.timestamp, [Detection3D("car", 0.9, box)])
+        last = (scenes + live.flush())[-1]
+        return last.timestamp, last.risks[0].level
+
+    assert last_level() == (2.0, RiskLevel.NONE)
+    monkeypatch.setattr(LiveFusion, "_turn_rate", lambda self, state: 0.0)
+    assert last_level() == (2.0, RiskLevel.DANGER)
+
+
+def test_turn_rate_is_none_at_the_start_and_after_a_gap():
+    live = LiveFusion(CAMERA, MAP)
+    assert live._turn_rate(in_a_circle(0.0, 0.4)) == 0 and live._turn_rate(in_a_circle(0.1, 0.4)) == 0
+    assert live._turn_rate(in_a_circle(0.3, 0.4)) == pytest.approx(0.4)
+    assert live._turn_rate(in_a_circle(9.0, 0.4)) == 0

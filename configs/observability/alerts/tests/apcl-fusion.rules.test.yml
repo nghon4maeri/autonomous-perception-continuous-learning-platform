@@ -98,3 +98,17 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, service: fusion, job: fusion}
             exp_annotations: {summary: 'The program fusion does not run or cannot be reached'}
+  - name: slow only while it is busy nearly all the time
+    interval: 15s
+    input_series:
+      - series: 'apcl_fusion_compute_seconds_sum{job="fusion", instance="a"}'
+        values: '0+7.5x8 60+13.5x8'  # half of the time, then 90 %
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FusionTooSlow
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FusionTooSlow
+        exp_alerts:
+          - exp_labels: {severity: critical, service: fusion, job: fusion, instance: a}
+            exp_annotations: {summary: 'Live fusion is busy 90% of the time, so its warnings come late'}

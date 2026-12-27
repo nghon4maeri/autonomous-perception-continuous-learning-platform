@@ -283,3 +283,103 @@ def test_bad_input_is_refused():
     for bad in ({"radius_m": {"Car": 2.0}}, {"danger_ttc_s": 9.0}, {"warning_probability": 1.5}, {"radius_m": {"car": 0.0}}, {"samples": 0}):
         with pytest.raises(ValueError):
             RiskConfig(**bad)
+
+
+def drive_a_bend(vehicle, turn_rate, times):
+    """Independent check: place and heading of the ego vehicle in small steps, its turn fading away."""
+    dt = np.diff(times, prepend=times[0])
+    angle = np.cumsum(turn_rate * np.exp(-times / CONFIG.turn_fade_s) * dt)
+    vx, vy = vehicle.velocity
+    speed = np.stack([np.cos(angle) * vx - np.sin(angle) * vy, np.sin(angle) * vx + np.cos(angle) * vy], axis=1)
+    return vehicle.position + np.cumsum(speed * dt[:, None], axis=0), vehicle.heading + angle
+
+
+def test_a_bend_matches_a_simulation_in_small_steps():
+    rng = np.random.default_rng(3)
+    times = np.arange(0, CONFIG.warning_ttc_s, 0.002)
+    touched = 0
+    for _ in range(150):
+        heading, speed, rate = rng.uniform(-3, 3), rng.uniform(3, 12), rng.uniform(0.05, 0.6) * rng.choice([-1, 1])
+        vehicle = EgoState(rng.uniform(-50, 50, 2), heading, speed * np.array([math.cos(heading), math.sin(heading)]),
+                           turn_rate=rate)
+        places, headings = drive_a_bend(vehicle, rate, times)
+        velocity = rng.uniform(-3, 3, 2)
+        meet = rng.integers(len(times))  # somewhere near the way of the vehicle, so that some of them touch
+        start = places[meet] + rng.uniform(-6, 6, 2) - velocity * times[meet]
+        offset = start + velocity * times[:, None] - places
+        x = offset[:, 0] * np.cos(headings) + offset[:, 1] * np.sin(headings)
+        y = offset[:, 1] * np.cos(headings) - offset[:, 0] * np.sin(headings)
+        dx = np.maximum(np.maximum(x - CONFIG.ego_front_m, -CONFIG.ego_rear_m - x), 0)
+        gaps = np.hypot(dx, np.maximum(np.abs(y) - CONFIG.ego_width_m / 2, 0)) - CONFIG.radius_m["car"]
+        risk = one(track(start, velocity), vehicle)
+        if gaps.min() < -0.1:
+            touched += 1
+            assert risk.closest_gap_m == 0 and risk.ttc_s == pytest.approx(times[np.argmax(gaps <= 0)], abs=0.15)
+        elif gaps.min() > 0.1:
+            assert risk.ttc_s is None or risk.ttc_s > CONFIG.warning_ttc_s - 0.1
+            assert risk.closest_gap_m < gaps.min() + 0.1  # it may come closer later
+    assert 30 < touched < 120
+
+
+def test_car_parked_along_a_bend_is_no_danger_and_one_in_the_way_is():
+    straight, bend = (EgoState((0, 0), 0.0, (8, 0), turn_rate=rate) for rate in (0.0, 0.5))
+    parked = track((12, -1.5))
+    assert one(parked, straight).level == RiskLevel.DANGER and one(parked, bend).level == RiskLevel.NONE
+    places, _ = drive_a_bend(bend, 0.5, np.arange(0, 2, 0.01))
+    in_the_way = track(places[-1])
+    assert one(in_the_way, bend).level == RiskLevel.DANGER and one(in_the_way, straight).ttc_s is None
+
+
+def test_a_tiny_turn_gives_the_same_as_none_and_both_directions_are_mirror_images():
+    near = RiskConfig(min_turn_rate=1e-9)
+    obj = track((25, 0.5), (2, 0), heading=0.1, size=(4.2, 1.8, 1.5))
+    vehicle = ego((10, 0))
+    (a,), (b,) = (assess_risk([obj], EgoState((0, 0), 0.0, (10, 0), turn_rate=rate), near) for rate in (0.0, 1e-8))
+    assert a.level == b.level and a.ttc_s == pytest.approx(b.ttc_s, abs=1e-5) and a.probability == b.probability
+    assert one(obj, vehicle).ttc_s == a.ttc_s
+    left = one(track((15, 6)), EgoState((0, 0), 0.0, (8, 0), turn_rate=0.4))
+    right = one(track((15, -6)), EgoState((0, 0), 0.0, (8, 0), turn_rate=-0.4))
+    assert left.ttc_s == pytest.approx(right.ttc_s) and left.closest_gap_m == pytest.approx(right.closest_gap_m)
+
+
+def test_turn_rate_must_be_finite():
+    with pytest.raises(ValueError, match="turn rate"):
+        EgoState((0, 0), 0.0, (0, 0), turn_rate=math.nan)
+
+
+def test_a_standing_vehicle_does_not_turn():
+    """Its measured turn rate is noise."""
+    creeping = track((3.2 + 0.4, 0), (-0.08, 0), "Pedestrian")
+    noisy = EgoState((0, 0), 0.0, (0, 0), turn_rate=0.03)
+    assert one(creeping, noisy).ttc_s is None and one(creeping, noisy).closest_gap_m == one(creeping).closest_gap_m
+
+
+def test_turned_rectangles_in_a_bend_match_a_simulation_in_small_steps():
+    rng = np.random.default_rng(5)
+    times = np.arange(0, CONFIG.warning_ttc_s, 0.004)
+    along = np.linspace(-0.5, 0.5, 41)
+    border = np.array([(a, b) for a in along for b in (-0.5, 0.5)] + [(a, b) for a in (-0.5, 0.5) for b in along])
+    touched = 0
+    for _ in range(60):
+        rate, heading, length = rng.uniform(0.2, 0.6) * rng.choice([-1, 1]), rng.uniform(-3, 3), rng.uniform(8, 14)
+        vehicle = EgoState((0, 0), 0.0, (rng.uniform(5, 12), 0), turn_rate=rate)
+        places, headings = drive_a_bend(vehicle, rate, times)
+        meet = rng.integers(len(times) // 4, len(times))
+        velocity = rng.uniform(-2, 2, 2)
+        start = places[meet] + rng.uniform(-9, 9, 2) - velocity * times[meet]
+        cos, sin = math.cos(heading), math.sin(heading)
+        outline = border * [length, 2.5] @ np.array([[cos, sin], [-sin, cos]])
+        offset = (start + velocity * times[:, None] - places)[:, None] + outline
+        c, s = np.cos(headings)[:, None], np.sin(headings)[:, None]
+        x, y = offset[..., 0] * c + offset[..., 1] * s, offset[..., 1] * c - offset[..., 0] * s
+        dx = np.maximum(np.maximum(x - CONFIG.ego_front_m, -CONFIG.ego_rear_m - x), 0)
+        gaps = np.hypot(dx, np.maximum(np.abs(y) - CONFIG.ego_width_m / 2, 0)).min(axis=1)  # 0 while a point lies inside
+        if gaps[0] == 0:
+            continue
+        risk = one(track(start, velocity, "Truck", heading=heading, size=(length, 2.5, 3.0)), vehicle)
+        if gaps.min() == 0:
+            touched += 1
+            assert risk.ttc_s == pytest.approx(times[np.argmax(gaps == 0)], abs=0.2)
+        elif gaps.min() > 0.2:
+            assert risk.ttc_s is None or risk.ttc_s > CONFIG.warning_ttc_s - 0.1
+    assert 15 < touched < 55
