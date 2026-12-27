@@ -5,7 +5,7 @@ OpenCV: OpenPCDet has CUDA code that must be compiled on every machine. Layer na
 weights load as they are.
 
 Frames: ``PointPillars`` works in the frame of its training data, the KITTI Velodyne (X forward, Y left, Z up, origin at
-the sensor, 1.73 m above the road). ``ego_boxes`` takes and gives the ego frame with its origin on the road.
+the sensor, 1.73 m above the road). ``ego_boxes`` takes and gives the ego frame of the vehicle.
 """
 
 from __future__ import annotations
@@ -231,14 +231,17 @@ def without_overlap(boxes: np.ndarray, most: float) -> list[int]:
     return kept
 
 
-def ego_boxes(model: PointPillars, points: np.ndarray, camera: Camera, classes: Mapping[str, str]) -> list[Detection3D]:
-    """Objects in a scan. ``points`` (n, 4) and the boxes are in the ego frame. ``classes``: name of the model -> our name."""
-    scan = points[camera.project(points[:, :3])[2]]
-    scan[:, 2] -= SENSOR_HEIGHT_M
+def ego_boxes(
+    model: PointPillars, points: np.ndarray, camera: Camera, classes: Mapping[str, str], road_z: float = 0.0
+) -> list[Detection3D]:
+    """Objects in a scan. ``points`` (n, 4) and the boxes are in the ego frame. ``classes``: name of the model -> our name.
+    ``road_z``: height of the road in the ego frame."""
+    scan, up = points[camera.project(points[:, :3])[2]], road_z + SENSOR_HEIGHT_M
+    scan[:, 2] -= up
     found = model.detect(scan)
     return [
         Detection3D(classes[name], float(score), BoundingBox3D(
-            float(x), float(y), float(z) + SENSOR_HEIGHT_M, float(length), float(width), float(height),
+            float(x), float(y), float(z) + up, float(length), float(width), float(height),
             math.remainder(yaw, math.tau), CoordinateFrame.EGO))
         for (x, y, z, length, width, height, yaw), score, name in zip(found.boxes, found.scores, found.names, strict=True)
         if name in classes

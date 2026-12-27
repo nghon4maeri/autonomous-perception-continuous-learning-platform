@@ -45,6 +45,7 @@ class Rig(_Strict):
     outline: OutlineFile
     classes: Annotated[dict[str, str], Field(min_length=1)]
     delay_s: Positive
+    road_z: Annotated[float, Field(allow_inf_nan=False)] = 0.0  # height of the road in the ego frame
 
     @classmethod
     def load(cls, path: Path) -> Rig:

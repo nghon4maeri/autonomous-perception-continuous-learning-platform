@@ -31,6 +31,8 @@ from src.fusion.tracker import Detection3D, FusionConfig, FusionTracker
 _FIXED = {CoordinateFrame.ODOM, CoordinateFrame.MAP}
 _LIDAR, _CAMERA = "lidar", "camera"  # at the same moment the LiDAR goes first, because only it starts an object
 _RANK = {_LIDAR: 0, _CAMERA: 1}
+_VEHICLE = "vehicle"
+SOURCES = (_LIDAR, _CAMERA, _VEHICLE)
 _MAX_STATES = 1000  # kept while no measurement comes; 10 s at 100 Hz
 _MAX_WAITING = 200  # measurements
 _RESTART_AFTER = 3  # vehicle states
@@ -80,14 +82,17 @@ class LiveConfig:
     delay_s: float = 0.15  # longest wait; must be longer than the slowest kind lags behind, plus one vehicle state
     max_state_gap_s: float = 0.25  # between the two vehicle states around a measurement
     max_jump_s: float = 2.0  # a time further than this from the newest vehicle state is a wrong clock
+    silent_s: float = 1.0  # a source this far behind the others has failed
     fusion: FusionConfig = field(default_factory=FusionConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
 
     def __post_init__(self) -> None:
-        for name in ("delay_s", "max_state_gap_s", "max_jump_s"):
+        for name in ("delay_s", "max_state_gap_s", "max_jump_s", "silent_s"):
             value = getattr(self, name)
             if not (math.isfinite(value) and value > 0):
                 raise ValueError(f"{name} must be a positive number, got {value!r}")
+        if self.silent_s >= self.max_jump_s:  # what is further away than max_jump_s is not looked at any more
+            raise ValueError("silent_s must be shorter than max_jump_s")
 
 
 class LiveFusion:
@@ -108,6 +113,8 @@ class LiveFusion:
         self._jumped: list[VehicleState] = []
         self._waiting: list[tuple[float, int, int, Sequence]] = []  # heap: time, rank of the sensor, arrival, objects
         self._newest: dict[int, float] = {}  # newest time by rank of the sensor
+        self._heard: dict[str, float] = {}  # newest time by source
+        self._first = math.inf
         self._done = (-math.inf, 0)  # time and rank of the last measurement that left the heap
 
     def add_state(self, state: VehicleState) -> list[Scene]:
@@ -126,6 +133,7 @@ class LiveFusion:
             self._start()
             return scenes + [scene for s in states for scene in self.add_state(s)]
         self._jumped = []
+        self._hear(_VEHICLE, state.timestamp)
         times = [s.timestamp for s in self._states]
         i = bisect.bisect_left(times, state.timestamp)
         if i < len(times) and times[i] == state.timestamp:
@@ -136,6 +144,18 @@ class LiveFusion:
             for timestamp, rank, _, objects in sorted(waiting, key=lambda w: w[:3]):
                 self._keep(rank, timestamp, objects)
         return self._release()
+
+    def silent(self) -> frozenset[str]:
+        """The sources that have stopped, never started or only send unusable data, while others go on. Without the LiDAR no new
+        object is found."""
+        if not self._heard:
+            return frozenset()
+        now = max(self._heard.values())
+        return frozenset(s for s in SOURCES if now - self._heard.get(s, self._first) > self.config.silent_s)
+
+    def _hear(self, source: str, timestamp: float) -> None:
+        self._first = min(self._first, timestamp)
+        self._heard[source] = max(timestamp, self._heard.get(source, -math.inf))
 
     def add_lidar(self, timestamp: float, objects: Sequence[Detection3D]) -> list[Scene]:
         return self._add(_LIDAR, timestamp, objects)
@@ -159,7 +179,8 @@ class LiveFusion:
     def _keep(self, rank: int, timestamp: float, objects: Sequence) -> None:
         if self._states and self._far(timestamp):
             self.dropped["wrong_time"] += 1
-        elif (timestamp, rank) == self._done or any(w[:2] == (timestamp, rank) for w in self._waiting):
+            return
+        if (timestamp, rank) == self._done or any(w[:2] == (timestamp, rank) for w in self._waiting):
             self.dropped["duplicate"] += 1  # used twice, one scan would count as two looks at an object
         elif (timestamp, rank) < self._done:
             self.dropped["late"] += 1
@@ -169,6 +190,8 @@ class LiveFusion:
                 self.dropped["no_state"] += 1
             heapq.heappush(self._waiting, (timestamp, rank, next(self._arrival), objects))
             self._newest[rank] = max(timestamp, self._newest.get(rank, -math.inf))
+            # Only now: a sensor whose results all come too late is as good as dead.
+            self._hear(_LIDAR if rank == _RANK[_LIDAR] else _CAMERA, timestamp)
 
     def _release(self, until: float | None = None) -> list[Scene]:
         if until is None:

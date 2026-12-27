@@ -1,0 +1,42 @@
+# Prometheus alert rules for live fusion and the 3D detector (metric names: src/platform/observability/metrics.py).
+# Without the LiDAR no new object is found, so there would be no collision warning, and without a rule nobody would notice.
+groups:
+  - name: apcl-fusion
+    rules:
+      - alert: FusionSourceSilent
+        # The gauge says it at once, the counter also after a short outage between two scrapes.
+        expr: |
+          max by (source) (apcl_fusion_silent_drives) > 0
+            or sum by (source) (increase(apcl_fusion_silences_total[5m])) > 0
+        labels:
+          severity: critical
+          service: fusion
+        annotations:
+          summary: 'Nothing usable comes from the {{ $labels.source }} of a vehicle that is driving, or came for a while in the last 5 minutes'
+      - alert: LidarDetectorFailing
+        expr: |
+          sum(rate(apcl_lidar_scans_total{status!="ok"}[2m]))
+            / clamp_min(sum(rate(apcl_lidar_scans_total[2m])), 1e-9) > 0.05
+        for: 1m
+        labels:
+          severity: critical
+          service: lidar-detector
+        annotations:
+          summary: 'The 3D detector fails on more than 5% of the scans or is too slow for them'
+      - alert: FusionDropsMeasurements
+        expr: sum by (reason) (rate(apcl_fusion_dropped_total{reason!="duplicate"}[2m])) > 1
+        for: 1m
+        labels:
+          severity: warning
+          service: fusion
+        annotations:
+          summary: 'Live fusion drops more than one measurement a second ({{ $labels.reason }})'
+      - alert: FusionProgramDown
+        # Without these programs there is no collision warning, and none of the rules above has data.
+        expr: up{job=~"fusion|lidar-detector"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: fusion
+        annotations:
+          summary: 'The program {{ $labels.job }} does not run or cannot be reached'

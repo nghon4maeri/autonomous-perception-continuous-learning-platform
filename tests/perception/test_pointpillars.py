@@ -121,6 +121,9 @@ def test_scan_and_boxes_change_the_frame():
     np.testing.assert_array_equal(points, before)
     assert (car.class_name, car.confidence, car.box.coordinate_frame) == ("car", 0.9, CoordinateFrame.EGO)
     assert car.box.center_z == pytest.approx(SENSOR_HEIGHT_M - 0.9) and car.box.yaw == pytest.approx(4 - math.tau)
+    (car,) = ego_boxes(model, points, CAMERA, {"Car": "car"}, road_z=-SENSOR_HEIGHT_M)  # as in KITTI: the ego frame is at the sensor
+    np.testing.assert_allclose(model.scan, points[:1])
+    assert car.box.center_z == pytest.approx(-0.9)
 
 
 def test_model_without_intensity_does_not_see_it():

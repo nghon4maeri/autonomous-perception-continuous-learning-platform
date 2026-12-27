@@ -210,6 +210,38 @@ def test_a_measurement_that_breaks_the_tracker_costs_only_itself(monkeypatch):
     assert seen[-1].tracks
 
 
+@pytest.mark.parametrize("stopped", ["lidar", "camera", "state"])
+def test_source_that_stops_or_never_starts_is_noticed(stopped):
+    live, name = LiveFusion(CAMERA, MAP), {"state": "vehicle"}.get(stopped, stopped)
+
+    def play(first, last, without=None):
+        for i in range(first, last):
+            for kind, value in (("state", state(i / 10)), ("lidar", []), ("camera", [])):
+                if kind != without:
+                    live.add_state(value) if kind == "state" else getattr(live, f"add_{kind}")(i / 10, value)
+
+    assert live.silent() == frozenset()
+    play(0, 10, without=stopped)
+    assert live.silent() == frozenset()  # it may still come
+    play(10, 13, without=stopped)
+    assert live.silent() == {name}
+    play(13, 14)
+    assert live.silent() == frozenset()
+    play(14, 26, without=stopped)
+    assert live.silent() == {name}
+
+
+@pytest.mark.parametrize("lag", [4, 8])
+def test_lidar_whose_results_always_come_too_late_counts_as_silent(lag):
+    live = LiveFusion(CAMERA, MAP)
+    for i in range(60):
+        live.add_state(state(i / 10))
+        live.add_camera(i / 10, [])
+        if i >= lag:
+            live.add_lidar((i - lag) / 10, [])
+    assert live.silent() == {"lidar"} and live.dropped["late"] > 40
+
+
 def test_rejects_wrong_input():
     live = LiveFusion(CAMERA, MAP)
     with pytest.raises(ValueError, match="this drive is in"):
@@ -220,3 +252,5 @@ def test_rejects_wrong_input():
         state(0.0, CoordinateFrame.EGO)
     with pytest.raises(ValueError, match="positive"):
         LiveConfig(delay_s=0)
+    with pytest.raises(ValueError, match="shorter than max_jump_s"):
+        LiveConfig(silent_s=2)

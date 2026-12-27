@@ -1,0 +1,24 @@
+# The KITTI vehicle as it was on 2011-09-26: tracking sequences 0000 to 0013. Other days have another calibration.
+# Ego frame of KITTI in this project: the Velodyne itself, X forward, Y left, Z up [m]. The road is 1.73 m below it.
+coordinate_frame: odom  # of the vehicle state, see datasets/adapters/kitti/oxts.py
+
+camera:  # camera 2, from the calibration files
+  width: 1242
+  height: 375
+  intrinsic: [[721.5377, 0, 609.5593], [0, 721.5377, 172.854], [0, 0, 1]]
+  to_ego:  # X right, Y down, Z forward -> ego
+    - [0.00023477, 0.01044941, 0.99994536, 0.27014738]
+    - [-0.9999442, 0.01056535, 0.00012437, 0.0578801]
+    - [-0.01056348, -0.9998896, 0.0104513, -0.07204027]
+    - [0, 0, 0, 1]
+
+lidar:
+  position: [0, 0, 0]
+
+road_z: -1.73
+
+outline: {front_m: 2.7, rear_m: 2.1, width_m: 1.8}  # estimated for a station wagon with the LiDAR on its roof, not measured
+
+classes: {Car: car, Van: car, Truck: car, Pedestrian: pedestrian, Person_sitting: pedestrian, Cyclist: cyclist}
+
+delay_s: 0.15  # longest wait for a message that comes late

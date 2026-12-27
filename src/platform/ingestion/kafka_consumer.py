@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,6 +28,8 @@ class SensorConsumer:
     topics: list[str]
     bootstrap_servers: str = _BOOTSTRAP
     auto_offset_reset: str = "latest"
+    max_age_s: float | None = None  # older messages are skipped; for a reader that needs the present and must not catch up
+    skipped: int = field(init=False, default=0)
     _consumer: Any = field(init=False, default=None)  # confluent_kafka.Consumer, imported lazily
 
     def __post_init__(self) -> None:
@@ -53,7 +56,7 @@ class SensorConsumer:
                 yield item[1]
 
     def messages(self, poll_timeout: float = 1.0) -> Iterator[tuple[str, dict] | None]:
-        """Yield (topic, decoded value), or None after ``poll_timeout`` seconds without a message."""
+        """Yield (topic, decoded value), or None after ``poll_timeout`` seconds without a message and for a skipped one."""
         from confluent_kafka import KafkaError
         assert self._consumer is not None
         try:
@@ -66,6 +69,10 @@ class SensorConsumer:
                     if msg.error().code() == KafkaError._PARTITION_EOF:
                         continue
                     logger.error("Kafka consumer error: %s", msg.error())
+                    continue
+                if self.max_age_s is not None and time.time() - msg.timestamp()[1] / 1000 > self.max_age_s:
+                    self.skipped += 1
+                    yield None
                     continue
                 try:
                     value = json.loads(msg.value())

@@ -147,11 +147,18 @@ def test_rules_query_only_exported_series():
 def _exported_series() -> set[str]:
     from src.platform.monitoring import drift_monitor as dm
     from src.platform.monitoring.log_monitor_service import KNOWN_FLAGS
-    from src.platform.observability.metrics import InferenceMetrics, LogMonitorMetrics
+    from src.platform.observability.metrics import (
+        InferenceMetrics,
+        LidarDetectorMetrics,
+        LiveFusionMetrics,
+        LogMonitorMetrics,
+    )
 
     reg = CollectorRegistry()
     dm.DriftMetrics(registry=reg)
     LogMonitorMetrics(reg, flags=KNOWN_FLAGS)
+    LiveFusionMetrics(reg)
+    LidarDetectorMetrics(reg)
     names = {s.name for fam in reg.collect() for s in fam.samples}
     m = InferenceMetrics()
     m.inference_total.labels(model="m", status="success").inc()

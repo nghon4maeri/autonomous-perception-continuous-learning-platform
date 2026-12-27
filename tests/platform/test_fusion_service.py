@@ -189,6 +189,29 @@ def test_dropped_measurements_are_counted_once(setup):
     assert service.metrics.registry.get_sample_value("apcl_fusion_dropped_total", {"reason": "late"}) == 3
 
 
+def test_drives_without_lidar_are_counted_until_it_is_back_or_they_end(setup):
+    service, _, clock = setup
+
+    def silent():
+        return service.metrics.registry.get_sample_value("apcl_fusion_silent_drives", {"source": "lidar"})
+
+    items = list(messages(steps=30))
+    for topic, m in items:
+        if topic != TOPICS["lidar_objects"] or m["timestamp"] < 1:
+            service.handle(topic, m)
+    assert silent() == 1
+    service.handle(*next(m for m in items if m[0] == TOPICS["lidar_objects"] and m[1]["timestamp"] == 2.9))
+    assert silent() == 0
+    for topic, m in items:
+        if topic != TOPICS["lidar_objects"]:
+            service.handle(topic, m | {"sequence_id": "other"})
+    assert silent() == 1
+    clock.now = 11
+    service.close_idle()
+    assert silent() == 0
+    assert service.metrics.registry.get_sample_value("apcl_fusion_silences_total", {"source": "lidar"}) == 2
+
+
 def test_an_old_drive_makes_room_for_a_new_one(setup):
     service, client, clock = setup
     first = next(messages())

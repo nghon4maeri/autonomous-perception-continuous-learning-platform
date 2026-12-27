@@ -20,7 +20,7 @@ import numpy as np
 from datasets.adapters.schema import BoundingBox3D
 from src.common.types import CoordinateFrame, Detection
 from src.fusion.calibration.camera import Camera
-from src.fusion.live import LiveConfig, LiveFusion, Scene, VehicleState
+from src.fusion.live import SOURCES, LiveConfig, LiveFusion, Scene, VehicleState
 from src.fusion.risk.assessment import RiskLevel
 from src.fusion.tracker import Detection3D
 from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
@@ -107,6 +107,7 @@ class _Drive:
     fusion: LiveFusion
     seen: float
     counted: dict[str, int]
+    silent: frozenset[str] = frozenset()
 
 
 class FusionService:
@@ -146,7 +147,10 @@ class FusionService:
             logger.warning("message on %s not used: %.300s", topic, exc)
             self._bury(topic, message, exc)
             return 0
-        sent = 0 if drive is None else self._send(message["sequence_id"], drive, scenes)
+        sent = 0
+        if drive is not None:
+            sent = self._send(message["sequence_id"], drive, scenes)
+            self._look_for_silence(message["sequence_id"], drive)
         self.metrics.compute.observe(time.perf_counter() - start)
         return sent
 
@@ -157,6 +161,22 @@ class FusionService:
             if everything or now - drive.seen > self.idle_s:
                 del self._drives[sequence_id]
                 self._send(sequence_id, drive, drive.fusion.flush())
+        self._count_silent()
+
+    def _look_for_silence(self, sequence_id: str, drive: _Drive) -> None:
+        silent = drive.fusion.silent()
+        if silent != drive.silent:
+            for source in sorted(silent - drive.silent):
+                logger.error("drive %r: nothing usable comes from the %s any more", sequence_id, source)
+                self.metrics.silences.labels(source=source).inc()
+            for source in sorted(drive.silent - silent):
+                logger.warning("drive %r: the %s is back", sequence_id, source)
+            drive.silent = silent
+            self._count_silent()
+
+    def _count_silent(self) -> None:
+        for source in SOURCES:
+            self.metrics.silent.labels(source=source).set(sum(source in d.silent for d in self._drives.values()))
 
     def _bury(self, topic: str, message: Any, exc: Exception) -> None:
         try:

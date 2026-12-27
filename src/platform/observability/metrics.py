@@ -107,9 +107,29 @@ class LiveFusionMetrics:
         self.dropped = Counter("apcl_fusion_dropped", "Measurements not used.", ["reason"], registry=reg)
         for reason in ("late", "duplicate", "no_state", "wrong_time", "failed", "invalid", "too_many_drives"):
             self.dropped.labels(reason=reason).inc(0)
+        self.silent = Gauge("apcl_fusion_silent_drives", "Drives in which a source has stopped.", ["source"], registry=reg)
+        # The gauge can be back at 0 before anybody has read it.
+        self.silences = Counter("apcl_fusion_silences", "Times that a source has stopped.", ["source"], registry=reg)
+        for source in ("lidar", "camera", "vehicle"):
+            self.silent.labels(source=source).set(0)
+            self.silences.labels(source=source).inc(0)
         self.compute = Histogram(
             "apcl_fusion_compute_seconds", "Time to handle one message, without waiting for others.",
             buckets=LATENCY_BUCKETS_S, registry=reg,
+        )
+
+
+class LidarDetectorMetrics:
+    """3D detector: scans, objects found, and the time from a message to its result, with loading the scan."""
+
+    def __init__(self, registry: CollectorRegistry | None = None) -> None:
+        self.registry = reg = registry if registry is not None else CollectorRegistry()
+        self.scans = Counter("apcl_lidar_scans", "Scans: ok, failed, or skipped because they were old.", ["status"], registry=reg)
+        for status in ("ok", "failed", "skipped"):
+            self.scans.labels(status=status).inc(0)
+        self.objects = Counter("apcl_lidar_objects", "Objects found.", registry=reg)
+        self.compute = Histogram(
+            "apcl_lidar_compute_seconds", "Time to load a scan and to find its objects.", buckets=LATENCY_BUCKETS_S, registry=reg,
         )
 
 

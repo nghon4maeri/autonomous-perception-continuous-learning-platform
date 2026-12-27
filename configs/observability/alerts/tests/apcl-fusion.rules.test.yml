@@ -1,0 +1,100 @@
+rule_files:
+  - ../apcl-fusion.rules.yml
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'apcl_fusion_silent_drives{source="lidar"}'
+        values: '0 0 1 1 0'
+      - series: 'apcl_fusion_silent_drives{source="camera"}'
+        values: '0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: FusionSourceSilent
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: FusionSourceSilent
+        exp_alerts:
+          - exp_labels: {severity: critical, service: fusion, source: lidar}
+            exp_annotations: {summary: 'Nothing usable comes from the lidar of a vehicle that is driving, or came for a while in the last 5 minutes'}
+      - eval_time: 60s
+        alertname: FusionSourceSilent
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: 'apcl_lidar_scans_total{status="ok"}'
+        values: '0+135x20'
+      - series: 'apcl_lidar_scans_total{status="failed"}'
+        values: '0+15x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LidarDetectorFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: lidar-detector}
+            exp_annotations: {summary: 'The 3D detector fails on more than 5% of the scans or is too slow for them'}
+  - interval: 15s
+    input_series:
+      - series: 'apcl_lidar_scans_total{status="ok"}'
+        values: '0+150x20'
+      - series: 'apcl_lidar_scans_total{status="failed"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LidarDetectorFailing
+        exp_alerts: []
+  # an outage between two scrapes: the gauge never showed it
+  - interval: 15s
+    input_series:
+      - series: 'apcl_fusion_silent_drives{source="lidar"}'
+        values: '0x60'
+      - series: 'apcl_fusion_silences_total{source="lidar"}'
+        values: '0 0 1x58'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: FusionSourceSilent
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: FusionSourceSilent
+        exp_alerts:
+          - exp_labels: {severity: critical, service: fusion, source: lidar}
+            exp_annotations: {summary: 'Nothing usable comes from the lidar of a vehicle that is driving, or came for a while in the last 5 minutes'}
+      - eval_time: 10m
+        alertname: FusionSourceSilent
+        exp_alerts: []
+  # a detector that is too slow skips scans
+  - interval: 15s
+    input_series:
+      - series: 'apcl_lidar_scans_total{status="ok"}'
+        values: '0+75x20'
+      - series: 'apcl_lidar_scans_total{status="skipped"}'
+        values: '0+75x20'
+      - series: 'apcl_fusion_dropped_total{reason="late"}'
+        values: '0+75x20'
+      - series: 'apcl_fusion_dropped_total{reason="duplicate"}'
+        values: '0+75x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LidarDetectorFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: lidar-detector}
+            exp_annotations: {summary: 'The 3D detector fails on more than 5% of the scans or is too slow for them'}
+      - eval_time: 4m
+        alertname: FusionDropsMeasurements
+        exp_alerts:
+          - exp_labels: {severity: warning, service: fusion, reason: late}
+            exp_annotations: {summary: 'Live fusion drops more than one measurement a second (late)'}
+  - interval: 15s
+    input_series:
+      - series: 'up{job="fusion"}'
+        values: '1x4 0x10'
+      - series: 'up{job="lidar-detector"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FusionProgramDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FusionProgramDown
+        exp_alerts:
+          - exp_labels: {severity: critical, service: fusion, job: fusion}
+            exp_annotations: {summary: 'The program fusion does not run or cannot be reached'}
