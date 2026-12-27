@@ -130,7 +130,8 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
     monkeypatch.setattr(run_lidar_detector, "SensorConsumer", Consumer)
     monkeypatch.setattr(run_lidar_detector, "SensorProducer", lambda _: SensorProducer(client=client))
     monkeypatch.setattr(run_lidar_detector, "get_client", lambda role: store)
-    monkeypatch.setattr(run_lidar_detector, "load_model", lambda *_: SimpleNamespace(names=("Car",), detect=lambda scan: None))
+    model = SimpleNamespace(names=("Car",), detect=lambda scan: None, min_score=0.1)
+    monkeypatch.setattr(run_lidar_detector, "load_model", lambda *_: model)
     monkeypatch.setattr(run_lidar_detector, "ego_boxes", lambda model, points, camera, names, road_z: [CAR])
     metrics = LidarDetectorMetrics()
     monkeypatch.setattr(run_lidar_detector, "LidarService", functools.partial(LidarService, metrics=metrics))
@@ -142,6 +143,7 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
             signal.signal(number, handler)
     assert len(client.messages(TOPICS["lidar_objects"])) == 1 and closed
     assert metrics.registry.get_sample_value("apcl_lidar_scans_total", {"status": "skipped"}) == 3
+    assert model.min_score == run_lidar_detector.MIN_CONFIDENCE
 
 
 def test_kitti_vehicle_is_the_one_of_the_calibration():
@@ -150,3 +152,9 @@ def test_kitti_vehicle_is_the_one_of_the_calibration():
     (pixel,), (depth,), (inside,) = camera.project(np.array([[20.0, 0.0, 0.0]]))  # straight ahead at the height of the LiDAR
     assert inside and depth == pytest.approx(19.73, abs=0.01) and pixel == pytest.approx([611.8, 177.7], abs=0.1)
     assert rig.lidar.position == (0, 0, 0) and rig.road_z == -1.73 and rig.frame is CoordinateFrame.ODOM
+
+
+@pytest.mark.parametrize("value", ["45", "nan", "0", "1"])
+def test_threshold_that_would_blind_the_detector_is_refused(value):
+    with pytest.raises(SystemExit):
+        run_lidar_detector.main(["--rig", str(RIG), "--run", "r", "--min-confidence", value])

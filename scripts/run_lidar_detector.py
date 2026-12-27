@@ -35,6 +35,10 @@ from src.platform.storage.minio_client import get_client  # noqa: E402
 from src.platform.tracking.mlflow_helpers import resolve_tracking_uri  # noqa: E402
 
 MAX_AGE_S = 0.5  # far too late for live fusion, which waits about 0.15 s; leaves room for clocks that differ a little
+# The 0.1 in the model's config is for scoring: live, nearly all its persons would be false. On the official val split of KITTI
+# 0.45 is close to the best F1 of all three classes (Car 0.88, Pedestrian 0.63, Cyclist 0.68, for run fc7c5a62). Measure it
+# again for another model.
+MIN_CONFIDENCE = 0.45
 WEIGHTS, CONFIG = "weights/weights.pth", "pointpillar_apcl.yaml"
 
 
@@ -49,16 +53,20 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--rig", type=Path, required=True, help="the vehicle, a file in configs/fusion")
     ap.add_argument("--run", required=True, help="MLflow run of the 3D detector")
+    ap.add_argument("--min-confidence", type=float, default=MIN_CONFIDENCE, help="objects below it are left out")
     ap.add_argument("--bootstrap", default="localhost:9092")
     ap.add_argument("--group", default="apcl-lidar-detector", help="Kafka consumer group")
     ap.add_argument("--metrics-port", type=int, default=None, help="Prometheus metrics on this port of 127.0.0.1")
     args = ap.parse_args(argv)
+    if not 0 < args.min_confidence < 1:  # above 1 nothing would be found, and that looks like a free road
+        ap.error("--min-confidence must be between 0 and 1")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
         logging.warning("no GPU: the detector may be slower than the LiDAR")
     rig, model = Rig.load(args.rig), load_model(args.run, device)
+    model.min_score = args.min_confidence
     camera, names = rig.to_camera(), {n: n for n in model.names}
     model.detect(np.zeros((1, 4), dtype=np.float32))  # the first call on a GPU is slow
     producer = SensorProducer(args.bootstrap)
