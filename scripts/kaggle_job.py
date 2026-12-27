@@ -193,17 +193,23 @@ def push(name: str) -> str:
 
 def fetch(name: str) -> tuple[dict[str, str], list[str]]:
     """-> ({run id on Kaggle: run id on the server}, commands that failed)"""
+    out = folder_of(name) / "output"
+    out.mkdir(parents=True, exist_ok=True)
+    kaggle("kernels", "output", f"{user()}/apcl-{name}", "-p", str(out), "--force")
+    return bring_home(name, f"kaggle/apcl-{name}")
+
+
+def bring_home(name: str, origin: str) -> tuple[dict[str, str], list[str]]:
+    """Copy the runs in the downloaded output to the MLflow server. Returns the same as ``fetch``."""
     from src.platform.tracking.import_runs import import_runs
     from src.platform.tracking.mlflow_helpers import resolve_tracking_uri
 
     out = folder_of(name) / "output"
-    out.mkdir(parents=True, exist_ok=True)
-    kaggle("kernels", "output", f"{user()}/apcl-{name}", "-p", str(out), "--force")
     with tarfile.open(out / "mlflow.tar") as tar:
         tar.extractall(out, filter="data")
     failed = [f"gpu {r['gpu']}: {' '.join(r['command'])}: exit code {r['exit_code']}"
               for r in json.loads((out / "result.json").read_text()) if r["exit_code"]]
-    return import_runs(out / "mlflow", f"kaggle/apcl-{name}", resolve_tracking_uri()), failed
+    return import_runs(out / "mlflow", origin, resolve_tracking_uri()), failed
 
 
 def main(argv: list[str] | None = None) -> int:

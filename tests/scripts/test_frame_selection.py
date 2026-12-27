@@ -71,13 +71,40 @@ def test_labels_are_written_next_to_links_of_the_pictures(tmp_path):
 
 
 def test_picks_outside_the_pool_are_refused(tmp_path, monkeypatch):
-    settings = yaml.safe_load(sel.SETTINGS.read_text()) | {"budget": 1}
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(yaml.safe_dump(yaml.safe_load(sel.SETTINGS.read_text()) | {"budget": 1}))
     sel.kf.save({"train": {"a-1": _frame(CAR), "v-1": _frame()}, "val": {"v-2": _frame()}}, tmp_path / sel.LABELS)
     monkeypatch.setattr(sel, "resolve_dataset_root", lambda name: tmp_path)
     for picked in (["v-1"], ["a-1", "v-1"], ["unknown"]):
         (tmp_path / sel.PICKS).write_text(json.dumps({"instability": picked}))
         with pytest.raises(ValueError, match="not 1 pictures of the pool"):
             sel.train(tmp_path, "instability", 42, "", tmp_path / "w", settings, None)
+
+
+def test_training_that_is_not_in_the_settings_is_refused(tmp_path):
+    for strategy, seed, model in (("people", 43, None), ("random", 42, None), ("people", 42, "yolo11x")):
+        with pytest.raises(ValueError, match="more_people.yaml has no training"):
+            sel.train(tmp_path, strategy, seed, "", tmp_path / "w", sel.PEOPLE, None, model)
+
+
+def test_people_are_chosen_by_their_height_and_not_from_val_recordings(tmp_path, monkeypatch, capsys):
+    def person(height):
+        return _frame(("Pedestrian", (0.0, 10.0, 20.0, 10.0 + height)))
+
+    settings = tmp_path / "people.yaml"
+    settings.write_text(yaml.safe_dump(yaml.safe_load(sel.PEOPLE.read_text()) | {"budget": 2}))
+    monkeypatch.setattr(sel, "PEOPLE", settings)
+    train = {"a-1": person(60), "b-1": person(59), "c-1": _frame(CAR), "d-1": person(200), "v-1": person(200)}
+    sel.kf.save({"train": train, "val": {"v-2": _frame()}}, tmp_path / sel.LABELS)
+    assert sel.main(["people", "--inputs", str(tmp_path)]) == 0
+    assert sorted(json.loads((tmp_path / sel.PICKS).read_text())["people"]) == ["a-1", "d-1"]
+    assert json.loads(capsys.readouterr().out)["people"]["boxes_Pedestrian"] == 2
+
+
+def test_models_of_an_experiment_differ_only_in_size():
+    configs = [yaml.safe_load((sel.REPO_ROOT / f"configs/detection/{m}_kitti.yaml").read_text())
+               for m in yaml.safe_load(sel.PEOPLE.read_text())["training"]["models"]]
+    assert [c.pop("model") for c in configs] == ["yolo11n", "yolo11s"] and configs[0] == configs[1]
 
 
 def test_training_that_skipped_pictures_is_not_a_result(tmp_path):
@@ -103,7 +130,7 @@ def test_another_base_model_is_refused_before_any_work(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_disk_is_free_for_the_next_training(tmp_path, monkeypatch, fails):
-    def train(inputs, strategy, seed, weights_dir, work, settings, epochs):
+    def train(inputs, strategy, seed, weights_dir, work, settings_file, epochs, model):
         for folder in ("runs", "yolo", "bdd100k"):
             (work / folder).mkdir(parents=True)
         if fails:

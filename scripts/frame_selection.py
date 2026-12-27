@@ -4,6 +4,7 @@
     python scripts/frame_selection.py pack --labels <bdd100k_labels.zip> --images <bdd100k_images_100k.zip> --out <folder>
     python scripts/frame_selection.py pick --inputs <folder> --work-dir <folder>       # GPU: scores the pool, picks
     python scripts/frame_selection.py train --inputs <folder> --strategy random --seed 42 --weights-dir <folder> --work-dir <folder>
+    python scripts/frame_selection.py people --inputs <folder>      # the choice of configs/training/more_people.yaml, by labels
 
 ``pack`` makes the small input files of the other two: the labels, the hashes of the pictures and nothing else. ``pick`` and
 ``train`` run on Kaggle (scripts/kaggle_job.py) and read the pictures from $APCL_DATA_ROOT/bdd100k/images. ``pick`` sees no
@@ -55,7 +56,7 @@ from src.platform.training import frame_selection as fs  # noqa: E402
 
 EXPERIMENT, TRIAL = "apcl/track-a/bdd100k-selection", "apcl/track-a/smoke-bdd100k-selection"
 SETTINGS = REPO_ROOT / "configs" / "training" / "frame_selection.yaml"
-CONFIG = REPO_ROOT / "configs" / "detection" / "yolo11n_kitti.yaml"
+PEOPLE = REPO_ROOT / "configs" / "training" / "more_people.yaml"
 PROFILE = "local-gpu"  # the full official split
 LABELS, HASHES, PICKS, SCORES, BASE = "keyframes.json.gz", "bdd100k_sha256.json.gz", "picks.json", "scores.npz", "base.pt"
 PROTOCOL = "ultralytics-val mAP@0.5, conf 0.001, NMS IoU 0.7, 300 boxes, last epoch, official val split of BDD100K (3 classes)"
@@ -113,6 +114,14 @@ def describe(names: Sequence[str], keyframes: Mapping[str, kf.Keyframe]) -> dict
         "night": sum(f.timeofday == "night" for f in frames), "rain_or_snow": sum(f.weather in ("rainy", "snowy") for f in frames),
         "recordings": len({kf.recording_of(n) for n in names}), **{f"boxes_{c}": boxes[c] for c in YOLO_CLASSES},
     }
+
+
+def choose_people(keyframes: Mapping[str, Mapping[str, kf.Keyframe]], settings: Mapping) -> dict[str, list[str]]:
+    """Random pictures of the pool with a person of at least the given height."""
+    least, (seed,) = settings["people"]["min_height_px"], settings["seeds"]
+    names = [n for n in pool_of(keyframes)
+             if any(c == "Pedestrian" and y1 - y0 >= least for c, (_, y0, _, y1) in keyframes["train"][n].boxes)]
+    return {"people": fs.pick_random(names, settings["budget"], seed)}
 
 
 def picture_root() -> Path:
@@ -186,25 +195,32 @@ def check_used(cache: Path, expected: int) -> None:
         raise RuntimeError(f"the training used {used} of {expected} pictures")
 
 
-def train(inputs: Path, strategy: str, seed: int, weights_dir: str, work: Path, settings: Mapping, epochs: int | None) -> str:
+def train(inputs: Path, strategy: str, seed: int, weights_dir: str, work: Path, settings_file: Path, epochs: int | None,
+          model: str | None = None) -> str:
+    settings = yaml.safe_load(settings_file.read_text())
+    todo = settings["training"]
+    models = todo.get("models") or [todo["model"]]
+    model = model or models[0]
+    if model not in models or strategy not in settings["strategies"] or seed not in settings["seeds"]:
+        raise ValueError(f"{settings_file.name} has no training of {model} with {strategy}, seed {seed}")
     keyframes, kitti = kf.load(inputs / LABELS), resolve_dataset_root("kitti")
     picks_file = (inputs / PICKS).read_bytes()
     names = json.loads(picks_file)[f"random-{seed}" if strategy == "random" else strategy]
     if len(names) != settings["budget"] or set(names) - set(pool_of(keyframes)):
         raise ValueError(f"{strategy}: the picks are not {settings['budget']} pictures of the pool")
-    todo, yolo, bdd = settings["training"], work / "yolo", work / "bdd100k"
+    yolo, bdd = work / "yolo", work / "bdd100k"
     train_hash, val_hash, counts = split_hashes(kitti, PROFILE)
     dataset_yaml, _ = ensure_dataset(kitti, yolo, PROFILE, train_hash, val_hash, counts)
     write_labels(keyframes["train"], names, picture_root() / "train", yolo / "images" / "train", yolo / "labels" / "train", "bdd100k_")
     write_labels(keyframes["val"], sorted(keyframes["val"]), picture_root() / "val", bdd / "images" / "val", bdd / "labels" / "val", "")
     (bdd / "dataset.yaml").write_text(yaml.safe_dump({"path": str(bdd), "train": "images/val", "val": "images/val", "names": dict(enumerate(YOLO_CLASSES))}))
-    trial = {"experiment_name": TRIAL, "source": "fixture"} if epochs else {"experiment_name": EXPERIMENT}
-    result = YOLOTrainer(model_name=todo["model"], profile=PROFILE).train(
-        dataset_yaml=dataset_yaml, **trial, run_name=f"{strategy}-seed{seed}", split_hash=train_hash,
-        val_split_hash=val_hash, config_path=CONFIG, seed=seed, project_dir=work / "runs", weights=resolve_weights(todo["model"], weights_dir),
+    trial = {"experiment_name": TRIAL, "source": "fixture"} if epochs else {"experiment_name": settings.get("experiment", EXPERIMENT)}
+    result = YOLOTrainer(model_name=model, profile=PROFILE).train(
+        dataset_yaml=dataset_yaml, **trial, run_name=f"{strategy}-{model}-seed{seed}", split_hash=train_hash,
+        val_split_hash=val_hash, config_path=REPO_ROOT / "configs" / "detection" / f"{model}_kitti.yaml", seed=seed, project_dir=work / "runs", weights=resolve_weights(model, weights_dir),
         extra_params={"epochs": epochs or todo["epochs"], "imgsz": todo["imgsz"]},
         tags={"step": "train", "strategy": strategy, "added_dataset": "bdd100k"},
-        data_params={"strategy": strategy, "picks_sha256": sha256(picks_file), "selection_config_hash": hash_config_file(SETTINGS),
+        data_params={"strategy": strategy, "picks_sha256": sha256(picks_file), "selection_config_hash": hash_config_file(settings_file),
                      "bdd100k_labels_sha256": sha256((inputs / LABELS).read_bytes()), "train_labels_sha256": labels_sha256(yolo, "train"),
                      "bdd100k_eval_protocol": PROTOCOL},
     )
@@ -233,13 +249,23 @@ def main(argv: list[str] | None = None) -> int:
         p = steps.add_parser(step)
         p.add_argument("--inputs", required=True, type=Path)
         p.add_argument("--work-dir", required=True, type=Path)
-    p.add_argument("--strategy", required=True, choices=yaml.safe_load(SETTINGS.read_text())["strategies"])
-    p.add_argument("--seed", required=True, type=int, choices=yaml.safe_load(SETTINGS.read_text())["seeds"])
+    p.add_argument("--settings", type=Path, default=SETTINGS, help="the experiment, a file in configs/training")
+    p.add_argument("--strategy", required=True)
+    p.add_argument("--seed", required=True, type=int)
+    p.add_argument("--model", default=None, help="when the settings name several")
     p.add_argument("--weights-dir", required=True)
     p.add_argument("--epochs", type=int, default=None, help="to try the script: goes to a smoke experiment")
+    steps.add_parser("people").add_argument("--inputs", required=True, type=Path)
     args = ap.parse_args(argv)
     if args.step == "pack":
         print(json.dumps(pack(args.labels, args.images, args.out)))
+        return 0
+    if args.step == "people":
+        keyframes = kf.load(args.inputs / LABELS)
+        picks = choose_people(keyframes, yaml.safe_load(PEOPLE.read_text()))
+        with (args.inputs / PICKS).open("x") as f:  # never over the choice of another experiment
+            json.dump(picks, f)
+        print(json.dumps({name: describe(chosen, keyframes["train"]) for name, chosen in picks.items()}))
         return 0
     cuda = torch.cuda.is_available()
     print(f"torch.cuda.is_available() = {cuda}")
@@ -247,12 +273,12 @@ def main(argv: list[str] | None = None) -> int:
         print("error: this step needs a GPU", file=sys.stderr)
         return 2
     os.environ["MLFLOW_TRACKING_URI"] = resolve_tracking_uri()
-    settings, work = yaml.safe_load(SETTINGS.read_text()), args.work_dir.expanduser().resolve()
+    work = args.work_dir.expanduser().resolve()
     if args.step == "pick":
-        run_id = pick(args.inputs, work, settings)
+        run_id = pick(args.inputs, work, yaml.safe_load(SETTINGS.read_text()))
     else:
         try:
-            run_id = train(args.inputs, args.strategy, args.seed, args.weights_dir, work, settings, args.epochs)
+            run_id = train(args.inputs, args.strategy, args.seed, args.weights_dir, work, args.settings, args.epochs, args.model)
         finally:  # the picture cache alone has about 16 GB, and the next training needs the disk
             for folder in ("runs", "yolo", "bdd100k"):
                 shutil.rmtree(work / folder, ignore_errors=True)

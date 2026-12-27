@@ -1,0 +1,23 @@
+# Does the camera model find people better when it learns from many more of them? Fixed before the first result (2026-12-27).
+#
+# The trainings of frame_selection.yaml added 2000 pictures with about 2500 people, and their models still miss the person in the
+# simulated crossing. Here 10000 pictures of the BDD100K train split are added, each with a person that is large enough to
+# learn from. The labels may be used for this choice: nothing is claimed about choosing without labels.
+experiment: apcl/track-a/bdd100k-people
+strategies: [people]
+budget: 10000
+seeds: [42]               # of the training and of the choice; more seeds only for the model that is kept
+people:
+  min_height_px: 60       # of the largest person in a picture of 1280 x 720
+
+training:
+  models: [yolo11n, yolo11s]   # from the COCO weights, configs/detection/<model>_kitti.yaml, the same but for the size
+  epochs: 40
+  imgsz: 640
+  weights: last           # no val picture chooses the epoch
+
+# Compared with the three "random" trainings of frame_selection.yaml. A model goes on to the promotion gate only if
+#   - AP50 of Pedestrian on the BDD100K val split is above all three
+#   - mAP50 on the KITTI val split is at most one point below their mean
+# This rule only chooses a model. It does not measure what more people bring: the epochs and the size differ too.
+# The simulated scenarios and the latency limit are the business of the gate. No recording of the gate is used here.

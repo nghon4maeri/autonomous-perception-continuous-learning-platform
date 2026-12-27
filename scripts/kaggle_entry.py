@@ -177,7 +177,7 @@ def environment(app: Path, data: Path, store: Path, commit: str) -> dict[str, st
     ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**30
     return {
         **os.environ, "PYTHONPATH": str(app), "PYTHONUNBUFFERED": "1", "APCL_DATA_ROOT": str(data), "APCL_GIT_COMMIT": commit,
-        "APCL_HARDWARE": f"Kaggle notebook, {os.cpu_count()} vCPU, {ram}GB RAM",
+        "APCL_HARDWARE": f"{os.environ.get('APCL_PLACE', 'Kaggle notebook')}, {os.cpu_count()} vCPU, {ram}GB RAM",
         "MLFLOW_TRACKING_URI": f"sqlite:///{store / 'mlflow.db'}", "APCL_MLFLOW_ARTIFACT_ROOT": str(store / "artifacts"),
         "YOLO_CONFIG_DIR": str(WORK / "ultralytics"), "MPLCONFIGDIR": str(WORK / "matplotlib"),
         "MPLBACKEND": "Agg",  # a notebook may set its own, which the new environment does not have
