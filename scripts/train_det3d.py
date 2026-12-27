@@ -87,11 +87,35 @@ assert np.allclose(iou, [[1, 1 / 3]], atol=1e-3), iou
 """
 
 
+# What train.py will read: a change of the published config that does not arrive would show only after hours.
+CHECK_POINTS = """\
+import sys
+from pcdet.config import cfg, cfg_from_yaml_file
+cfg_from_yaml_file(sys.argv[1], cfg)
+found = ",".join(cfg.DATA_CONFIG.POINT_FEATURE_ENCODING.used_feature_list)
+assert found == sys.argv[2], found
+"""
+
+
+def log_weights(checkpoints: Sequence[Path]) -> None:
+    """The weights alone, which can be loaded without running code from the file (src/perception/detection/pointpillars.py)."""
+    for path in checkpoints:
+        try:
+            state = torch.load(path, map_location="cpu", weights_only=False)["model_state"]  # made by the training above
+            alone = path.with_name("weights.pth")
+            torch.save({"model_state": state, "epoch": int(path.stem.rsplit("_", 1)[1])}, alone)
+            mlflow.log_artifact(str(alone), "weights")
+            return
+        except Exception as e:  # the checkpoints are safe already; this must not cost the results
+            print(f"no weights.pth from {path.name}: {e!r}", flush=True)
+
+
 def keep(output: Path) -> None:
     """Log what the training has left, also after a failure or a stop: hours of GPU time are in these files."""
     checkpoints = sorted((output / "ckpt").glob("checkpoint_epoch_*.pth"), key=lambda p: int(p.stem.rsplit("_", 1)[1]))
     for path in checkpoints[-2:]:  # two: the last one is broken if the stop came while it was written
         mlflow.log_artifact(str(path), "weights")
+    log_weights(checkpoints[:-3:-1])
     for path in (*output.glob("train_*.log"), *output.glob("eval/eval_with_train/epoch_*/val/result.pkl")):
         mlflow.log_artifact(str(path))
 
@@ -123,14 +147,19 @@ def lay_out(root: Path, kitti: Path, lists: dict[str, list[str]]) -> None:
     (data / "training").symlink_to((kitti / "training").resolve())
 
 
-def write_config(tools: Path) -> Path:
-    """The published PointPillar config with road planes off."""
+def write_config(tools: Path, intensity: bool = True) -> Path:
+    """The published PointPillar config with road planes off, and on demand without the intensity of the points."""
     config = yaml.safe_load((tools / MODEL_YAML).read_text())
     augmentations = config["DATA_CONFIG"]["DATA_AUGMENTOR"]["AUG_CONFIG_LIST"]
     sampling = [a for a in augmentations if a["NAME"] == "gt_sampling" and a.get("USE_ROAD_PLANE") is True]
     if len(sampling) != 1:
         raise openpcdet.PatchError(f"{MODEL_YAML}: expected one gt_sampling that uses road planes")
     sampling[0]["USE_ROAD_PLANE"] = False
+    measured = ["x", "y", "z", "intensity"]
+    config["DATA_CONFIG"]["POINT_FEATURE_ENCODING"] = {
+        "encoding_type": "absolute_coordinates_encoding", "src_feature_list": measured,
+        "used_feature_list": measured if intensity else measured[:3],
+    }
     path = tools / CONFIG_YAML
     path.write_text(yaml.safe_dump(config, sort_keys=False))
     return path
@@ -172,13 +201,16 @@ def train(args: argparse.Namespace) -> str:
     build_s = run(["build_ops.py", "build_ext", "--inplace"], root, root)
     run(["-c", CHECK_OVERLAP], root, root)
     lay_out(root, kitti, lists)
-    config = write_config(tools)
-    settings = yaml.safe_load(config.read_text())["OPTIMIZATION"]
+    config = write_config(tools, intensity=not args.no_intensity)
+    loaded = yaml.safe_load(config.read_text())
+    run(["-c", CHECK_POINTS, CONFIG_YAML, ",".join(loaded["DATA_CONFIG"]["POINT_FEATURE_ENCODING"]["used_feature_list"])], tools, root)
+    settings = loaded["OPTIMIZATION"]
     epochs, batch = epochs or settings["NUM_EPOCHS"], args.batch_size or settings["BATCH_SIZE_PER_GPU"]
 
     smoke = args.smoke
+    name = "pointpillar" + ("-no-intensity" if args.no_intensity else "") + f"-seed{SEED}" + ("-smoke" if smoke else "")
     with start_apcl_run(
-        SMOKE_EXPERIMENT if smoke else EXPERIMENT, f"pointpillar-seed{SEED}" + ("-smoke" if smoke else ""), track="A",
+        SMOKE_EXPERIMENT if smoke else EXPERIMENT, name, track="A",
         dataset="kitti", split="train", source="fixture" if smoke else "real",
     ) as active:  # fmt: skip
         log_required_params(split_hash=adapters["train"].compute_split_hash(), seed=SEED, dataset_id="kitti",
@@ -187,6 +219,7 @@ def train(args: argparse.Namespace) -> str:
             "val_split_hash": adapters["val"].compute_split_hash(), "model": "pointpillar", "epochs": epochs,
             "batch_size": batch, "train_frames": len(lists["train"]), "val_frames": len(lists["val"]),
             "openpcdet_commit": openpcdet.COMMIT, "road_planes": False, "pretrained": False, "cuda_toolkit": toolkit,
+            "intensity": not args.no_intensity,
             "subset": f"first {SMOKE_FRAMES} of each list" if smoke else "none",  # split_hash is that of the full list
             "velodyne_manifest_sha256": os.getenv("APCL_VELODYNE_MANIFEST_SHA256", "not checked"),
         })  # fmt: skip
@@ -221,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-dir", required=True, type=Path, help="OpenPCDet, its data index and checkpoints, outside the repo")
     ap.add_argument("--smoke", action="store_true", help=f"{SMOKE_FRAMES} frames of each list, one epoch")
     ap.add_argument("--epochs", type=int, default=None, help="default: the config file (smoke: 1)")
+    ap.add_argument("--no-intensity", action="store_true",
+                    help="only x, y, z: a simulated intensity says nothing about the real one, and a model relies on it")
     ap.add_argument("--batch-size", type=int, default=None, help="default: the config file")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--max-hours", type=float, default=9.5, help="stop the training then and keep its last checkpoint")

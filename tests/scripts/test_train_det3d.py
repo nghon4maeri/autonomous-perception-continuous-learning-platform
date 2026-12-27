@@ -1,9 +1,12 @@
 """scripts/train_det3d.py without OpenPCDet, CUDA or point clouds."""
 
+import io
 from types import SimpleNamespace
 
 import mlflow
+import numpy as np
 import pytest
+import torch
 import yaml
 
 from scripts import train_det3d as det3d
@@ -65,11 +68,26 @@ def test_openpcdet_gets_our_lists_and_no_road_planes(tmp_path):
         det3d.write_config(root / "tools")
 
 
+@pytest.mark.parametrize("intensity", [True, False])
+def test_config_names_what_a_point_has(tmp_path, intensity):
+    _upstream(tmp_path)
+    points = yaml.safe_load(det3d.write_config(tmp_path / "tools", intensity).read_text())["DATA_CONFIG"]["POINT_FEATURE_ENCODING"]
+    assert points["src_feature_list"] == ["x", "y", "z", "intensity"]
+    assert points["used_feature_list"] == ["x", "y", "z"] + ["intensity"] * intensity
+
+
 def test_metrics_are_ap40_in_3d_and_bev_only():
     values = {f"{c}_{m}/{d}_R40": 1.5 for c in det3d.CLASSES for m in ("3d", "bev", "image", "aos")
               for d in ("easy", "moderate", "hard")}  # fmt: skip
     metrics = det3d.metrics_of(values)
     assert len(metrics) == 18 and metrics["AP40_bev_Cyclist_hard"] == 1.5
+
+
+def _checkpoint() -> bytes:
+    """As OpenPCDet stores it: the state of the optimizer holds numbers of numpy, which a safe load refuses."""
+    out = io.BytesIO()
+    torch.save({"model_state": {"w": torch.ones(2)}, "optimizer_state": {"lr": np.float64(0.1)}}, out)
+    return out.getvalue()
 
 
 def _prepare(tmp_path, monkeypatch, fails=False):
@@ -94,7 +112,7 @@ def _prepare(tmp_path, monkeypatch, fails=False):
             output = root / "output/kitti_models/pointpillar_apcl/apcl"
             (output / "ckpt").mkdir(parents=True)
             for epoch in {9, 10, int(epochs)} if fails else {int(epochs)}:
-                (output / "ckpt" / f"checkpoint_epoch_{epoch}.pth").write_bytes(b"w")
+                (output / "ckpt" / f"checkpoint_epoch_{epoch}.pth").write_bytes(b"cut off" if fails and epoch == 10 else _checkpoint())
             result = output / f"eval/eval_with_train/epoch_{epochs}/val/result.pkl"
             result.parent.mkdir(parents=True)
             result.write_bytes(b"r")
@@ -117,14 +135,16 @@ def test_stopped_training_keeps_its_last_checkpoints(tmp_path, monkeypatch):
     assert found.info.status == "FAILED"
     # the last two by number: as text, epoch 8 would come after epoch 10
     assert [a.path for a in client.list_artifacts(found.info.run_id, "weights")] == [
-        "weights/checkpoint_epoch_10.pth", "weights/checkpoint_epoch_9.pth"]
+        "weights/checkpoint_epoch_10.pth", "weights/checkpoint_epoch_9.pth", "weights/weights.pth"]
+    weights = client.download_artifacts(found.info.run_id, "weights/weights.pth", str(tmp_path))
+    assert torch.load(weights, weights_only=True)["epoch"] == 9  # the last one was cut off
     assert "result.pkl" in {a.path for a in client.list_artifacts(found.info.run_id)}
 
 
 @pytest.mark.parametrize("smoke", [True, False])
 def test_run_is_logged_with_what_the_rules_require(tmp_path, monkeypatch, smoke):
     commands = _prepare(tmp_path, monkeypatch)
-    args = ["--work-dir", str(tmp_path / "work")] + (["--smoke"] if smoke else [])
+    args = ["--work-dir", str(tmp_path / "work")] + (["--smoke", "--no-intensity"] if smoke else [])
     assert det3d.main(args) == 0
 
     client = mlflow.tracking.MlflowClient(f"sqlite:///{tmp_path / 'mlflow.db'}")
@@ -138,5 +158,9 @@ def test_run_is_logged_with_what_the_rules_require(tmp_path, monkeypatch, smoke)
     assert found.data.metrics["AP40_3d_Car_moderate"] == 0.0
     assert {a.path for a in client.list_artifacts(found.info.run_id)} == {
         "evaluation.json", "pointpillar_apcl.yaml", "result.pkl", "weights"}
-    assert [c[0] for c in commands] == ["build_ops.py", "-c", "-m", "train.py"]
+    assert params["intensity"] == str(not smoke) and ("no-intensity" in found.info.run_name) is smoke
+    weights = client.download_artifacts(found.info.run_id, "weights/weights.pth", str(tmp_path))
+    assert torch.load(weights, weights_only=True)["model_state"]["w"].tolist() == [1, 1]
+    assert [c[0] for c in commands] == ["build_ops.py", "-c", "-c", "-m", "train.py"]
+    assert commands[2][-1] == ("x,y,z" if smoke else "x,y,z,intensity")
     assert ("not a result" in tags["eval_protocol"]) is smoke
