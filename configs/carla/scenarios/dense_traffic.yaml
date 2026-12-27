@@ -1,0 +1,17 @@
+# The car ahead brakes. Standing cars to the right, oncoming cars and people on the shoulder are no danger.
+name: dense_traffic
+map: Town05_Opt
+weather: CloudyNoon
+duration_s: 7
+ego: {blueprint: vehicle.tesla.model3, speed: 10}
+actors:
+  lead: {blueprint: vehicle.audi.a2, ahead_m: 30, speed: 10, brake: {at_s: 2.5, decel: 6}}
+  neighbour: {blueprint: vehicle.nissan.patrol, ahead_m: 12, left_m: 3.5, speed: 9}
+  neighbour_ahead: {blueprint: vehicle.mini.cooper_s, ahead_m: 32, left_m: 3.5, speed: 8}
+  oncoming_near: {blueprint: vehicle.toyota.prius, ahead_m: 55, left_m: 10.5, heading_deg: 180, speed: 9}
+  oncoming_far: {blueprint: vehicle.seat.leon, ahead_m: 72, left_m: 10.5, heading_deg: 180, speed: 9}
+  standing_near: {blueprint: vehicle.citroen.c3, ahead_m: 24, left_m: -3.5}
+  standing_far: {blueprint: vehicle.volkswagen.t2, ahead_m: 46, left_m: -3.5}
+  walker_same_way: {blueprint: walker.pedestrian.0001, ahead_m: 32, left_m: -6, speed: 1.3}
+  walker_other_way: {blueprint: walker.pedestrian.0010, ahead_m: 58, left_m: -6, heading_deg: 180, speed: 1.3}
+dangerous: lead

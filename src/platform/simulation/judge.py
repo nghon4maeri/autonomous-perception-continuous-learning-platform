@@ -1,12 +1,15 @@
 """Does the perception chain warn in time? Judged on recorded CARLA scenarios.
 
 For every picture the detector under test gives the camera boxes; the boxes of the LiDAR are the true ones with noise,
-because no 3D detector is trained yet. Both go through live fusion and the risk assessment, as on the vehicle. The true
+because the trained 3D detector does not work on simulated scans yet. Both go through live fusion and the risk assessment, as on the vehicle. The true
 motion says what should have happened. The vehicle does not react: this judges the perception, not the driving.
 
-What a pass says about the detector: its camera finds the dangerous object. The times of the warnings and the false alarms
-hardly depend on it while the LiDAR boxes come from the truth, because only LiDAR starts an object; these rules guard the
-fusion and the risk assessment. Boxes that the detector sees where nothing is are not counted.
+What a pass says about the detector: its camera finds the dangerous object, with boxes that are steady enough. The times of
+the warnings depend on it less, because only LiDAR starts an object and the LiDAR boxes come from the truth. But camera
+boxes that jump sideways can delay a warning or let one break off. A warning that shows in one step out of three still
+counts as unbroken (``MAX_BREAK_S``). Boxes that the detector sees where nothing is are not counted.
+
+While a sensor is out (scenario file, ``outages``) nothing of it is used, and the camera is not asked to find anything.
 
 The rules were set before the first model was judged. Changing them needs a new ``RULES`` name.
 """
@@ -30,15 +33,18 @@ from src.fusion.risk.assessment import RiskLevel
 from src.fusion.tracker import Detection3D
 from src.platform.fusion.rig import Rig
 
-RULES = "apcl-carla-scenarios-v1"
+RULES = "apcl-carla-scenarios-v2"
 RECORDING = "run_001"  # the recording of every scenario that counts for the gate
-SCENARIOS = ("clear_highway", "pedestrian_crossing", "sudden_brake")  # all of them must pass
+SCENARIOS = (  # all of them must pass
+    "clear_highway", "dense_traffic", "heavy_rain", "night", "pedestrian_crossing", "sensor_failure", "sudden_brake")
 RIG = "configs/fusion/carla_ego.yaml"  # in the repository
 MIN_CONFIDENCE = 0.25
 LOOK_S = 3.0  # before contact, in which the camera must find the dangerous object ...
 MIN_FOUND = 0.8  # ... in this share of the pictures
 MIN_IOU = 0.5
 WARNING_S, DANGER_S = 2.0, 1.0  # before contact, at the latest
+MAX_BREAK_S = 0.2  # a warning that is gone for this long at most did not break off
+WARM_UP_S = 1.0  # false alarms before are not counted: a recording starts among objects that the tracker sees for the first time
 MIN_LIDAR_POINTS = 5  # an object with fewer points gets no LiDAR box
 NOISE_M, NOISE_SIZE, NOISE_YAW = 0.1, 0.05, math.radians(2)  # standard deviations of the LiDAR boxes
 MATCH_M = 3.0  # a tracked object further away from a true one is a different object
@@ -137,12 +143,14 @@ def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
          if d.class_name in rig.classes and d.confidence >= MIN_CONFIDENCE]
         for found in detect(pictures)
     ]
-    scenes = _drive(labels, boxes, rig)
+    outages = meta.get("outages", [])
+    scenes = _drive(labels, boxes, rig, outages)
     verdict = Verdict(meta["scenario"])
     danger, contact = meta["dangerous"], meta["contact_s"]
     levels = [(scene, _by_role(scene, labels)) for scene in scenes]
 
-    false_alarms = sum(level == RiskLevel.DANGER for _, roles in levels for role, level in roles if role != danger)
+    false_alarms = sum(
+        level == RiskLevel.DANGER for scene, roles in levels if scene.timestamp >= WARM_UP_S for role, level in roles if role != danger)
     verdict.numbers["false_dangers"] = false_alarms
     if false_alarms:
         verdict.failures.append(f"{false_alarms} times danger for an object that is none")
@@ -151,7 +159,7 @@ def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
 
     seen = [
         (label, found, box) for label, found in zip(labels, boxes, strict=True)
-        if contact - LOOK_S <= label["timestamp"] < contact
+        if contact - LOOK_S <= label["timestamp"] < contact and _works("camera", label["timestamp"], outages)
         and (box := true_picture_box(_actor(label, danger), _ego(label), rig)) is not None
     ]
     kind = CLASS_OF[_actor(labels[0], danger)["type"]]
@@ -171,12 +179,21 @@ def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
     return verdict
 
 
-def _drive(labels: list[dict], boxes: list[list[Detection]], rig: Rig) -> list[Scene]:
+def _works(sensor: str, t: float, outages: list[dict]) -> bool:
+    return not any(o["sensor"] == sensor and o["from_s"] - 1e-6 <= t < o["to_s"] - 1e-6 for o in outages)
+
+
+def _drive(labels: list[dict], boxes: list[list[Detection]], rig: Rig, outages: list[dict]) -> list[Scene]:
     fusion, rng, scenes = LiveFusion(rig.to_camera(), CoordinateFrame.MAP, rig.live_config()), np.random.default_rng(0), []
     for label, found in zip(labels, boxes, strict=True):
         t, pose, velocity = label["timestamp"], _ego(label), label["ego"]["velocity"]
         state = VehicleState(t, pose, np.array([velocity["x"], -velocity["y"]]), CoordinateFrame.MAP)
-        scenes += fusion.add_state(state) + fusion.add_lidar(t, lidar_boxes(label, pose, rng)) + fusion.add_camera(t, found)
+        lidar = lidar_boxes(label, pose, rng)  # also in an outage, so that the noise of the later boxes stays the same
+        scenes += fusion.add_state(state)
+        if _works("lidar", t, outages):
+            scenes += fusion.add_lidar(t, lidar)
+        if _works("camera", t, outages):
+            scenes += fusion.add_camera(t, found)
     scenes += fusion.flush()
     if fusion.dropped:
         raise ValueError(f"measurements were not used: {dict(fusion.dropped)}")
@@ -203,13 +220,13 @@ def _by_role(scene: Scene, labels: list[dict]) -> list[tuple[str | None, RiskLev
 
 
 def _lead(levels: list, role: str, wanted: set[RiskLevel], contact: float) -> float | None:
-    """Time from the start of the last unbroken stretch of these levels to the contact, None if it broke off before."""
-    start = None
+    """Time from the start of the last stretch of these levels to the contact, None if it broke off before."""
+    start = last = None
     for scene, roles in levels:
         if scene.timestamp >= contact:
             break
         if any(r == role and level in wanted for r, level in roles):
-            start = scene.timestamp if start is None else start
-        else:
+            start, last = scene.timestamp if start is None else start, scene.timestamp
+        elif last is not None and scene.timestamp - last > MAX_BREAK_S + 1e-6:
             start = None
     return None if start is None else contact - start

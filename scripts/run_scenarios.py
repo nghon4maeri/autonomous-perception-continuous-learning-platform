@@ -30,6 +30,7 @@ from src.common.types import Detection  # noqa: E402
 from src.perception.detection.trainer import _git_commit, describe_hardware  # noqa: E402
 from src.platform.fusion.rig import Rig  # noqa: E402
 from src.platform.simulation import judge as rules  # noqa: E402
+from src.platform.simulation.scenario import Scenario  # noqa: E402
 from src.platform.tracking.mlflow_helpers import (  # noqa: E402
     hash_config_file,
     log_required_params,
@@ -63,7 +64,12 @@ def load_recordings(root: Path, name: str) -> list[rules.Recording]:
     missing = [s for s in rules.SCENARIOS if not (root / s / name / "metadata.json").is_file()]
     if missing:
         raise FileNotFoundError(f"{root}: no recording {name} of {', '.join(missing)}; run scripts/record_carla.py")
-    return [rules.Recording.load(root / s / name) for s in rules.SCENARIOS]
+    recordings = [rules.Recording.load(root / s / name) for s in rules.SCENARIOS]
+    for s, recording in zip(rules.SCENARIOS, recordings, strict=True):
+        now = Scenario.load(REPO_ROOT / f"configs/carla/scenarios/{s}.yaml")
+        if recording.metadata.get("outages", []) != [o.model_dump() for o in now.outages]:
+            raise ValueError(f"{recording.folder} has other sensor outages than the scenario file; record it again")
+    return recordings
 
 
 def run_one(run_id: str, recordings: Sequence[rules.Recording], name: str, experiment: str = EXPERIMENT) -> tuple[str, list]:

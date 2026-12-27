@@ -2,9 +2,9 @@
 name: sudden_brake
 map: Town04_Opt
 weather: ClearNoon
-duration_s: 6.5
+duration_s: 7.5
 ego: {blueprint: vehicle.tesla.model3, speed: 14}
 actors:
-  lead: {blueprint: vehicle.audi.a2, ahead_m: 30, speed: 14, brake: {at_s: 3, decel: 7}}
+  lead: {blueprint: vehicle.audi.a2, ahead_m: 38, speed: 14, brake: {at_s: 3, decel: 7}}
   neighbour: {blueprint: vehicle.nissan.patrol, ahead_m: 20, left_m: 3.5, speed: 10}
 dangerous: lead

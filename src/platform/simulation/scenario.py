@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import numpy as np
 import yaml
@@ -57,6 +57,20 @@ class Mover(_Strict):
         return np.array([self.ahead_m, self.left_m]) + way * along, speed * along
 
 
+class Outage(_Strict):
+    """A sensor of the ego vehicle that gives nothing for a while. It is recorded, the judge leaves its data out."""
+
+    sensor: Literal["camera", "lidar"]
+    from_s: NotNegative
+    to_s: Positive  # the first moment at which it works again
+
+    @model_validator(mode="after")
+    def _some_time(self) -> Outage:
+        if self.to_s <= self.from_s:
+            raise ValueError("to_s is not after from_s")
+        return self
+
+
 class Scenario(_Strict):
     name: Annotated[str, Field(pattern=r"^[a-z0-9_]+$")]
     map: str
@@ -65,6 +79,7 @@ class Scenario(_Strict):
     ego: Mover
     actors: Annotated[dict[str, Mover], Field(min_length=1)]
     dangerous: str | None  # the actor that the ego vehicle hits when nobody reacts
+    outages: list[Outage] = []
 
     @model_validator(mode="after")
     def _known_actor(self) -> Scenario:

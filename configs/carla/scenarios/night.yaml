@@ -1,0 +1,10 @@
+# The car ahead brakes at night, all cars with their lights on.
+name: night
+map: Town05_Opt
+weather: ClearNight
+duration_s: 7
+ego: {blueprint: vehicle.tesla.model3, speed: 10}
+actors:
+  lead: {blueprint: vehicle.lincoln.mkz_2020, ahead_m: 30, speed: 10, brake: {at_s: 2.5, decel: 6}}
+  neighbour: {blueprint: vehicle.nissan.patrol_2021, ahead_m: 14, left_m: 3.5, speed: 9}
+dangerous: lead

@@ -16,7 +16,14 @@ from datasets.adapters.validation import validate_sensor_frame
 from src.common.types import Detection
 from src.platform.fusion.rig import Rig
 from src.platform.simulation import judge as rules
-from src.platform.simulation.scenario import Mover, Scenario, outline, points_in_box, touching
+from src.platform.simulation.scenario import (
+    Mover,
+    Outage,
+    Scenario,
+    outline,
+    points_in_box,
+    touching,
+)
 from tests.helpers import write_bin, write_png
 
 REPO = Path(__file__).resolve().parents[2]
@@ -56,7 +63,7 @@ def record(root: Path, name: str, contact: float | None = None) -> rules.Recordi
             "actors": [label(role, mover, t) for role, mover in scenario.actors.items()],
         }))
     (folder / "metadata.json").write_text(json.dumps({
-        "scenario": name, "dangerous": scenario.dangerous, "contact_s": contact, "camera": RIG.camera.model_dump(), "carla_version": "0"}))
+        "scenario": name, "dangerous": scenario.dangerous, "outages": [o.model_dump() for o in scenario.outages], "contact_s": contact, "camera": RIG.camera.model_dump(), "carla_version": "0"}))
     return rules.Recording.load(folder)
 
 
@@ -90,6 +97,8 @@ def test_scenario_mistakes_are_refused():
             Scenario.model_validate(good | change)
     with pytest.raises(ValidationError, match="before start"):
         Mover(blueprint="x", start_s=2, brake={"at_s": 1, "decel": 3})
+    with pytest.raises(ValidationError, match="not after"):
+        Outage(sensor="lidar", from_s=2, to_s=2)
 
 
 def test_motion_brakes_to_a_stop_and_starts_late():
@@ -153,7 +162,9 @@ def test_the_hash_depends_on_pictures_and_truth(tmp_path):
 # --------------------------------------------------------------------------- rules
 
 
-@pytest.mark.parametrize(("name", "contact"), [("sudden_brake", 5.9), ("pedestrian_crossing", 5.0), ("clear_highway", None)])
+@pytest.mark.parametrize(("name", "contact"), [
+    ("sudden_brake", 6.5), ("pedestrian_crossing", 5.0), ("clear_highway", None), ("dense_traffic", 6.0), ("heavy_rain", 6.0), ("night", 6.0),
+    ("sensor_failure", 6.0)])
 def test_a_perfect_detector_passes(tmp_path, name, contact):
     recording = record(tmp_path, name, contact)
     verdict = rules.judge(recording, perfect(recording), RIG)
@@ -172,7 +183,7 @@ def test_a_blind_or_confused_camera_fails(tmp_path):
 
 
 def test_a_missing_warning_fails(tmp_path):
-    recording = record(tmp_path, "sudden_brake", 5.9)
+    recording = record(tmp_path, "sudden_brake", 6.5)
     for label in recording.labels:
         for actor in label["actors"]:
             actor["lidar_points"] = 4  # too few for a box, and the camera alone starts no object
@@ -180,11 +191,33 @@ def test_a_missing_warning_fails(tmp_path):
     assert any(f.startswith("warning_before_contact_s is missing") for f in verdict.failures)
 
 
+def test_nothing_is_used_of_a_sensor_that_is_out(tmp_path):
+    recording = record(tmp_path, "sensor_failure", 6.0)
+    out = [2 <= label["timestamp"] < 3 for label in recording.labels]
+    assert sum(out) == 10
+
+    def detect(pictures):
+        return [[] if away else found for away, found in zip(out, perfect(recording)(pictures), strict=True)]
+
+    assert rules.judge(recording, detect, RIG) == rules.judge(recording, perfect(recording), RIG)
+    assert rules.judge(recording, detect, RIG).numbers["camera_found"] == 1
+    recording.metadata["outages"] = [{"sensor": "lidar", "from_s": 0, "to_s": 9}]
+    verdict = rules.judge(recording, perfect(recording), RIG)
+    assert any(f.startswith("warning_before_contact_s is missing") for f in verdict.failures)
+
+
 def test_a_false_alarm_fails(tmp_path):
-    recording = record(tmp_path, "sudden_brake", 5.9)
+    recording = record(tmp_path, "sudden_brake", 6.5)
     recording.metadata.update(dangerous=None, contact_s=None)
     verdict = rules.judge(recording, perfect(recording), RIG)
     assert verdict.numbers["false_dangers"] > 0 and "danger for an object that is none" in verdict.failures[0]
+
+
+def test_a_false_alarm_right_after_the_start_is_not_counted(tmp_path, monkeypatch):
+    recording = record(tmp_path, "sudden_brake", 6.5)
+    recording.metadata.update(dangerous=None, contact_s=None)
+    monkeypatch.setattr(rules, "WARM_UP_S", 7)  # the danger comes after 4 s
+    assert rules.judge(recording, perfect(recording), RIG).passed
 
 
 def test_a_warning_must_last_until_contact():
@@ -196,6 +229,9 @@ def test_a_warning_must_last_until_contact():
     levels = [(At(t), [("lead", level)]) for t, level in ((1, danger), (2, none), (3, danger), (4, danger))]
     assert rules._lead(levels, "lead", {danger}, 5) == 2
     assert rules._lead([*levels, (At(4.5), [])], "lead", {danger}, 5) is None
+    short = [(At(t), [("lead", level)]) for t, level in ((3, danger), (3.1, none), (3.2, none), (3.3, danger), (4.9, danger))]
+    assert rules._lead(short, "lead", {danger}, 5) == 2
+    assert rules._lead([*short[:3], (At(3.21), []), *short[3:]], "lead", {danger}, 5) == pytest.approx(1.7)
 
 
 def test_a_recording_with_another_camera_is_refused(tmp_path):

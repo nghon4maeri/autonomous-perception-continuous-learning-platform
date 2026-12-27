@@ -27,8 +27,9 @@ def model(tmp_path, monkeypatch):
 
 def test_the_gate_finds_the_result(model, tmp_path, capsys):
     root = tmp_path / "carla"
-    for name, contact in (("sudden_brake", 5.9), ("pedestrian_crossing", 5.0)):
-        record(root, name, contact)
+    for name in rules.SCENARIOS:
+        if name != "clear_highway":
+            record(root, name, 5.0)
     assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 1
     assert "no recording run_001 of clear_highway" in capsys.readouterr().err
     record(root, "clear_highway")
@@ -39,4 +40,8 @@ def test_the_gate_finds_the_result(model, tmp_path, capsys):
     run_id, passed, _ = gate_candidate.scenarios_of(model)
     assert run_id == lines[0]["judged_by"] and not passed
     run = mlflow.get_run(run_id)
-    assert run.data.tags["source"] == "carla" and run.data.metrics["scenarios_failed"] == 2
+    metadata = root / "sensor_failure/run_001/metadata.json"
+    metadata.write_text(json.dumps(json.loads(metadata.read_text()) | {"outages": []}))
+    assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 1
+    assert "other sensor outages" in capsys.readouterr().err
+    assert run.data.tags["source"] == "carla" and run.data.metrics["scenarios_failed"] == len(rules.SCENARIOS) - 1

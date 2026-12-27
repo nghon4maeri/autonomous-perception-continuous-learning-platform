@@ -103,8 +103,12 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
     movers = {"ego": scenario.ego, **scenario.actors}
     above_road: dict[str, float] = {}  # the origin of a person is in the middle of the body, that of a car on the road
     placed = {}
+    dark = "Night" in scenario.weather
+    driving = carla.VehicleLightState.Position | carla.VehicleLightState.LowBeam
     for role, mover in movers.items():
         blueprint = library.find(mover.blueprint)
+        if dark and not mover.blueprint.startswith("walker.") and not blueprint.get_attribute("has_lights").as_bool():
+            raise ValueError(f"{mover.blueprint} has no lights, {scenario.name} needs them")
         if blueprint.has_attribute("role_name"):
             blueprint.set_attribute("role_name", role)
         where = place(mover, 0.0)
@@ -113,6 +117,8 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
         actors.append(actor)
         placed[role] = actor
         actor.set_simulate_physics(False)
+        if dark and not actor.type_id.startswith("walker."):
+            actor.set_light_state(carla.VehicleLightState(driving))
         above_road[mover.blueprint] = actor.bounding_box.extent.z - actor.bounding_box.location.z
 
     camera_file, sensors = rig.camera, {}
@@ -136,6 +142,9 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
     def step(t: float):
         # one call that waits: single set_transform calls may arrive after the tick
         moves = [carla.command.ApplyTransform(placed[role].id, place(mover, t)) for role, mover in movers.items()]
+        moves += [
+            carla.command.SetVehicleLightState(placed[role].id, carla.VehicleLightState(driving | carla.VehicleLightState.Brake))
+            for role, mover in movers.items() if dark and mover.brake is not None and t >= mover.brake.at_s]
         if failed := [r.error for r in client.apply_batch_sync(moves, False) if r.has_error()]:
             raise RuntimeError(f"actors were not moved: {failed}")
         number = world.tick()
@@ -173,6 +182,7 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
         raise RuntimeError(f"the scenario expects contact with {scenario.dangerous}, got {sorted(hit)} at {contact}")
     metadata = {
         "scenario": scenario.name, "weather": scenario.weather, "map": scenario.map, "dangerous": scenario.dangerous,
+        "outages": [o.model_dump() for o in scenario.outages],
         "contact_s": contact, "step_s": STEP_S, "carla_version": client.get_server_version(), "lidar": LIDAR,
         "camera": {"width": camera_file.width, "height": camera_file.height, "intrinsic": camera_file.intrinsic,
                    "to_ego": camera_file.to_ego},  # right-handed ego frame, Y left
