@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -38,10 +38,17 @@ def test_gateway_does_not_load_the_training_libraries(loaded):
     assert not {"torch", "mlflow", "ultralytics", "pandas"} & loaded.keys()
 
 
+def _enters(file: str) -> bool:
+    """As Docker reads the rules: ``*`` stays in one folder."""
+    path = PurePosixPath(file)
+    return any(PurePosixPath(rule).parent == path.parent and fnmatch(path.name, PurePosixPath(rule).name) for rule in _allowed())
+
+
 def test_every_module_of_the_gateway_is_in_the_image(loaded):
     own = {str(Path(f).resolve().relative_to(REPO)) for f in loaded.values() if f and Path(f).resolve().is_relative_to(REPO)}
     assert "src/platform/serving/gateway.py" in own
-    assert not [f for f in own if not any(fnmatch(f, rule) for rule in _allowed())]
+    assert [f for f in own if not _enters(f)] == []
+    assert not _enters("src/fusion/live.py")
 
 
 def test_allow_list_names_code_and_schemas_only():

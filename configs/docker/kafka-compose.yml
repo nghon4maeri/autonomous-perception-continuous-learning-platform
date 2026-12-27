@@ -25,7 +25,7 @@ services:
       # JVM heap — stay under 512MB on dev hardware
       KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"  # no login yet, so not for the network
     # Both VOLUME paths declared by the cp-kafka image get a named volume; an unmapped one
     # (/etc/kafka/secrets) left a new anonymous volume behind on every container re-create.
     volumes:
@@ -50,7 +50,7 @@ services:
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
       SERVER_PORT: 8080
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     restart: unless-stopped
 
 volumes:

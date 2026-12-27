@@ -98,6 +98,11 @@ class InferenceMetrics:
         return generate_latest(self.registry), CONTENT_TYPE_LATEST
 
 
+def _kafka_contact(program: str, registry: CollectorRegistry) -> Gauge:
+    """Set in the message loop, so it also stops when the loop hangs. 0 until the first contact."""
+    return Gauge(f"apcl_{program}_kafka_contact_timestamp_seconds", "When it last read from a reachable Kafka.", registry=registry)
+
+
 class LiveFusionMetrics:
     """Live fusion: scenes sent, measurements that could not be used, and how long a message takes through the service."""
 
@@ -117,6 +122,7 @@ class LiveFusionMetrics:
             "apcl_fusion_compute_seconds", "Time to handle one message, without waiting for others.",
             buckets=LATENCY_BUCKETS_S, registry=reg,
         )
+        self.kafka_contact = _kafka_contact("fusion", reg)
 
 
 class LidarDetectorMetrics:
@@ -131,6 +137,7 @@ class LidarDetectorMetrics:
         self.compute = Histogram(
             "apcl_lidar_compute_seconds", "Time to load a scan and to find its objects.", buckets=LATENCY_BUCKETS_S, registry=reg,
         )
+        self.kafka_contact = _kafka_contact("lidar", reg)
 
 
 class LogMonitorMetrics:

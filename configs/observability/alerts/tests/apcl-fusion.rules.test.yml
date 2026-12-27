@@ -112,3 +112,19 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, service: fusion, job: fusion, instance: a}
             exp_annotations: {summary: 'Live fusion is busy 90% of the time, so its warnings come late'}
+  - name: Kafka is gone after one minute
+    interval: 15s
+    input_series:
+      - series: 'apcl_fusion_kafka_contact_timestamp_seconds{job="fusion"}'
+        values: '0+15x4 60x12'
+      - series: 'apcl_lidar_kafka_contact_timestamp_seconds{job="lidar-detector"}'
+        values: '0+15x16'
+    alert_rule_test:
+      - eval_time: 75s
+        alertname: FusionWithoutKafka
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: FusionWithoutKafka
+        exp_alerts:
+          - exp_labels: {severity: critical, service: fusion, job: fusion}
+            exp_annotations: {summary: 'The program fusion has not read from Kafka for more than 20 s, so there is no collision warning'}

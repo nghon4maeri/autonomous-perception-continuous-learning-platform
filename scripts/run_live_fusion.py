@@ -47,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     items = consumer.messages()
     try:
         for item in items:
+            if consumer.connected:
+                service.metrics.kafka_contact.set_to_current_time()
             if item is not None:
                 service.handle(*item)
             service.close_idle()

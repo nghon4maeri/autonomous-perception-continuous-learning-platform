@@ -112,7 +112,7 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
     class Consumer:
         def __init__(self, **options):
             assert options["topics"] == ["apcl.sensor.lidar"] and options["max_age_s"] == 0.5
-            self.skipped = 0
+            self.skipped, self.connected = 0, True
 
         def messages(self):
             try:
@@ -143,6 +143,7 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
             signal.signal(number, handler)
     assert len(client.messages(TOPICS["lidar_objects"])) == 1 and closed
     assert metrics.registry.get_sample_value("apcl_lidar_scans_total", {"status": "skipped"}) == 3
+    assert metrics.registry.get_sample_value("apcl_lidar_kafka_contact_timestamp_seconds") > 0
     assert model.min_score == run_lidar_detector.MIN_CONFIDENCE
 
 

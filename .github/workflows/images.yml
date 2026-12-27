@@ -1,5 +1,5 @@
 # Build the public gateway image, scan it, and publish it to the GitHub registry with a signed statement of its origin.
-# Pull requests only build and scan. Check an image: gh attestation verify oci://<image> --owner <owner>
+# Pull requests only build and scan, and the image of live fusion is never published. Check an image: gh attestation verify oci://<image> --owner <owner>
 name: images
 on:
   push:
@@ -8,11 +8,16 @@ on:
       - configs/docker/gateway.Dockerfile
       - configs/docker/gateway.Dockerfile.dockerignore
       - configs/docker/opencv_without_ffmpeg.py
+      - configs/docker/fusion.Dockerfile
+      - configs/docker/fusion.Dockerfile.dockerignore
+      - configs/fusion/**
       - requirements/gateway.txt
+      - requirements/fusion.txt
       - src/**
       - datasets/adapters/**
       - schemas/kafka/**
       - scripts/serve_gateway.py
+      - scripts/run_live_fusion.py
       - .github/workflows/images.yml
   pull_request:
     paths: *inputs
@@ -50,6 +55,30 @@ jobs:
           name: image
           path: image.tar
           retention-days: 1
+
+  fusion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --file configs/docker/fusion.Dockerfile --build-arg GIT_COMMIT="$GITHUB_SHA" --tag fusion .
+      - name: It starts and reads a vehicle
+        run: |
+          docker run --detach --name fusion --volume "$PWD/configs/fusion/kitti_0926.yaml:/rig.yaml:ro" --read-only \
+            fusion --rig /rig.yaml --metrics-port 9105
+          sleep 10
+          docker logs fusion
+          docker exec fusion /usr/local/bin/python3.12 -c "import urllib.request as u; assert b'apcl_fusion' in u.urlopen('http://127.0.0.1:9105/metrics').read()"
+          docker exec fusion /usr/local/bin/python3.12 -c "from src.platform.ingestion.schemas import validate_message as v; v('apcl.vehicle.state', {})" \
+            2> error.txt && exit 1
+          cat error.txt; grep -q "required property" error.txt  # the schemas are in the image
+      - name: Scan (fails on a high or critical vulnerability that has a fix)
+        run: |
+          docker save fusion --output image.tar
+          docker run --rm --volume "$PWD/image.tar:/image.tar:ro" "$GRYPE" docker-archive:/image.tar --only-fixed --fail-on high
 
   # A job of its own, so that the build and the scanner never run with the right to publish.
   publish:

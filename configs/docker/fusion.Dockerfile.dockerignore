@@ -1,0 +1,16 @@
+# Only what the image needs may enter the build: the image may become public.
+*
+!requirements/fusion.txt
+!src/*.py
+!src/common/*.py
+!src/fusion/*.py
+!src/fusion/calibration/*.py
+!src/fusion/ekf/*.py
+!src/fusion/risk/*.py
+!src/platform/*.py
+!src/platform/fusion/*.py
+!src/platform/ingestion/*.py
+!src/platform/observability/*.py
+!datasets/adapters/*.py
+!schemas/kafka/*.json
+!scripts/run_live_fusion.py

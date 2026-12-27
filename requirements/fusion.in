@@ -1,0 +1,8 @@
+# What the image of live fusion needs (configs/docker/fusion.Dockerfile). Versions come from ci-cpu.txt; `make lock-fusion`.
+confluent-kafka
+jsonschema
+numpy
+prometheus-client
+pydantic
+pyyaml
+scipy

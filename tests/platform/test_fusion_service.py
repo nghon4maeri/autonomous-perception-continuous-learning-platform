@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import signal
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +26,7 @@ from src.platform.fusion.service import (
 )
 from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
 from src.platform.ingestion.schemas import build_inference_message, validate_message
+from src.platform.observability.metrics import LiveFusionMetrics
 from tests.helpers import FakeKafkaClient
 
 RIG = Path(__file__).resolve().parents[2] / "configs/fusion/carla_ego.yaml"
@@ -155,11 +158,13 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
 
     class Consumer:
         def __init__(self, **_):
-            pass
+            self.connected = False
 
         def messages(self):
             try:
                 yield None
+                contact.append(metrics.registry.get_sample_value("apcl_fusion_kafka_contact_timestamp_seconds"))
+                self.connected = True
                 yield from messages()
                 os.kill(os.getpid(), signal.SIGTERM)
                 yield None
@@ -167,6 +172,8 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
             finally:
                 closed.append(True)
 
+    metrics, contact = LiveFusionMetrics(), []
+    monkeypatch.setattr(run_live_fusion, "FusionService", functools.partial(FusionService, metrics=metrics))
     monkeypatch.setattr(run_live_fusion, "SensorConsumer", Consumer)
     monkeypatch.setattr(run_live_fusion, "SensorProducer", lambda _: SensorProducer(client=client))
     before = [(n, signal.getsignal(n)) for n in (signal.SIGTERM, signal.SIGINT)]
@@ -176,6 +183,8 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
         for number, handler in before:
             signal.signal(number, handler)
     assert len(out(client)) == 40 and closed  # what still waited was used too
+    contact.append(metrics.registry.get_sample_value("apcl_fusion_kafka_contact_timestamp_seconds"))
+    assert contact == [0, pytest.approx(time.time(), abs=30)]
 
 
 def test_dropped_measurements_are_counted_once(setup):

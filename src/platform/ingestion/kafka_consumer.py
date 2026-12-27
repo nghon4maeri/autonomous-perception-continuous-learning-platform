@@ -30,6 +30,7 @@ class SensorConsumer:
     auto_offset_reset: str = "latest"
     max_age_s: float | None = None  # older messages are skipped; for a reader that needs the present and must not catch up
     skipped: int = field(init=False, default=0)
+    connected: bool = field(init=False, default=False)  # to at least one broker, as of the last few seconds
     _consumer: Any = field(init=False, default=None)  # confluent_kafka.Consumer, imported lazily
 
     def __post_init__(self) -> None:
@@ -44,10 +45,20 @@ class SensorConsumer:
                 "auto.offset.reset": self.auto_offset_reset,
                 "enable.auto.commit": True,
                 "max.poll.interval.ms": 300000,
+                # Without a broker poll() only returns nothing, just as on a quiet topic.
+                "statistics.interval.ms": 2000,
+                "stats_cb": self._on_statistics,
             }
         )
         self._consumer.subscribe(self.topics)
         logger.info("Subscribed to Kafka topics: %s", self.topics)
+
+    def _on_statistics(self, statistics: str) -> None:
+        """Called from poll()."""
+        connected = any(broker.get("state") in ("UP", "UPDATE") for broker in json.loads(statistics).get("brokers", {}).values())
+        if connected != self.connected:
+            logger.log(logging.INFO if connected else logging.ERROR, "Kafka is %s", "connected" if connected else "not reachable")
+        self.connected = connected
 
     def stream(self, poll_timeout: float = 1.0) -> Iterator[dict]:
         """Yield decoded message values indefinitely."""

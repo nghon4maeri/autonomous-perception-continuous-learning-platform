@@ -41,6 +41,17 @@ groups:
           service: fusion
         annotations:
           summary: 'Live fusion is busy {{ $value | humanizePercentage }} of the time, so its warnings come late'
+      - alert: FusionWithoutKafka
+        # All sources stop together then, so none counts as silent, and nothing else changes either.
+        expr: |
+          time() - apcl_fusion_kafka_contact_timestamp_seconds > 20
+            or time() - apcl_lidar_kafka_contact_timestamp_seconds > 20
+        for: 15s
+        labels:
+          severity: critical
+          service: fusion
+        annotations:
+          summary: 'The program {{ $labels.job }} has not read from Kafka for more than 20 s, so there is no collision warning'
       - alert: FusionProgramDown
         # Without these programs there is no collision warning, and none of the rules above has data.
         expr: up{job=~"fusion|lidar-detector"} == 0

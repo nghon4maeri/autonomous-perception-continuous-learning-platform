@@ -1,0 +1,40 @@
+# Live fusion for one kind of vehicle, next to Kafka (configs/docker/kafka-compose.yml).
+#
+#   APCL_RIG=kitti_0926 docker compose -f configs/docker/fusion-compose.yml up -d --build --wait
+#
+# network_mode: host, because Kafka names itself localhost:9092 and Prometheus reads the metrics at 127.0.0.1:9105.
+# One copy only: it keeps the tracks of every drive in memory.
+services:
+  fusion:
+    build:
+      context: ../..
+      dockerfile: configs/docker/fusion.Dockerfile
+    image: apcl-fusion:local
+    container_name: apcl-fusion
+    command: ["--rig", "/rig.yaml", "--metrics-port", "9105"]
+    network_mode: host
+    volumes:
+      - type: bind
+        source: ../fusion/${APCL_RIG:?the vehicle, a file in configs/fusion without .yaml}.yaml
+        target: /rig.yaml
+        read_only: true
+        bind: {create_host_path: false}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    healthcheck:  # healthy = it reads from Kafka
+      test:
+        - CMD
+        - /usr/local/bin/python3.12
+        - -c
+        - |
+          import time, urllib.request
+          text = urllib.request.urlopen("http://127.0.0.1:9105/metrics", timeout=3).read().decode()
+          contact = next(line for line in text.splitlines() if line.startswith("apcl_fusion_kafka_contact_timestamp_seconds "))
+          assert time.time() - float(contact.split()[1]) < 20, "no contact to Kafka"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped

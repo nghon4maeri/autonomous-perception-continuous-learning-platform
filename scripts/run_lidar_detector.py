@@ -87,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.info("ready on %s", device)
     try:
         for item in items:
+            if consumer.connected:
+                service.metrics.kafka_contact.set_to_current_time()
             if item is not None:
                 service.handle(*item)
             elif consumer.skipped > skipped:
