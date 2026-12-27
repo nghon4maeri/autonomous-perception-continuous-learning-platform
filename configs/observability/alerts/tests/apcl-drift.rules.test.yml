@@ -213,3 +213,22 @@ tests:
               job: drift-monitor
             exp_annotations:
               summary: 'Drift monitor cannot log state changes to MLflow (retrying with backoff)'
+
+  - name: the log monitor loses Kafka after two minutes
+    interval: 30s
+    input_series:
+      - series: 'apcl_log_monitor_kafka_contact_timestamp_seconds{job="log-monitor"}'
+        values: '0+30x4 120x12'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: APCLLogMonitorWithoutKafka
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: APCLLogMonitorWithoutKafka
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: log-monitor
+              job: log-monitor
+            exp_annotations:
+              summary: 'The log monitor has not reached Kafka for more than a minute, so no log is stored or checked'

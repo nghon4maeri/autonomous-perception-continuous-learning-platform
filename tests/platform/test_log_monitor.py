@@ -332,6 +332,22 @@ def test_run_consumer_exports_metrics_only_after_commit(tmp_path):
     assert get("apcl_log_monitor_last_flush_timestamp_seconds") == 1234.0
 
 
+def test_contact_to_kafka_is_exported_also_without_messages(tmp_path):
+    from prometheus_client import CollectorRegistry
+
+    from src.platform.ingestion.kafka_consumer import Contact
+    from src.platform.observability.metrics import LogMonitorMetrics
+
+    reg, contact = CollectorRegistry(), Contact()
+    metrics, seen = LogMonitorMetrics(reg), []
+    for state in ("INIT", "UP"):
+        contact.settings["stats_cb"](json.dumps({"brokers": {"1": {"state": state}}}))
+        run_consumer(FakeConsumer([]), _monitor(tmp_path)[0], batch_timeout_s=0.01, max_polls=1, metrics=metrics,
+                     wall_clock=lambda: 1234.0, contact=contact)
+        seen.append(reg.get_sample_value("apcl_log_monitor_kafka_contact_timestamp_seconds"))
+    assert seen == [0, 1234.0]
+
+
 def test_failed_write_does_not_count_metrics(tmp_path):
     from prometheus_client import CollectorRegistry
 

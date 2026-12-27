@@ -170,6 +170,7 @@ class LogMonitorMetrics:
             "Unix time of the last flush.",
             registry=reg,
         )
+        self.kafka_contact = _kafka_contact("log_monitor", reg)
 
     def observe_flush(self, result: BatchResult, now: float) -> None:
         """Count one committed ``BatchResult`` (log_monitor_service)."""

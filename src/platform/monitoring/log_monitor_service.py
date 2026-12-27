@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from src.platform.ingestion.kafka_consumer import Contact
 from src.platform.ingestion.kafka_login import kafka_login, stop_if_refused
 from src.platform.ingestion.kafka_producer import TOPICS
 from src.platform.ingestion.replay_producer import parse_loop_frame_id
@@ -447,13 +448,15 @@ def run_consumer(
     clock: Callable[[], float] = time.monotonic,
     metrics: Any = None,
     wall_clock: Callable[[], float] = time.time,
+    contact: Contact | None = None,
 ) -> RunStats:
     """Poll ``consumer`` (confluent_kafka.Consumer-like: consume/commit), accumulate records and
     flush (write + commit) when ``flush_rows`` are pending or the oldest pending record is
     ``flush_age_s`` old; pending records are flushed when ``max_polls`` ends the loop.
     ``batch_size``/``batch_timeout_s`` are per poll. A failing write propagates without
     committing, so the pending records are re-delivered (at-least-once). ``metrics``
-    (``LogMonitorMetrics``) counts a batch only after its commit."""
+    (``LogMonitorMetrics``) counts a batch only after its commit. ``contact`` tells whether Kafka is
+    reachable, for the metrics."""
     if flush_rows < 1 or flush_age_s < 0:
         raise ValueError("flush_rows must be >= 1 and flush_age_s >= 0")
     stats = RunStats()
@@ -487,6 +490,8 @@ def run_consumer(
     while max_polls is None or polls < max_polls:
         polls += 1
         msgs = consumer.consume(num_messages=batch_size, timeout=batch_timeout_s)
+        if metrics is not None and contact is not None and contact.connected:
+            metrics.kafka_contact.set(wall_clock())
         for m in msgs:
             if m.error():
                 stop_if_refused(m.error())
@@ -593,6 +598,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.info("metrics on http://%s:%d/metrics", args.metrics_host, args.metrics_port)
     from confluent_kafka import Consumer
 
+    contact = Contact()
     consumer = Consumer(
         {
             "bootstrap.servers": args.bootstrap,
@@ -600,6 +606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "enable.auto.commit": False,
             "auto.offset.reset": "earliest",
         }
+        | contact.settings
         | kafka_login("monitor", args.bootstrap)
     )
     consumer.subscribe([TOPICS["logs"]])
@@ -634,6 +641,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush_rows=args.flush_rows,
             flush_age_s=args.flush_age,
             metrics=metrics,
+            contact=contact,
         )
     except KeyboardInterrupt:
         pass

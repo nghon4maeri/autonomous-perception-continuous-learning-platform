@@ -74,6 +74,15 @@ groups:
           service: drift-monitor
         annotations:
           summary: 'Drift monitor has had no full window for 30 m (no traffic, or reference run not found)'
+      - alert: APCLLogMonitorWithoutKafka
+        # Also with a wrong password. Without this it looks like a time without requests.
+        expr: time() - apcl_log_monitor_kafka_contact_timestamp_seconds > 60
+        for: 1m
+        labels:
+          severity: warning
+          service: log-monitor
+        annotations:
+          summary: 'The log monitor has not reached Kafka for more than a minute, so no log is stored or checked'
       - alert: APCLLogMonitorDown
         expr: up{job="log-monitor"} == 0
         for: 2m
