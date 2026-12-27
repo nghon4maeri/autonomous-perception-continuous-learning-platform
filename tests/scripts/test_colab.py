@@ -90,6 +90,22 @@ def test_session_needs_only_the_standard_library():
     assert imported <= set(sys.stdlib_module_names)
 
 
+def test_program_of_kaggle_gets_the_folder_with_the_data(tmp_path, monkeypatch):
+    with tarfile.open(tmp_path / "bundle.tar.gz", "w:gz") as tar:
+        for name, text in (("job.json", "{}"), ("kaggle_entry.py", "INPUT = None\ndef main():\n    return str(INPUT)\n")):
+            data = tarfile.TarInfo(name)
+            data.size = len(text)
+            tar.addfile(data, io.BytesIO(text.encode()))
+    monkeypatch.setattr(entry, "BUNDLE", tmp_path / "bundle.tar.gz")
+    monkeypatch.setattr(entry, "INPUT", tmp_path / "input")
+    monkeypatch.setattr(entry, "attach", lambda job: None)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setenv("APCL_PLACE", "")
+    monkeypatch.delitem(sys.modules, "kaggle_entry", raising=False)
+    assert entry.train() == str(tmp_path / "input")
+    sys.modules.pop("kaggle_entry")
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_end_of_the_job_is_marked_also_after_an_error(tmp_path, monkeypatch, fails):
     monkeypatch.setattr(entry, "OUTPUT", tmp_path / "working")

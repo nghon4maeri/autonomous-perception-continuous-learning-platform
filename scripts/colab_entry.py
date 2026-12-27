@@ -1,7 +1,7 @@
 """What a Colab session of this project runs. scripts/colab_job.py starts it; it needs only the standard library.
 
-Colab has no attached datasets. This program puts the same public Kaggle datasets where a Kaggle notebook has them and then
-runs kaggle_entry.py, which compares every file with its sha256, trains and writes the output.
+Colab has no attached datasets, and its own /kaggle/input cannot be written. This program lays out the same public Kaggle
+datasets in another folder, as a Kaggle notebook has them, and then runs kaggle_entry.py on it, which compares every file with its sha256, trains and writes the output.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-BUNDLE, INPUT, OUTPUT = Path("/content/bundle.tar.gz"), Path("/kaggle/input"), Path("/kaggle/working")
+BUNDLE, INPUT, OUTPUT = Path("/content/bundle.tar.gz"), Path("/content/input"), Path("/kaggle/working")
 STARTED, ENDED = "started.json", "ended.json"  # written first and last, with the names of the files at that moment
 ADDRESS = "https://www.kaggle.com/api/v1/datasets/download/{}"  # public datasets need no login
 KITTI, BDD100K = "garymk/kitti-3d-object-detection-dataset", "marquis03/bdd100k"
@@ -123,6 +123,7 @@ def train() -> int:
     sys.path.insert(0, str(bundle))
     import kaggle_entry
 
+    kaggle_entry.INPUT = INPUT
     return kaggle_entry.main()
 
 
