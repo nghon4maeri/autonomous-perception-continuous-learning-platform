@@ -110,6 +110,12 @@ def touching(a: np.ndarray, b: np.ndarray) -> bool:
     return True
 
 
+def outer_box(mask: np.ndarray) -> list[int] | None:
+    """[x1, y1, x2, y2] around the true pixels of ``mask`` (height, width), None without any."""
+    rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    return [int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1] if len(rows) else None
+
+
 def points_in_box(points: np.ndarray, pose: np.ndarray, extent: tuple[float, float, float], margin: float = 0.05) -> int:
     """How many ``points`` (n, 3) are in a box. ``pose``: 4x4, box to the frame of the points. ``extent``: half sizes."""
     local = (points - pose[:3, 3]) @ pose[:3, :3]

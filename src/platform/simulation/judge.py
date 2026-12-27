@@ -12,6 +12,9 @@ counts as unbroken (``MAX_BREAK_S``). Boxes that the detector sees where nothing
 While a sensor is out (scenario file, ``outages``) nothing of it is used, and the camera is not asked to find anything.
 
 The rules were set before the first model was judged. Changing them needs a new ``RULES`` name.
+v3: persons move their legs (in v2 they glided like statues), and a man and a child cross the road too. The camera is
+compared with what is seen of the object. v2 used the corners of its 3D box, which is much narrower than a walking man and
+wider than a child: even a perfect camera would have failed.
 """
 
 from __future__ import annotations
@@ -33,10 +36,11 @@ from src.fusion.risk.assessment import RiskLevel
 from src.fusion.tracker import Detection3D
 from src.platform.fusion.rig import Rig
 
-RULES = "apcl-carla-scenarios-v2"
-RECORDING = "run_001"  # the recording of every scenario that counts for the gate
+RULES = "apcl-carla-scenarios-v3"
+RECORDING = "run_002"  # the recording of every scenario that counts for the gate
 SCENARIOS = (  # all of them must pass
-    "clear_highway", "dense_traffic", "heavy_rain", "night", "pedestrian_crossing", "sensor_failure", "sudden_brake")
+    "clear_highway", "dense_traffic", "heavy_rain", "night", "pedestrian_crossing", "pedestrian_crossing_child",
+    "pedestrian_crossing_man", "sensor_failure", "sudden_brake")
 RIG = "configs/fusion/carla_ego.yaml"  # in the repository
 MIN_CONFIDENCE = 0.25
 LOOK_S = 3.0  # before contact, in which the camera must find the dangerous object ...
@@ -98,13 +102,13 @@ def box_pose(actor: dict) -> np.ndarray:
     return np.array(carla_to_ros_pose(pose.tolist()))
 
 
-def true_picture_box(actor: dict, ego_pose: np.ndarray, rig: Rig) -> np.ndarray | None:
-    """(x1, y1, x2, y2) around the corners of the true box, or None unless all of it is in the picture."""
+def in_picture(actor: dict, ego_pose: np.ndarray, rig: Rig) -> bool:
+    """Whether all of the true box is in the picture."""
     extent = [actor["extent"][k] for k in "xyz"]
     corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * extent
     pose = np.linalg.inv(ego_pose) @ box_pose(actor)
-    pixels, _, inside = rig.to_camera().project(corners @ pose[:3, :3].T + pose[:3, 3])
-    return np.concatenate([pixels.min(axis=0), pixels.max(axis=0)]) if inside.all() else None
+    _, _, inside = rig.to_camera().project(corners @ pose[:3, :3].T + pose[:3, 3])
+    return bool(inside.all())
 
 
 def iou(a: Sequence[float], b: Sequence[float]) -> float:
@@ -138,6 +142,8 @@ def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
     pictures = recording.pictures
     if len(pictures) != len(labels) or not labels:
         raise ValueError(f"{recording.folder}: {len(pictures)} pictures and {len(labels)} labels")
+    if any("picture_box" not in actor for actor in labels[0]["actors"]):
+        raise ValueError(f"{recording.folder} is older than rules v3 and has no picture_box; record it again")
     boxes = [
         [Detection(d.class_id, rig.classes[d.class_name], d.confidence, d.bbox) for d in found
          if d.class_name in rig.classes and d.confidence >= MIN_CONFIDENCE]
@@ -158,12 +164,13 @@ def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
         return verdict
 
     seen = [
-        (label, found, box) for label, found in zip(labels, boxes, strict=True)
+        (found, _actor(label, danger)["picture_box"]) for label, found in zip(labels, boxes, strict=True)
         if contact - LOOK_S <= label["timestamp"] < contact and _works("camera", label["timestamp"], outages)
-        and (box := true_picture_box(_actor(label, danger), _ego(label), rig)) is not None
+        and in_picture(_actor(label, danger), _ego(label), rig)
     ]
     kind = CLASS_OF[_actor(labels[0], danger)["type"]]
-    hits = sum(any(d.class_name == kind and iou(d.bbox, box) >= MIN_IOU for d in found) for _, found, box in seen)
+    hits = sum(  # an object that is hidden completely (no box) counts as not found
+        box is not None and any(d.class_name == kind and iou(d.bbox, box) >= MIN_IOU for d in found) for found, box in seen)
     share = hits / len(seen) if seen else 0.0
     verdict.numbers["camera_found"] = share
     if share < MIN_FOUND:

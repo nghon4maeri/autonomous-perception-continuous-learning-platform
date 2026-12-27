@@ -31,7 +31,7 @@ def test_the_gate_finds_the_result(model, tmp_path, capsys):
         if name != "clear_highway":
             record(root, name, 5.0)
     assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 1
-    assert "no recording run_001 of clear_highway" in capsys.readouterr().err
+    assert f"no recording {rules.RECORDING} of clear_highway" in capsys.readouterr().err
     record(root, "clear_highway")
     assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 0
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
@@ -40,7 +40,7 @@ def test_the_gate_finds_the_result(model, tmp_path, capsys):
     run_id, passed, _ = gate_candidate.scenarios_of(model)
     assert run_id == lines[0]["judged_by"] and not passed
     run = mlflow.get_run(run_id)
-    metadata = root / "sensor_failure/run_001/metadata.json"
+    metadata = root / f"sensor_failure/{rules.RECORDING}/metadata.json"
     metadata.write_text(json.dumps(json.loads(metadata.read_text()) | {"outages": []}))
     assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 1
     assert "other sensor outages" in capsys.readouterr().err

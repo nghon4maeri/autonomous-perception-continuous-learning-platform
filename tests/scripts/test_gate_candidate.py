@@ -75,7 +75,7 @@ def test_every_seed_must_pass_the_scenarios(env):
     assert result["reasons"] == ["CARLA scenario: failed"] and result["decision"] == "rejected"
     assert result["carla"]["seeds"]["42"] == {"run": judged, "passed": True, "recordings": "r"}
     _scenarios(candidate[0], 0, rules="older rules")  # these do not count
-    _scenarios(candidate[0], 0, profile="run_002")
+    _scenarios(candidate[0], 0, profile="another recording")
     _scenarios(candidate[0], 0, model_config_hash="another vehicle")
     _scenarios(candidate[0], 0, scenarios="clear_highway")
     _scenarios(candidate[0], 0, tags={"archived": "true"})

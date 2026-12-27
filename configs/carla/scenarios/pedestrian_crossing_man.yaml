@@ -1,0 +1,9 @@
+# A man steps onto the road from the right side.
+name: pedestrian_crossing_man
+map: Town04_Opt
+weather: ClearNoon
+duration_s: 8
+ego: {blueprint: vehicle.tesla.model3, speed: 10}
+actors:
+  person: {blueprint: walker.pedestrian.0002, ahead_m: 52, left_m: -5, heading_deg: 90, speed: 1.4, start_s: 1.5}
+dangerous: person

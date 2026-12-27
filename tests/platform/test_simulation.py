@@ -20,6 +20,7 @@ from src.platform.simulation.scenario import (
     Mover,
     Outage,
     Scenario,
+    outer_box,
     outline,
     points_in_box,
     touching,
@@ -34,7 +35,7 @@ FILES = sorted((REPO / "configs/carla/scenarios").glob("*.yaml"))
 def record(root: Path, name: str, contact: float | None = None) -> rules.Recording:
     """What scripts/record_carla.py writes for a scenario file, with made-up sizes and without pictures of the world."""
     scenario = Scenario.load(REPO / f"configs/carla/scenarios/{name}.yaml")
-    folder, turn = root / name / "run_001", math.radians(30)  # the road runs 30 degrees clockwise from CARLA's X axis
+    folder, turn = root / name / rules.RECORDING, math.radians(30)  # the road runs 30 degrees clockwise from CARLA's X axis
 
     def label(role: str, mover: Mover, t: float) -> dict:
         (x, y), (vx, vy) = mover.at(t)
@@ -52,15 +53,22 @@ def record(root: Path, name: str, contact: float | None = None) -> rules.Recordi
             "velocity": {"x": vx * math.cos(turn) + vy * math.sin(turn), "y": vx * math.sin(turn) - vy * math.cos(turn)},
         }
 
+    def with_picture_box(actor: dict, ego: dict) -> dict:
+        extent = [actor["extent"][k] for k in "xyz"]
+        corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * extent
+        pose = np.linalg.inv(rules._ego({"ego": ego})) @ rules.box_pose(actor)
+        pixels, _, inside = RIG.to_camera().project(corners @ pose[:3, :3].T + pose[:3, 3])
+        return actor | {"picture_box": [*pixels.min(axis=0).tolist(), *pixels.max(axis=0).tolist()] if inside.all() else None}
+
     end = contact if contact is not None else scenario.duration_s
     for i in range(round(end / 0.1) + 1):
         t = round(i * 0.1, 6)
         write_png(folder / "rgb" / f"{i:08d}.png", 64, 48)
         write_bin(folder / "lidar" / f"{i:08d}.bin")
         (folder / "labels").mkdir(exist_ok=True)
+        ego = label("ego", scenario.ego, t)
         (folder / "labels" / f"{i:08d}.json").write_text(json.dumps({
-            "timestamp": t, "ego": label("ego", scenario.ego, t),
-            "actors": [label(role, mover, t) for role, mover in scenario.actors.items()],
+            "timestamp": t, "ego": ego, "actors": [with_picture_box(label(role, mover, t), ego) for role, mover in scenario.actors.items()],
         }))
     (folder / "metadata.json").write_text(json.dumps({
         "scenario": name, "dangerous": scenario.dangerous, "outages": [o.model_dump() for o in scenario.outages], "contact_s": contact, "camera": RIG.camera.model_dump(), "carla_version": "0"}))
@@ -71,7 +79,7 @@ def perfect(recording: rules.Recording, names=("Car", "Pedestrian")) -> rules.De
     def detect(pictures):
         out = []
         for label in recording.labels:
-            boxes = [(a["type"], rules.true_picture_box(a, rules._ego(label), RIG)) for a in label["actors"]]
+            boxes = [(a["type"], a["picture_box"]) for a in label["actors"]]
             out.append([Detection(0, names[kind == "Walker"], 0.9, tuple(b)) for kind, b in boxes if b is not None])
         return out
 
@@ -118,6 +126,13 @@ def test_touching_outlines():
     assert not touching(a, corner) and touching(a, outline(np.array([2.6, 1.6]), math.pi / 4, 2, 2))
 
 
+def test_outer_box_of_what_is_seen():
+    mask = np.zeros((10, 20), dtype=bool)
+    assert outer_box(mask) is None
+    mask[3:7, 5:9] = mask[8, 12] = True
+    assert outer_box(mask) == [5, 3, 13, 9]
+
+
 def test_points_in_a_turned_box():
     pose = np.eye(4)
     pose[:3, :3], pose[:3, 3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [10, 0, 1]
@@ -130,7 +145,7 @@ def test_points_in_a_turned_box():
 
 def test_the_adapter_reads_time_mount_and_pose(tmp_path):
     record(tmp_path, "clear_highway")
-    frames = list(CARLAAdapter(tmp_path, split="train", profile="local-dev").iter_frames("clear_highway/run_001"))
+    frames = list(CARLAAdapter(tmp_path, split="train", profile="local-dev").iter_frames(f"clear_highway/{rules.RECORDING}"))
     frame = frames[10]
     assert frame.timestamp == 1.0
     assert frame.cameras["rgb"].extrinsic_matrix == RIG.camera.to_ego
@@ -163,7 +178,8 @@ def test_the_hash_depends_on_pictures_and_truth(tmp_path):
 
 
 @pytest.mark.parametrize(("name", "contact"), [
-    ("sudden_brake", 6.5), ("pedestrian_crossing", 5.0), ("clear_highway", None), ("dense_traffic", 6.0), ("heavy_rain", 6.0), ("night", 6.0),
+    ("sudden_brake", 6.5), ("pedestrian_crossing", 5.0), ("pedestrian_crossing_child", 5.0),
+    ("pedestrian_crossing_man", 5.0), ("clear_highway", None), ("dense_traffic", 6.0), ("heavy_rain", 6.0), ("night", 6.0),
     ("sensor_failure", 6.0)])
 def test_a_perfect_detector_passes(tmp_path, name, contact):
     recording = record(tmp_path, name, contact)
@@ -246,3 +262,32 @@ def test_pictures_and_labels_must_belong_together(tmp_path):
     recording.pictures[0].unlink()
     with pytest.raises(ValueError, match="50 pictures and 51 labels"):
         rules.judge(recording, blind, RIG)
+
+
+def test_the_camera_is_compared_with_what_is_seen(tmp_path):
+    """The 3D box stays the same, the person stretches out an arm."""
+    recording = record(tmp_path, "pedestrian_crossing", 5.0)
+    detect = perfect(recording)
+    before = detect(recording.pictures)
+    for label in recording.labels:
+        if (box := label["actors"][0]["picture_box"]) is not None:
+            box[2] += 2 * (box[2] - box[0])
+    assert rules.judge(recording, lambda _: before, RIG).numbers["camera_found"] == 0
+    assert rules.judge(recording, detect, RIG).numbers["camera_found"] == 1
+
+
+def test_a_recording_of_the_old_rules_is_refused(tmp_path):
+    recording = record(tmp_path, "pedestrian_crossing", 5.0)
+    del recording.labels[0]["actors"][0]["picture_box"]
+    with pytest.raises(ValueError, match="record it again"):
+        rules.judge(recording, blind, RIG)
+
+
+def test_a_hidden_object_counts_as_not_found(tmp_path):
+    recording = record(tmp_path, "pedestrian_crossing", 5.0)
+    detect = perfect(recording)
+    before = detect(recording.pictures)
+    for label in recording.labels[:40]:  # contact is at picture 50, the last 30 before it are asked
+        label["actors"][0]["picture_box"] = None
+    share = rules.judge(recording, lambda _: before, RIG).numbers["camera_found"]
+    assert 0 < share < rules.MIN_FOUND

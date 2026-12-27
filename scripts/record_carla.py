@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """Record a scenario from a running CARLA server, in the folders that the CARLA adapter reads.
 
-    python scripts/record_carla.py configs/carla/scenarios/sudden_brake.yaml --run run_001
+    python scripts/record_carla.py configs/carla/scenarios/sudden_brake.yaml --run run_002
 
-Writes <out>/<scenario>/<run>/: pictures, LiDAR scans, labels with the true boxes and the motion of the ego vehicle, and
-metadata.json. Files keep CARLA's left-handed axes (Y right). The adapter turns the boxes and poses, not the LiDAR points. A run is one sequence: it belongs
+Writes <out>/<scenario>/<run>/: pictures, LiDAR scans, labels with the true boxes, what is seen of each
+object in the picture (``picture_box``) and the motion of the ego vehicle, and metadata.json. Files keep CARLA's left-handed axes (Y right). The adapter turns the boxes and poses, not the LiDAR points. A run is one sequence: it belongs
 to one split as a whole.
 """
 
@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.platform.fusion.rig import Rig  # noqa: E402
-from src.platform.simulation.scenario import Scenario, outline, points_in_box, touching  # noqa: E402
+from src.platform.simulation.scenario import Scenario, outer_box, outline, points_in_box, touching  # noqa: E402
 
 STEP_S = 0.1  # one picture and one full LiDAR turn
 LIDAR = {"channels": 64, "range": 100, "points_per_second": 1_200_000, "upper_fov": 3, "lower_fov": -25}
@@ -123,12 +123,13 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
 
     camera_file, sensors = rig.camera, {}
     to_ego = np.array(camera_file.to_ego)
-    blueprint = library.find("sensor.camera.rgb")
     fov = 2 * math.degrees(math.atan(camera_file.width / (2 * camera_file.intrinsic[0][0])))
-    for key, value in {"image_size_x": camera_file.width, "image_size_y": camera_file.height, "fov": fov,
-                       "motion_blur_intensity": 0, "sensor_tick": 0}.items():
-        blueprint.set_attribute(key, str(value))
-    mounts = {"rgb": (blueprint, to_ego[:3, 3])}
+    mounts = {}
+    for name, kind, more in (("rgb", "rgb", {"motion_blur_intensity": 0}), ("objects", "instance_segmentation", {})):
+        blueprint = library.find(f"sensor.camera.{kind}")
+        for key, value in {"image_size_x": camera_file.width, "image_size_y": camera_file.height, "fov": fov, "sensor_tick": 0, **more}.items():
+            blueprint.set_attribute(key, str(value))
+        mounts[name] = (blueprint, to_ego[:3, 3])
     blueprint = library.find("sensor.lidar.ray_cast")
     for key, value in {**LIDAR, "rotation_frequency": 1 / STEP_S}.items():
         blueprint.set_attribute(key, str(value))
@@ -139,9 +140,19 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
         sensors[name] = queue.Queue()
         sensor.listen(sensors[name].put)
 
+    def walk(mover, t: float):
+        """Moves the legs and arms at the speed of ``mover``. It changes no place: without physics only the transform does."""
+        along, left = mover.at(t)[1]
+        way = along * start.transform.get_forward_vector() - left * start.transform.get_right_vector()
+        speed = math.hypot(along, left)
+        return carla.WalkerControl(way / speed if speed else carla.Vector3D(), speed, False)
+
     def step(t: float):
         # one call that waits: single set_transform calls may arrive after the tick
         moves = [carla.command.ApplyTransform(placed[role].id, place(mover, t)) for role, mover in movers.items()]
+        moves += [
+            carla.command.ApplyWalkerControl(placed[role].id, walk(mover, t))
+            for role, mover in movers.items() if placed[role].type_id.startswith("walker.")]
         moves += [
             carla.command.SetVehicleLightState(placed[role].id, carla.VehicleLightState(driving | carla.VehicleLightState.Brake))
             for role, mover in movers.items() if dark and mover.brake is not None and t >= mover.brake.at_s]
@@ -162,13 +173,15 @@ def _record(carla, client, world, scenario: Scenario, rig: Rig, folder: Path, ac
         points = np.frombuffer(data["lidar"].raw_data, dtype=np.float32).reshape(-1, 4)
         to_world = np.array(data["lidar"].transform.get_matrix())
         in_world = points[:, :3] @ to_world[:3, :3].T + to_world[:3, 3]
+        blue_green = np.frombuffer(data["objects"].raw_data, dtype=np.uint8).reshape(camera_file.height, camera_file.width, 4)[..., :2]
+        seen = blue_green[..., 0].astype(int) * 256 + blue_green[..., 1]  # number of the actor at each pixel
         labels = []
         for role, actor in placed.items():
             pose = np.array(snapshot.find(actor.id).get_transform().get_matrix())
             wanted = place(movers[role], t).location
             if (error := math.dist(pose[:3, 3], (wanted.x, wanted.y, wanted.z))) > 0.01:
                 raise RuntimeError(f"{role} is {error:.2f} m away from its place at {t} s")
-            labels.append(_label(actor, role, movers[role], start, pose, in_world, t))
+            labels.append(_label(actor, role, movers[role], start, pose, in_world, t) | {"picture_box": outer_box(seen == actor.id % 65536)})
         name = f"{i:08d}"
         data["rgb"].save_to_disk(str(folder / "rgb" / f"{name}.png"))
         points.tofile(folder / "lidar" / f"{name}.bin")
