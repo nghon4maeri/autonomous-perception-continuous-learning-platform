@@ -36,8 +36,9 @@ from src.platform.tracking.mlflow_helpers import resolve_tracking_uri  # noqa: E
 
 MAX_AGE_S = 0.5  # far too late for live fusion, which waits about 0.15 s; leaves room for clocks that differ a little
 # The 0.1 in the model's config is for scoring: live, nearly all its persons would be false. On the official val split of KITTI
-# 0.45 is close to the best F1 of all three classes (Car 0.88, Pedestrian 0.63, Cyclist 0.68, for run fc7c5a62). Measure it
-# again for another model.
+# 0.45 is close to the best F1 of all three classes (Car 0.88, Pedestrian 0.63, Cyclist 0.68, for run fc7c5a62). For
+# 0abf91d2 (without intensity) F1 is a little better at 0.50 to 0.55 (Pedestrian 0.58 instead of 0.56), but there it finds
+# fewer persons (51 to 57 % instead of 62 %). Measure it again for another model.
 MIN_CONFIDENCE = 0.45
 WEIGHTS, CONFIG = "weights/weights.pth", "pointpillar_apcl.yaml"
 

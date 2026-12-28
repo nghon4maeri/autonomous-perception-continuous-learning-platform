@@ -71,7 +71,8 @@ def record(root: Path, name: str, contact: float | None = None) -> rules.Recordi
             "timestamp": t, "ego": ego, "actors": [with_picture_box(label(role, mover, t), ego) for role, mover in scenario.actors.items()],
         }))
     (folder / "metadata.json").write_text(json.dumps({
-        "scenario": name, "dangerous": scenario.dangerous, "outages": [o.model_dump() for o in scenario.outages], "contact_s": contact, "camera": RIG.camera.model_dump(), "carla_version": "0"}))
+        "scenario": name, "dangerous": scenario.dangerous, "outages": [o.model_dump() for o in scenario.outages], "contact_s": contact, "camera": RIG.camera.model_dump(), "carla_version": "0",
+        "lidar_position": list(RIG.lidar.position)}))
     return rules.Recording.load(folder)
 
 
@@ -291,3 +292,47 @@ def test_a_hidden_object_counts_as_not_found(tmp_path):
         label["actors"][0]["picture_box"] = None
     share = rules.judge(recording, lambda _: before, RIG).numbers["camera_found"]
     assert 0 < share < rules.MIN_FOUND
+
+
+# --------------------------------------------------------------------------- a real 3D detector
+
+
+def true_lidar(recording: rules.Recording) -> rules.Detector3D:
+    """Gives the true boxes, scan after scan."""
+    labels = iter(recording.labels)
+
+    def detect(points):
+        label = next(labels)
+        return rules.lidar_boxes(label, rules._ego(label), np.random.default_rng(1))
+
+    return detect
+
+
+def test_the_3d_detector_decides_whether_there_is_a_warning(tmp_path):
+    recording = record(tmp_path, "sudden_brake", 6.5)
+    camera = rules.true_camera(recording)
+    assert rules.judge(recording, camera, RIG, true_lidar(recording)).passed
+    verdict = rules.judge(recording, camera, RIG, lambda points: [])
+    assert verdict.numbers["camera_found"] == 1
+    assert any(f.startswith("warning_before_contact_s is missing") for f in verdict.failures)
+
+
+def test_a_scan_is_turned_to_the_ego_frame(tmp_path):
+    path = tmp_path / "scan.bin"
+    np.array([[10, 2, -1, 0.5]], dtype="<f4").tofile(path)  # 2 m to the right in CARLA
+    x, y, z = RIG.lidar.position
+    np.testing.assert_allclose(rules.scan_in_ego(path, RIG), [[10 + x, -2 + y, -1 + z, 0.5]])
+
+
+def test_scans_must_fit_the_labels_and_the_vehicle(tmp_path):
+    recording = record(tmp_path, "clear_highway")
+    before = recording.sha256(with_scans=True)
+    assert before != recording.sha256()
+    recording.metadata["lidar_position"] = [0, 0, 1]
+    with pytest.raises(ValueError, match="LiDAR at another place"):
+        rules.judge(recording, blind, RIG, lambda points: [])
+    np.ones((3, 4), dtype="<f4").tofile(recording.scans[0])
+    assert recording.sha256(with_scans=True) != before
+    recording.scans[0].unlink()
+    with pytest.raises(ValueError, match="50 scans and 51 labels"):
+        rules.judge(recording, blind, RIG, lambda points: [])

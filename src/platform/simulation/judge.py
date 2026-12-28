@@ -1,13 +1,16 @@
 """Does the perception chain warn in time? Judged on recorded CARLA scenarios.
 
-For every picture the detector under test gives the camera boxes; the boxes of the LiDAR are the true ones with noise,
-because the trained 3D detector does not work on simulated scans yet. Both go through live fusion and the risk assessment, as on the vehicle. The true
+For every picture the detector under test gives the camera boxes; the boxes of the LiDAR are the true ones with noise, so
+that a camera model does not fail for a mistake of the 3D detector. Both go through live fusion and the risk assessment, as on the vehicle. The true
 motion says what should have happened. The vehicle does not react: this judges the perception, not the driving.
 
 What a pass says about the detector: its camera finds the dangerous object, with boxes that are steady enough. The times of
 the warnings depend on it less, because only LiDAR starts an object and the LiDAR boxes come from the truth. But camera
 boxes that jump sideways can delay a warning or let one break off. A warning that shows in one step out of three still
 counts as unbroken (``MAX_BREAK_S``). Boxes that the detector sees where nothing is are not counted.
+
+``detect_3d`` puts a real 3D detector in the place of the true boxes. That judges the LiDAR, or the whole chain. It is
+another question than the one of the promotion gate, so it has its own name, ``CHAIN_RULES``.
 
 While a sensor is out (scenario file, ``outages``) nothing of it is used, and the camera is not asked to find anything.
 
@@ -37,6 +40,7 @@ from src.fusion.tracker import Detection3D
 from src.platform.fusion.rig import Rig
 
 RULES = "apcl-carla-scenarios-v3"
+CHAIN_RULES = f"{RULES}-real-lidar"  # the same limits, but the 3D boxes come from a detector
 RECORDING = "run_002"  # the recording of every scenario that counts for the gate
 SCENARIOS = (  # all of them must pass
     "clear_highway", "dense_traffic", "heavy_rain", "night", "pedestrian_crossing", "pedestrian_crossing_child",
@@ -55,6 +59,7 @@ MATCH_M = 3.0  # a tracked object further away from a true one is a different ob
 CLASS_OF = {"Vehicle": "car", "Walker": "pedestrian"}
 
 Detector = Callable[[Sequence[Path]], list[list[Detection]]]
+Detector3D = Callable[[np.ndarray], list[Detection3D]]  # points (n, 4) in the ego frame -> objects in the ego frame
 
 
 @dataclass
@@ -85,10 +90,15 @@ class Recording:
     def pictures(self) -> list[Path]:
         return sorted((self.folder / "rgb").glob("*.png"))
 
-    def sha256(self) -> str:
-        """Of the pictures and the truth."""
+    @property
+    def scans(self) -> list[Path]:
+        return sorted((self.folder / "lidar").glob("*.bin"))
+
+    def sha256(self, with_scans: bool = False) -> str:
+        """Of the pictures and the truth, and of the LiDAR scans if they are used."""
         total = hashlib.sha256()
-        for path in (self.folder / "metadata.json", *sorted((self.folder / "labels").iterdir()), *self.pictures):
+        scans = self.scans if with_scans else []
+        for path in (self.folder / "metadata.json", *sorted((self.folder / "labels").iterdir()), *self.pictures, *scans):
             total.update(hashlib.sha256(path.read_bytes()).digest())
         return total.hexdigest()
 
@@ -135,7 +145,29 @@ def lidar_boxes(label: dict, ego_pose: np.ndarray, rng: np.random.Generator) -> 
     return out
 
 
-def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
+def scan_in_ego(path: Path, rig: Rig) -> np.ndarray:
+    """Points (n, 4) of a recorded scan in the ego frame. The file has the axes of CARLA (Y right) at the LiDAR."""
+    points = np.fromfile(path, dtype="<f4").reshape(-1, 4)
+    points[:, 1] *= -1
+    points[:, :3] += np.array(rig.lidar.position, dtype=np.float32)
+    return points
+
+
+def true_camera(recording: Recording) -> Detector:
+    """A camera that finds everything that is seen, to judge the LiDAR alone."""
+    names = {"Vehicle": "Car", "Walker": "Pedestrian"}
+
+    def detect(pictures: Sequence[Path]) -> list[list[Detection]]:
+        return [
+            [Detection(0, names[a["type"]], 1.0, tuple(a["picture_box"])) for a in label["actors"] if a["picture_box"] is not None]
+            for label in recording.labels
+        ]
+
+    return detect
+
+
+def judge(recording: Recording, detect: Detector, rig: Rig, detect_3d: Detector3D | None = None) -> Verdict:
+    """Without ``detect_3d`` the LiDAR boxes are the true ones with noise."""
     meta, labels = recording.metadata, recording.labels
     if meta["camera"] != rig.camera.model_dump():
         raise ValueError(f"{recording.folder} was recorded with another camera than the one of the rig file")
@@ -150,7 +182,14 @@ def judge(recording: Recording, detect: Detector, rig: Rig) -> Verdict:
         for found in detect(pictures)
     ]
     outages = meta.get("outages", [])
-    scenes = _drive(labels, boxes, rig, outages)
+    measured = None
+    if detect_3d is not None:
+        if len(recording.scans) != len(labels):
+            raise ValueError(f"{recording.folder}: {len(recording.scans)} scans and {len(labels)} labels")
+        if meta["lidar_position"] != list(rig.lidar.position):
+            raise ValueError(f"{recording.folder} was recorded with the LiDAR at another place than in the rig file")
+        measured = [detect_3d(scan_in_ego(path, rig)) for path in recording.scans]
+    scenes = _drive(labels, boxes, rig, outages, measured)
     verdict = Verdict(meta["scenario"])
     danger, contact = meta["dangerous"], meta["contact_s"]
     levels = [(scene, _by_role(scene, labels)) for scene in scenes]
@@ -190,12 +229,16 @@ def _works(sensor: str, t: float, outages: list[dict]) -> bool:
     return not any(o["sensor"] == sensor and o["from_s"] - 1e-6 <= t < o["to_s"] - 1e-6 for o in outages)
 
 
-def _drive(labels: list[dict], boxes: list[list[Detection]], rig: Rig, outages: list[dict]) -> list[Scene]:
+def _drive(
+    labels: list[dict], boxes: list[list[Detection]], rig: Rig, outages: list[dict],
+    measured: list[list[Detection3D]] | None = None,
+) -> list[Scene]:
     fusion, rng, scenes = LiveFusion(rig.to_camera(), CoordinateFrame.MAP, rig.live_config()), np.random.default_rng(0), []
-    for label, found in zip(labels, boxes, strict=True):
+    for i, (label, found) in enumerate(zip(labels, boxes, strict=True)):
         t, pose, velocity = label["timestamp"], _ego(label), label["ego"]["velocity"]
         state = VehicleState(t, pose, np.array([velocity["x"], -velocity["y"]]), CoordinateFrame.MAP)
-        lidar = lidar_boxes(label, pose, rng)  # also in an outage, so that the noise of the later boxes stays the same
+        # The noise is drawn also in an outage, so that the one of the later boxes stays the same.
+        lidar = lidar_boxes(label, pose, rng) if measured is None else measured[i]
         scenes += fusion.add_state(state)
         if _works("lidar", t, outages):
             scenes += fusion.add_lidar(t, lidar)

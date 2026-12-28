@@ -45,3 +45,18 @@ def test_the_gate_finds_the_result(model, tmp_path, capsys):
     assert run_scenarios.main(["--run", model, "--carla-root", str(root)]) == 1
     assert "other sensor outages" in capsys.readouterr().err
     assert run.data.tags["source"] == "carla" and run.data.metrics["scenarios_failed"] == len(rules.SCENARIOS) - 1
+
+
+def test_runs_with_a_real_lidar_do_not_count_for_the_gate(model, tmp_path, capsys, monkeypatch):
+    root = tmp_path / "carla"
+    for name in rules.SCENARIOS:
+        record(root, name, None if name == "clear_highway" else 5.0)
+    monkeypatch.setattr(run_scenarios, "detector_3d", lambda run_id, rig: lambda points: [])
+    for arguments, camera in ((["--lidar-run", model], "true boxes"), (["--lidar-run", model, "--run", model], "model")):
+        assert run_scenarios.main([*arguments, "--carla-root", str(root)]) == 0
+        line = json.loads(next(x for x in capsys.readouterr().out.splitlines() if x.startswith("{")))
+        params = mlflow.get_run(line["judged_by"]).data.params
+        assert params["rules"] == rules.CHAIN_RULES and params["camera"] == camera and params["lidar_run"] == model
+    assert gate_candidate.scenarios_of(model) is None
+    with pytest.raises(SystemExit):
+        run_scenarios.main(["--carla-root", str(root)])
