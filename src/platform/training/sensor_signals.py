@@ -75,8 +75,10 @@ def _number(message: dict[str, Any]) -> int | None:
     return int(message["frame_id"]) if message["frame_id"].isdecimal() else None  # a repeated pass has a suffix
 
 
-def signals(pictures: Iterable[Received], scans: Iterable[Received], rig: Rig, cfg: HardCaseConfig) -> pd.DataFrame:
-    """One row per picture. ``pictures`` of one drive are in the order in which they were sent."""
+def signals(pictures: Iterable[Received], scans: Iterable[Received], rig: Rig, cfg: HardCaseConfig,
+            within: tuple[float, float] | None = None) -> pd.DataFrame:
+    """One row per picture. ``pictures`` of one drive are in the order in which they were sent.
+    ``within``: only the pictures that arrived from the first time up to before the second; the others are their neighbours."""
     import pandas as pd
 
     from src.fusion.confirm import unseen
@@ -96,6 +98,8 @@ def signals(pictures: Iterable[Received], scans: Iterable[Received], rig: Rig, c
         boxes = [_boxes(p.message, rig, cfg.decision_threshold) for p in sent]
         numbers = [_number(p.message) for p in sent]
         for i, p in enumerate(sent):
+            if within and not within[0] <= p.at < within[1]:
+                continue
             broken = None
             if 0 < i < len(sent) - 1 and numbers[i] is not None and (numbers[i - 1], numbers[i + 1]) == (numbers[i] - 1, numbers[i] + 1):
                 broken = broken_tracks(boxes[i - 1], boxes[i], boxes[i + 1], cfg.min_overlap)

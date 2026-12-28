@@ -26,7 +26,7 @@ install-locked:  ## Install exact hash-locked deps, then the package itself
 	$(PYTHON) -m pip install --no-deps -e .
 
 lock:  ## Regenerate requirements/dev-cu121.txt (hash-locked, needs uv)
-	uv pip compile pyproject.toml --extra dev --extra track \
+	uv pip compile pyproject.toml --extra dev --extra track --extra serve --extra monitor \
 		-c requirements/constraints-cu121.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
@@ -79,7 +79,7 @@ fmt:  ## Ruff autofix
 	$(PYTHON) -m ruff check --fix src/ datasets/ tests/ scripts/
 
 gate:  ## Quality gate: lint + tests, stop on first failure
-	$(PYTHON) -m ruff check src/ && $(PYTHON) -m pytest tests/ -x -q
+	$(PYTHON) -m ruff check src/ datasets/ tests/ scripts/ && $(PYTHON) -m pytest tests/ -x -q
 
 hooks:  ## Install git pre-commit hooks (ruff, gitleaks, nbstripout)
 	$(PYTHON) -m pre_commit install

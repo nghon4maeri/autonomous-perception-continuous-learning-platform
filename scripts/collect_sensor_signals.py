@@ -6,7 +6,7 @@
     python scripts/select_hard_cases.py --dt 2026-12-28 ...
 
 Kafka keeps the LiDAR boxes for one day and the camera boxes for three, so run it the same day, or let it run next to the
-vehicle: with --every 15 instead of --dt it reads today again every 15 minutes, and the two days before once at the start
+vehicle: with --every 15 instead of --dt it reads what is new of today every 15 minutes, and the two days before at the start
 and after midnight (UTC). A new reading is merged with the stored one, so nothing is lost when Kafka holds less of the day than before.
 scripts/install_signal_collector.sh starts that as a service of the user, with metrics for Prometheus.
 All drives must come from the vehicle in --rig. After a run with a wrong --rig delete the stored day first (the key is in the
@@ -41,64 +41,128 @@ from src.platform.training.hard_cases import HardCaseConfig  # noqa: E402
 logger = logging.getLogger(__name__)
 CONFIG = REPO_ROOT / "configs" / "training" / "hard_case.yaml"
 SILENT_S = 10.0  # Kafka has messages left but sends none
+MARGIN_S = sensor_signals.SAME_RUN_S  # how far the messages about one picture can lie apart
+PIECE_S = 600.0
 
 
 class NoPictures(ValueError):
     """Kafka has no camera boxes of the day."""
 
 
-def read_day(topic: str, day: str, make_consumer: Callable[[], Any]) -> list[sensor_signals.Received]:
-    """The valid messages that Kafka got on a day (UTC), in their order within a partition."""
-    from confluent_kafka import OFFSET_BEGINNING, KafkaException, TopicPartition
+class Topic:
+    """The valid messages of a topic from ``start`` to ``end`` (epoch seconds, by the time Kafka got them), a piece at a time.
+    What arrives after the first look is not read."""
 
-    first = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC)
-    start, end = first.timestamp(), (first + timedelta(days=1)).timestamp()
-    consumer, found, invalid = make_consumer(), [], 0
-    try:
-        known = consumer.list_topics(topic, timeout=SILENT_S).topics[topic]
+    def __init__(self, consumer: Any, name: str, start: float, end: float) -> None:
+        from confluent_kafka import KafkaException, TopicPartition
+
+        self._consumer, self.name, self.invalid = consumer, name, 0
+        known = consumer.list_topics(name, timeout=SILENT_S).topics[name]
         if known.error is not None:
             raise KafkaException(known.error)
+        self._left: dict[int, tuple[int, int]] = {}  # partition -> next offset, end
         for partition in sorted(known.partitions):
-            (at,) = consumer.offsets_for_times([TopicPartition(topic, partition, int(start * 1000))], timeout=SILENT_S)
-            low, high = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=SILENT_S)
-            position = low if at.offset == OFFSET_BEGINNING else at.offset
-            if position < 0 or position >= high:  # nothing since the start of the day
+            low, high = consumer.get_watermark_offsets(TopicPartition(name, partition), timeout=SILENT_S)
+            self._left[partition] = self._offset(partition, start, low, high), self._offset(partition, end, low, high)
+
+    def _offset(self, partition: int, at: float, low: int, high: int) -> int:
+        """Of the first message that Kafka got at that time or later, between ``low`` and ``high``."""
+        from confluent_kafka import OFFSET_BEGINNING, KafkaException, TopicPartition
+
+        (found,) = self._consumer.offsets_for_times([TopicPartition(self.name, partition, int(at * 1000))], timeout=SILENT_S)
+        if found.error is not None:
+            raise KafkaException(found.error)
+        if found.offset == OFFSET_BEGINNING:
+            return low
+        return high if found.offset < 0 else min(max(found.offset, low), high)
+
+    def until(self, at: float) -> list[sensor_signals.Received]:
+        """The next messages, up to that time, in their order within a partition."""
+        from confluent_kafka import KafkaException, TopicPartition
+
+        found = []
+        for partition, (position, end) in self._left.items():
+            if position >= end:
                 continue
-            consumer.assign([TopicPartition(topic, partition, position)])
-            while position < high:
-                record = consumer.poll(SILENT_S)
+            stop = self._offset(partition, at, position, end)
+            if position < stop:
+                self._consumer.assign([TopicPartition(self.name, partition, position)])
+            while position < stop:
+                record = self._consumer.poll(SILENT_S)
                 if record is None:
-                    raise TimeoutError(f"{topic}: no message for {SILENT_S:.0f} s at offset {position} of {high}")
+                    raise TimeoutError(f"{self.name}: no message for {SILENT_S:.0f} s at offset {position} of {stop}")
                 if record.error():
                     stop_if_refused(record.error())
                     raise KafkaException(record.error())
+                if record.offset() >= stop:  # Kafka has deleted the rest of this piece since the first look
+                    position = stop
+                    break
                 position = record.offset() + 1
-                received = record.timestamp()[1] / 1000
-                if not start <= received < end:
-                    continue
                 try:
                     message = json.loads(record.value())
-                    validate_message(topic, message)
+                    validate_message(self.name, message)
                 except (ValueError, TypeError, MessageSchemaError):
-                    invalid += 1
+                    self.invalid += 1
                     continue
-                found.append(sensor_signals.Received(received, message))
+                found.append(sensor_signals.Received(record.timestamp()[1] / 1000, message))
+            self._left[partition] = position, end
+        return found
+
+
+def collect(day: str, rig: Rig, cfg: HardCaseConfig, store: ObjectStore, make_consumer: Callable[[], Any], since: float | None = None) -> dict:
+    """``since``: what Kafka got earlier (epoch seconds) is in the store already.
+
+    Only ``PIECE_S`` of the day and ``MARGIN_S`` on both sides are in memory, with the same result as the whole day at once: a
+    picture needs the pictures next to it and a scan that came at most ``MARGIN_S`` earlier or later."""
+    import pandas as pd
+
+    first = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC)
+    start, last = first.timestamp(), (first + timedelta(days=1)).timestamp()
+    stored = sensor_signals.load(store, day)
+    if since is not None and stored is not None:
+        start = min(max(start, since), last)
+    pictures, scans, new, count = [], [], [], 0
+    consumer = make_consumer()
+    try:
+        topics = [Topic(consumer, TOPICS[t], start - MARGIN_S, last + MARGIN_S) for t in ("inference", "lidar_objects")]
+        while start < last:
+            end = min(start + PIECE_S, last)
+            for kept, topic in zip((pictures, scans), topics, strict=True):
+                kept += topic.until(end + MARGIN_S)
+            count += sum(start <= s.at < end for s in scans)
+            if any(start <= p.at < end for p in pictures):
+                new.append(sensor_signals.signals(pictures, scans, rig, cfg, (start, end)))
+            pictures, scans = ([m for m in kept if m.at >= end - MARGIN_S] for kept in (pictures, scans))
+            start = end
     finally:
         consumer.close()
-    if invalid:
-        logger.warning("%s: %d messages break their contract and are left out", topic, invalid)
-    return found
-
-
-def collect(day: str, rig: Rig, cfg: HardCaseConfig, store: ObjectStore, make_consumer: Callable[[], Any]) -> dict:
-    pictures, scans = (read_day(TOPICS[t], day, make_consumer) for t in ("inference", "lidar_objects"))
-    if not pictures:
+    for topic in topics:
+        if topic.invalid:
+            logger.warning("%s: %d messages break their contract and are left out", topic.name, topic.invalid)
+    table = sensor_signals.merge(stored, pd.concat(new)) if new else stored
+    if table is None:
         raise NoPictures(f"no camera boxes of {day} in Kafka")
-    table = sensor_signals.merge(sensor_signals.load(store, day), sensor_signals.signals(pictures, scans, rig, cfg))
     if without := int(table["unseen"].isna().sum()):
         logger.warning("%d of %d pictures have no scan of the same moment: their camera_lidar signal is unknown", without, len(table))
-    return {"key": sensor_signals.store_signals(store, day, table), "pictures": len(table), "scans": len(scans),
+    key = sensor_signals.store_signals(store, day, table) if new else sensor_signals.key_of(day)
+    return {"key": key, "pictures": len(table), "scans": count, "newest": float(table["received"].max()),
             "with_scan": int(table["unseen"].notna().sum()), "unseen": int(table["unseen"].sum()), "broken": int(table["broken"].sum())}
+
+
+class Collector:
+    """Collects a day, and later only what came after the last time. The first look at a day reads all of it."""
+
+    def __init__(self, *args: Any, clock: Callable[[], float] = time.time) -> None:
+        self._args, self._clock = args, clock  # of ``collect``, without the day
+        self._read: dict[str, float] = {}  # day -> up to when it was read
+
+    def __call__(self, day: str) -> dict:
+        now, before = self._clock(), self._read.get(day)
+        # the newest rows of the last reading may still get a scan or a picture that follows
+        result = collect(day, *self._args, since=None if before is None else before - MARGIN_S)
+        # The times in Kafka come from the clock of the vehicle: if it is slow, what follows is older than ``now``.
+        self._read[day] = min(now, result["newest"])
+        return result
 
 
 def keep_collecting(every_s: float, collect_day: Callable[[str], dict], now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -108,7 +172,8 @@ def keep_collecting(every_s: float, collect_day: Callable[[str], dict], now: Cal
     metrics.interval.set(every_s)
     finished: set[date] = set()  # days that were read after their end
     while True:
-        today, failed = now().date(), False
+        at, failed = now(), False
+        today = at.date()
         for day in (today - timedelta(days=2), today - timedelta(days=1), today):  # Kafka has nothing complete from before
             if day in finished:
                 continue
@@ -125,7 +190,7 @@ def keep_collecting(every_s: float, collect_day: Callable[[str], dict], now: Cal
                 logger.error("%s was not collected: %s", day, e)
                 failed = True
                 continue
-            if day != today:
+            if (at - timedelta(seconds=MARGIN_S)).date() > day:  # before that its last pictures may still get a scan
                 finished.add(day)
         metrics.rounds.labels(status="failed" if failed else "ok").inc()
         if not failed:
@@ -152,7 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         from confluent_kafka import Consumer
 
         # no group is joined and no offset is kept; the client only wants a name
-        return Consumer({"bootstrap.servers": args.bootstrap, "group.id": "apcl-sensor-signals", "enable.auto.commit": False}
+        return Consumer({"bootstrap.servers": args.bootstrap, "group.id": "apcl-sensor-signals", "enable.auto.commit": False,
+                         "auto.offset.reset": "earliest"}
                         | kafka_login("viewer", args.bootstrap))
 
     try:
@@ -164,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 from prometheus_client import start_http_server
 
                 start_http_server(args.metrics_port, addr="127.0.0.1", registry=metrics.registry)
-            keep_collecting(args.every * 60, lambda day: collect(day, rig, cfg, store, make_consumer), metrics=metrics)
+            keep_collecting(args.every * 60, Collector(rig, cfg, store, make_consumer), metrics=metrics)
         result = collect(args.dt, rig, cfg, store, make_consumer)
     except Exception as e:  # noqa: BLE001 - Kafka, the store or the files; one line is enough for the person who runs it
         print(f"error: {e}", file=sys.stderr)
