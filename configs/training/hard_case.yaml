@@ -1,9 +1,9 @@
 # Hard-case selection from the inference logs (src/platform/training/hard_cases.py). No ground truth is used.
 # These are starting values, not tuned ones: tune them with the results of a human review and log them to MLflow.
-weights:  # a signal without data is left out of the average, it does not count as "easy"
-  confidence: 1.0       # detections close to the decision threshold (the logs have no confidences yet)
-  fragmentation: 0.0    # broken tracks: no source, and on KITTI they do not show missed objects (experiments/hard-case-signals)
-  camera_lidar: 0.0     # camera and LiDAR disagree: shows missed objects there, but the fusion does not report it yet
+weights:  # the score that a signal reaches alone, 0 to 1; one without data is left out, it does not count as "easy"
+  confidence: 0.3       # detections close to the decision threshold; so common that alone they must not select a picture
+  fragmentation: 0.0    # broken tracks; measured, but on KITTI they do not show missed objects (experiments/hard-case-signals)
+  camera_lidar: 1.0     # LiDAR objects that the camera does not see; on KITTI these pictures have three times as many missed persons
   anomaly: 1.0          # image darker, brighter or less sharp than the reference window
   vlm: 1.0              # hazard or out-of-distribution flag of the VLM
 
@@ -14,6 +14,11 @@ confidence:
 anomaly:
   brightness_factor: 2.0  # half or double the reference brightness gives the full signal
   sharpness_factor: 4.0   # a quarter of the reference sharpness gives the full signal
+
+camera_lidar:  # confidence, fragmentation and this come from scripts/collect_sensor_signals.py
+  min_lidar: 0.45    # score from which a LiDAR object counts, as in the live fusion
+  min_overlap: 0.3   # IoU in the picture
+  unseen_full: 4     # so many objects without a camera box give the full signal
 
 selection:
   score_threshold: 0.5

@@ -1,7 +1,7 @@
 """Find hard frames in the inference logs, without ground truth.
 
-Each frame gets a score in [0, 1]: the weighted mean of the signals that have data. A missing signal (no VLM, no stored
-confidences) is left out of the mean; it never counts as "easy". Frames above the threshold are kept only when several
+Each frame gets a score in [0, 1] from the signals that have data. One strong signal is enough, and a weak one never lowers the
+score. A missing signal (no VLM, no stored confidences) is left out; it never counts as "easy". Frames above the threshold are kept only when several
 follow each other, then thinned, because neighbouring video frames are almost the same image.
 
 Production has no labels, so nothing here may take a label as input (a test checks the signatures).
@@ -33,23 +33,28 @@ class HardCaseConfig:
     score_threshold: float
     min_consecutive: int
     stride: int
+    min_lidar: float
+    min_overlap: float
+    unseen_full: int
 
     def __post_init__(self) -> None:
         if set(self.weights) != set(SIGNALS):
             raise ValueError(f"weights must name exactly {SIGNALS}, got {sorted(self.weights)}")
-        if any(w < 0 for w in self.weights.values()) or not any(self.weights.values()):
-            raise ValueError("weights must be >= 0 and not all 0")
+        if any(not 0 <= w <= 1 for w in self.weights.values()) or not any(self.weights.values()):
+            raise ValueError("weights must be between 0 and 1 and not all 0")
         if self.brightness_factor <= 1 or self.sharpness_factor <= 1:
             raise ValueError("anomaly factors must be > 1")
         if self.band_width <= 0 or not 0 < self.score_threshold <= 1:
             raise ValueError("band_width must be > 0 and score_threshold in (0, 1]")
         if self.min_consecutive < 1 or self.stride < 1:
             raise ValueError("min_consecutive and stride must be >= 1")
+        if not (0 < self.min_lidar < 1 and 0 < self.min_overlap < 1) or self.unseen_full < 1:
+            raise ValueError("min_lidar and min_overlap must be between 0 and 1, unseen_full >= 1")
 
     @classmethod
     def load(cls, path: str | Path) -> HardCaseConfig:
         raw = yaml.safe_load(Path(path).read_text())
-        return cls(weights=raw["weights"], **raw["confidence"], **raw["anomaly"], **raw["selection"])
+        return cls(weights=raw["weights"], **raw["confidence"], **raw["anomaly"], **raw["camera_lidar"], **raw["selection"])
 
 
 @dataclass(frozen=True)
@@ -102,16 +107,26 @@ def vlm_signal(hazard: Any, ood: Any) -> float | None:
     return float(any(flags)) if flags else None
 
 
+def camera_lidar_signal(unseen: float | None, cfg: HardCaseConfig) -> float | None:
+    """``unseen``: LiDAR objects in the picture without a camera box."""
+    return min(1.0, unseen / cfg.unseen_full) if _known(unseen) else None
+
+
+def fragmentation_signal(broken: float | None) -> float | None:
+    """``broken``: objects that the camera found just before and just after this picture, but not in it."""
+    return float(broken > 0) if _known(broken) else None
+
+
 def compute_unlabeled_hard_case_score(signals: Mapping[str, float | None], cfg: HardCaseConfig) -> float | None:
-    """Weighted mean of the available signals; None when no weighted signal has data."""
+    """1 minus the product of (1 - weight * signal): a weight is the score that its signal reaches alone. None when no weighted
+    signal has data. A mean would hide a very dark picture behind signals that see nothing wrong."""
     unknown = set(signals) - set(SIGNALS)
     if unknown:
         raise ValueError(f"unknown signals: {sorted(unknown)}")
     available = {k: v for k, v in signals.items() if v is not None and cfg.weights[k] > 0}
     if not available:
         return None
-    total = sum(cfg.weights[k] for k in available)
-    return sum(cfg.weights[k] * v for k, v in available.items()) / total
+    return 1 - math.prod(1 - cfg.weights[k] * v for k, v in available.items())
 
 
 def usable(logs: pd.DataFrame) -> pd.DataFrame:
@@ -128,17 +143,18 @@ def reference_of(logs: pd.DataFrame) -> Reference:
 def score_logs(logs: pd.DataFrame, ref: Reference, cfg: HardCaseConfig) -> pd.DataFrame:
     """The successful requests with a ``score`` column (NaN: nothing to judge the frame by) and one column per signal."""
     out = usable(logs).copy()
-    confidences = out["confidences"] if "confidences" in out else [None] * len(out)
+    # from sensor_signals.attach; logs of a day without them have none of the three
+    confidences, broken, unseen = (out[c] if c in out else [None] * len(out) for c in ("confidences", "broken", "unseen"))
     signals = [
         {
             "confidence": confidence_signal(conf, cfg),
-            "fragmentation": None,
-            "camera_lidar": None,
+            "fragmentation": fragmentation_signal(gaps),
+            "camera_lidar": camera_lidar_signal(alone, cfg),
             "anomaly": anomaly_signal(brightness, blur, ref, cfg),
             "vlm": vlm_signal(hazard, ood),
         }
-        for conf, brightness, blur, hazard, ood in zip(
-            confidences, out["brightness"], out["blur_score"], out["vlm_hazard"], out["vlm_ood"], strict=True
+        for conf, gaps, alone, brightness, blur, hazard, ood in zip(
+            confidences, broken, unseen, out["brightness"], out["blur_score"], out["vlm_hazard"], out["vlm_ood"], strict=True
         )
     ]
     for name in SIGNALS:

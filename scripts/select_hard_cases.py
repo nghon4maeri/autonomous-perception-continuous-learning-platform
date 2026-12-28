@@ -5,6 +5,8 @@
     python scripts/select_hard_cases.py --dt 2026-12-24 --reference-run <run prefix> --current-run <run prefix> \\
         --matches datasets/metadata/kitti_tracking_object_overlap.json --label-source dataset_gt --allow-dataset-gt
 
+Run scripts/collect_sensor_signals.py for the day first: without it only the brightness, the sharpness and the VLM count.
+
 A run prefix is the start of the request ids of one replay. The last output line is JSON with the MLflow run id and the
 sha256 of the manifest, the two values that ``train_detection.py --flywheel-run --flywheel-sha256`` needs.
 
@@ -37,8 +39,14 @@ from src.platform.tracking.mlflow_helpers import (  # noqa: E402
     resolve_tracking_uri,
     start_apcl_run,
 )
-from src.platform.training import flywheel  # noqa: E402
-from src.platform.training.hard_cases import HardCaseConfig, reference_of, score_logs, select_frames  # noqa: E402
+from src.platform.training import flywheel, sensor_signals  # noqa: E402
+from src.platform.training.hard_cases import (  # noqa: E402
+    SIGNALS,
+    HardCaseConfig,
+    reference_of,
+    score_logs,
+    select_frames,
+)
 
 EXPERIMENT = "apcl/track-c/kitti-retraining"
 CONFIG = REPO_ROOT / "configs" / "training" / "hard_case.yaml"
@@ -84,6 +92,7 @@ def select(args: argparse.Namespace, logs: pd.DataFrame, kitti_root: Path) -> tu
             "frames_without_signal": int(scored["score"].isna().sum()),
             "frames_over_threshold": int((scored["score"] >= cfg.score_threshold).sum()),
             "frames_selected": len(frames),
+            **{f"frames_with_{name}": int(scored[f"signal_{name}"].notna().sum()) for name in SIGNALS},
         })
         try:
             flywheel.check_replayed_frames(current, resolve_dataset_root("kitti_tracking", args.tracking_root))
@@ -125,7 +134,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def run(args: argparse.Namespace) -> tuple[str, str]:
     """Read the logs of the day and select. -> (MLflow run id, sha256 of the manifest)"""
     kitti_root = resolve_dataset_root("kitti", args.kitti_root)
-    logs = read_logs(S3ObjectStore(BUCKETS["silver"], get_client("trainer")), f"{PREFIX}/dt={args.dt}")
+    store = S3ObjectStore(BUCKETS["silver"], get_client("trainer"))
+    logs = sensor_signals.attach(read_logs(store, f"{PREFIX}/dt={args.dt}"), sensor_signals.load(store, args.dt))
     return select(args, logs, kitti_root)
 
 

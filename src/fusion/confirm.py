@@ -61,7 +61,7 @@ def confirm(
             if obj.confidence >= check.min_lidar:
                 kept.append(obj)
             continue
-        same = [b.confidence for b in boxes if b.class_name == obj.class_name and _iou(place, b.bbox) >= check.min_overlap]
+        same = [b.confidence for b in boxes if b.class_name == obj.class_name and iou(place, b.bbox) >= check.min_overlap]
         value = check.bias + check.lidar_weight * _logit(obj.confidence)
         if same:
             value += check.seen_weight + check.camera_weight * _logit(max(same))
@@ -69,6 +69,17 @@ def confirm(
         if probability >= check.min_both:
             kept.append(replace(obj, confidence=probability))
     return kept
+
+
+def unseen(
+    objects: Sequence[Detection3D], boxes: Sequence[Detection], camera: Camera, min_lidar: float, min_overlap: float
+) -> list[Detection3D]:
+    """The LiDAR objects (ego frame) inside the picture over which the camera has no box of their class."""
+    return [
+        obj for obj in objects
+        if obj.confidence >= min_lidar and (place := in_picture(obj, camera)) is not None
+        and not any(b.class_name == obj.class_name and iou(place, b.bbox) >= min_overlap for b in boxes)
+    ]
 
 
 def in_picture(obj: Detection3D, camera: Camera) -> tuple[float, float, float, float] | None:
@@ -91,7 +102,7 @@ def _logit(p: float) -> float:
     return math.log(p / (1 - p))
 
 
-def _iou(a: Sequence[float], b: Sequence[float]) -> float:
+def iou(a: Sequence[float], b: Sequence[float]) -> float:
     width, height = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
     if width <= 0 or height <= 0:
         return 0.0

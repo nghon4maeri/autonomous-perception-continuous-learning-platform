@@ -89,3 +89,29 @@ def test_normal_traffic_gives_no_manifest(env):
 def test_unknown_run_is_an_error(env):
     with pytest.raises(ValueError, match="no logs"):
         _select(env, _rows("ref", 100.0))
+
+
+def test_signals_of_the_day_reach_the_selection(env, monkeypatch):
+    """Pictures with normal light are selected because the LiDAR sees what the camera does not."""
+    from src.platform.monitoring.log_monitor_service import LocalObjectStore
+    from src.platform.training import sensor_signals
+
+    logs = pd.DataFrame([r | {"timestamp": 1000.0 * k + i} for k, run in enumerate(("ref", "cur")) for i, r in enumerate(_rows(run, 100.0))])
+    store = LocalObjectStore(env / "silver")
+    monkeypatch.setattr(sel, "S3ObjectStore", lambda *a: store)
+    monkeypatch.setattr(sel, "get_client", lambda *a: None)
+    monkeypatch.setattr(sel, "read_logs", lambda *a: logs)
+    args = sel.parse_args([
+        "--dt", "2026-12-24", "--reference-run", "ref", "--current-run", "cur", "--matches", str(env / "matches.json"), "--tracking-root", "/t",
+        "--kitti-root", str(env / "kitti"), "--label-source", "dataset_gt", "--allow-dataset-gt",
+    ])
+    with pytest.raises(ValueError):  # a day that nobody collected: nothing is hard about these pictures
+        sel.run(args)
+    assert _last_run().data.metrics["frames_with_camera_lidar"] == 0
+    current = logs[logs["request_id"].str.startswith("cur")]
+    sensor_signals.store_signals(store, "2026-12-24", pd.DataFrame({
+        "sequence_id": current["sequence_id"], "frame_id": current["frame_id"], "received": current["timestamp"] + 0.1,
+        "confidences": [[0.9]] * 10, "broken": pd.array([None] * 10, "Int64"), "unseen": pd.array([3] * 10, "Int64")}))
+    sel.run(args)
+    metrics = _last_run().data.metrics
+    assert metrics["frames_with_camera_lidar"] == 10 and metrics["frames_with_fragmentation"] == 0 and metrics["frames_in_manifest"] == 1

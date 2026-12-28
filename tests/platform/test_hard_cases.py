@@ -32,7 +32,18 @@ def test_no_function_takes_ground_truth():
 def test_missing_signal_is_left_out_not_counted_as_easy():
     only = hc.compute_unlabeled_hard_case_score({"anomaly": 0.8, "vlm": None}, CFG)
     both = hc.compute_unlabeled_hard_case_score({"anomaly": 0.8, "vlm": 0.0}, CFG)
-    assert only == pytest.approx(0.8) and both == pytest.approx(0.4)
+    assert only == pytest.approx(0.8) and both == pytest.approx(0.8)
+
+
+def test_one_strong_signal_is_enough_and_a_common_weak_one_is_not():
+    """With a mean, a black picture or four objects that only the LiDAR sees would stay below the threshold."""
+    calm = {"confidence": 0.0, "camera_lidar": 0.0, "anomaly": 0.0, "vlm": 0.0}
+    for name in ("camera_lidar", "anomaly", "vlm"):
+        assert hc.compute_unlabeled_hard_case_score(calm | {name: 1.0}, CFG) == 1.0
+    assert hc.compute_unlabeled_hard_case_score(calm | {"confidence": 1.0}, CFG) < CFG.score_threshold
+    quiet = _logs(1.0, confidences=[], broken=0.0)
+    assert hc.select_frames(hc.score_logs(quiet.assign(unseen=0.0), REF, CFG), CFG) == []
+    assert [f.frame_id for f in hc.select_frames(hc.score_logs(quiet.assign(unseen=2.0), REF, CFG), CFG)] == ["000000", "000005"]
 
 
 def test_nothing_known_gives_no_score():
