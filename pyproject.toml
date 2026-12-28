@@ -80,6 +80,7 @@ include = ["src*", "datasets*"]
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["experiments/notebooks"]  # copies of what ran on Kaggle and Colab; they stay as they are
 target-version = "py312"
 
 [tool.ruff.lint]

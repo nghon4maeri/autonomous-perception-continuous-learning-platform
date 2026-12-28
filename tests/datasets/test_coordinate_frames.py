@@ -160,6 +160,54 @@ class TestCarlaAdapterSafety:
         assert ann.bbox_3d is None
         assert ann.tracking_id == "9"
 
+    def test_converted_scan_is_lidar_and_passes(self):
+        import os
+
+        import numpy as np
+
+        from datasets.adapters.carla.adapter import CARLAAdapter
+        from datasets.adapters.carla.lidar import convert_run
+        from datasets.adapters.kitti.lidar import load_kitti_bin
+        from scripts.convert_carla_lidar import main
+
+        root = Path(tempfile.mkdtemp())
+        run = root / "town01" / "run_001"
+        for name in ("rgb", "lidar"):
+            (run / name).mkdir(parents=True)
+        (run / "rgb" / "00000000.png").write_bytes(b"")
+        (run / "metadata.json").write_text(json.dumps({"lidar_position": [0.5, 0.3, 1.9]}))
+        raw = run / "lidar" / "00000000.bin"
+        points = np.array([[10, 3, -1, 0.5], [5, -2, 0, 0.1]], dtype="<f4")
+        raw.write_bytes(points.tobytes())
+
+        assert main(["--root", str(root)]) == 0
+        lidar = next(CARLAAdapter(root, split="train").iter_frames("town01/run_001")).lidar
+        frame = next(CARLAAdapter(root, split="train").iter_frames("town01/run_001"))
+        assert validate_sensor_frame(frame) == []
+        assert lidar.coordinate_frame == CoordinateFrame.LIDAR
+        assert [row[3] for row in lidar.extrinsic_matrix] == [0.5, 0.3, 1.9, 1.0]
+        assert load_kitti_bin(lidar.point_cloud_uri) == pytest.approx(points * [1, -1, 1, 1])
+        assert raw.read_bytes() == points.tobytes()  # the recording is never changed
+        assert convert_run(run) == 0
+
+        # copied by hand, still left-handed: not taken for a converted one
+        (run / "lidar_ros" / raw.name).write_bytes(raw.read_bytes())
+        assert next(CARLAAdapter(root, split="train").iter_frames("town01/run_001")).lidar.coordinate_frame == CoordinateFrame.CARLA_WORLD
+        assert convert_run(run) == 1
+
+        # recorded again: the old copy does not belong to it any more
+        raw.write_bytes(points[:1].tobytes())
+        assert next(CARLAAdapter(root, split="train").iter_frames("town01/run_001")).lidar.coordinate_frame == CoordinateFrame.CARLA_WORLD
+        assert convert_run(run) == 1
+        os.utime(raw, (2e9, 2e9))
+        assert next(CARLAAdapter(root, split="train").iter_frames("town01/run_001")).lidar.coordinate_frame == CoordinateFrame.CARLA_WORLD
+
+    def test_broken_scan_is_refused(self):
+        from datasets.adapters.carla.lidar import to_right_handed
+
+        with pytest.raises(ValueError, match="whole number of points"):
+            to_right_handed(b"\x00" * 17)
+
     def test_unconverted_carla_lidar_blocked_from_silver(self):
         # CARLA point clouds are still left-handed → must not pass as a normal "lidar" frame
         frame = self._seq([], with_lidar=True)

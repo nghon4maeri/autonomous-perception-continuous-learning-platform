@@ -15,7 +15,9 @@ Expected output directory layout (produced by APCL CARLA collection scripts):
         semantic_seg/
           {frame:08d}.png
         lidar/
-          {frame:08d}.bin    # same format as KITTI (float32 N×4)
+          {frame:08d}.bin    # same format as KITTI (float32 N×4), but left-handed (Y right)
+        lidar_ros/
+          {frame:08d}.bin    # right-handed copy, written by scripts/convert_carla_lidar.py
         radar/
           {frame:08d}.json
         imu/
@@ -50,6 +52,7 @@ from ..schema import (
 )
 from ..transforms import carla_to_ros_bbox, carla_to_ros_pose
 from ..uri import to_file_uri
+from .lidar import converted_scan
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,14 @@ CARLA_CLASSES = [
     "Vehicle", "Walker", "TrafficLight", "TrafficSign",
     "Static", "Dynamic", "Other",
 ]
+
+
+def _lidar_to_ego(metadata: dict) -> list[list[float]] | None:
+    """4x4, lidar -> ego, both right-handed (X forward, Y left, Z up). The recorder mounts the sensor without turning it."""
+    if "lidar_position" not in metadata:
+        return None
+    x, y, z = metadata["lidar_position"]
+    return [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z], [0.0, 0.0, 0.0, 1.0]]
 
 
 class CARLAAdapter(DatasetAdapter):
@@ -132,16 +143,18 @@ class CARLAAdapter(DatasetAdapter):
             )
 
             # LiDAR
-            # CARLA LiDAR point clouds are still left-handed Unreal data (Y=right); this
-            # adapter does not load/flip points. Tag them CARLA_WORLD (= "unconverted Unreal
-            # data", ingestion-only) so validate_sensor_frame() blocks them from Silver/fusion
-            # until a loader applies y -> -y and re-tags them LIDAR.
+            # The recorded scan is left-handed Unreal data (Y=right): it is tagged CARLA_WORLD (ingestion only),
+            # so validate_sensor_frame() keeps it out of Silver and fusion. Only a converted copy is LIDAR.
             bin_path = lidar_dir / f"{frame_id}.bin"
-            lidar = LiDARData(
-                point_cloud_uri=to_file_uri(bin_path),
-                point_cloud_format="kitti_bin",
-                coordinate_frame=CoordinateFrame.CARLA_WORLD,
-            ) if bin_path.exists() else None
+            lidar = None
+            if bin_path.exists():
+                converted = converted_scan(bin_path)
+                lidar = LiDARData(
+                    point_cloud_uri=to_file_uri(converted or bin_path),
+                    point_cloud_format="kitti_bin",
+                    coordinate_frame=CoordinateFrame.CARLA_WORLD if converted is None else CoordinateFrame.LIDAR,
+                    extrinsic_matrix=None if converted is None else _lidar_to_ego(metadata),
+                )
 
             # IMU
             imu = None

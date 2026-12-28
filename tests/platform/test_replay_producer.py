@@ -15,6 +15,7 @@ from tests.helpers import (
     FakeClock,
     make_frame,
     make_invalid_frame,
+    write_bin,
     write_carla_run,
     write_kitti_tracking_seq,
 )
@@ -268,6 +269,20 @@ class TestMessages:
             schemas.validate_message("apcl.sensor.lidar", e[3])
             assert e[3]["object_uri"].endswith(".bin")
             assert e[3]["coordinate_frame"] == "lidar"
+
+    def test_carla_lidar_is_published_only_after_its_conversion(self, rp, tmp_path):
+        from datasets.adapters.carla.adapter import CARLAAdapter
+        from datasets.adapters.carla.lidar import convert_run
+
+        sequence = write_carla_run(tmp_path, "town01", "run_001", n_frames=1)
+        write_bin(tmp_path / sequence / "lidar" / "00000000.bin")
+        for converted in (False, True):
+            if converted:
+                convert_run(tmp_path / sequence)
+            r, prod, _, _ = _replayer(rp, CARLAAdapter(tmp_path, split="train"))
+            r.replay_sequence(sequence)
+            assert [e[3]["coordinate_frame"] for e in prod.of("lidar")] == (["lidar"] if converted else [])
+            assert len(prod.of("camera")) == 1
 
     def test_no_lidar_message_when_bin_missing_and_frame_not_dropped(self, rp, tmp_path):
         frames = _seq(tmp_path, n=2, lidar=True, lidar_file_exists=False)

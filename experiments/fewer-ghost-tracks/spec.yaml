@@ -1,0 +1,52 @@
+# Fewer tracked objects that do not exist. Written before any variant was tried; results are added below.
+experiment:
+  name: fewer-ghost-tracks
+  hypothesis: >-
+    The tracker counts how often an object was seen and ignores the confidence of the boxes. False boxes have lower confidences,
+    so a track that must collect confidence before it is reported (CBMOT, arXiv 2107.04327) shows fewer ghosts. A false box that
+    takes over the track of a car that has just left the view mostly points in another direction, so a check of the heading
+    stops some of the takeovers.
+  dataset: kitti
+  split: "tracking drives, official training split: 17 train drives (choice), 4 val drives (one check at the end)"
+  input: >-
+    Labels with errors like those of the LiDAR model 0abf91d28b52404191becc53679daf9d, measured on KITTI object val (3769 scans,
+    score from 0.45): misses by class and distance, confidences, noise of the box, and its false boxes at their places. Misses
+    last (a missed object is missed again in the next scan with probability 0.6 or its miss rate, whichever is higher), and 60 % of the
+    false boxes stay at their place relative to the vehicle in the next scan.
+  real_check: "drive 0004, the only one with scans on this machine: boxes of the real LiDAR and camera models"
+  measures:
+    ghost: "reported track in a scan with no labelled object (any class, DontCare left out) within 2 m"
+    lost: "labelled car, person or cyclist up to 50 m without a reported track within 2 m, from its 5th scan on"
+    takeover: "a reported track that was at one object and in a later scan is at none or at another one"
+  variants:
+    hits: "4 or 5 scans before a track is reported (now 3)"
+    score: "reported when 1 - prod(1 - confidence), multiplied by 0.8 in each scan without it, is >= 0.95, 0.98, 0.99, 0.995 (and 3 scans)"
+    heading: "a box whose axis differs from the track by more than 30 or 45 degrees is no partner (cars)"
+    unseen: "a track that missed 2 scans is not reported until it is seen again"
+    second_round: >-
+      Added after the first round on the train drives, where no variant met the rule: "score" hides good objects after a single
+      miss. Now the sum of the confidences (evidence) only decides about the weak tracks: a track with evidence below 3, 4, 5, 6 or 8
+      is not reported while it has missed 1 or 2 scans; and with or without 2.0 as the evidence needed for the first report.
+  rule:
+    choice_on_train: "fewest ghosts among the variants that lose at most 0.5 % more labelled objects of every class (relative to the objects)"
+    accept_on_val: "at least 20 % fewer ghosts, at most 0.5 % of the objects of any class lost in addition, not more takeovers; the same directions on drive 0004"
+  seed: "drive number"
+  mlflow_experiment: apcl/track-b/kitti-fusion-tracking
+  limitations:
+    - the errors are drawn at random; how long real false boxes last was assumed, not measured
+    - the simulated scenarios of the gate are not used for any choice
+  results:   # run ee75b16d8ca74bdf87bc03289a3b5d88, split hash 2fc194dfc1fc555c; ghosts, then the share of objects lost in addition (car, person, cyclist)
+    now: "9115 ghosts in 28.2 % of the reported tracks on train, 292 (25.5 %) on drive 0004"
+    train:
+      hits4: "6235; +2.73 %, +3.87 %, +2.88 %"
+      score0.95: "1324; +18.4 %, +37.5 %, +31.3 %"
+      heading30: "9122; no change"
+      unseen2: "3531; +8.0 %, +9.0 %, +13.3 %"
+      birth2: "6396; +0.51 %, +2.92 %, +1.01 %"
+      weak3_missed2: "6287; +0.75 %, +2.22 %, +1.01 %   # the mildest of the second round"
+    val: "not looked at, because no variant met the rule on train"
+  conclusion: >-
+    Rejected, the tracker stays as it is. Every variant that removes at least 20 % of the ghosts loses more than 2 % of the persons,
+    because true persons have confidences close to those of false boxes (median 0.68 against 0.52). The heading does not tell the two
+    apart. What could: the camera in its view (persons are already checked that way) and a better LiDAR model.
+  status: negative

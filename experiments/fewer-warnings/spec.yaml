@@ -1,0 +1,38 @@
+# Fewer needless warnings of the collision risk. Written before any variant was tried; results are added below.
+experiment:
+  name: fewer-warnings
+  hypothesis: >-
+    On the train drives 363 of 493 false warnings (a first count, before the script of the variants, which counts 498) come from
+    parked objects about 28 m ahead, and half of the warned tracks are
+    warned for 3 scenes or fewer. Three causes can be treated: the ego vehicle is taken to keep its speed although it brakes,
+    a warning needs only one scene, and a warning is given although gentle braking would be enough.
+  dataset: kitti
+  split: "tracking drives, official training split: 17 train drives (choice), 4 val drives (one check at the end)"
+  input: labels with noise (0.1 m, 0.05 rad), real motion of the vehicle; no detector
+  false_warning: "level warning or danger, and the real gap stays >= 1 m for the next 5 s (whole 5 s known)"
+  true_warning: "level warning or danger, and the real gap falls below 0.5 m within 5 s"
+  variants:
+    braking: "the ego vehicle goes on with its braking of the last 0.5 s, which fades (1, 2, 4 s)"
+    repeated: "the level must hold for 2 or 3 scenes in a row"
+    needed_braking: "no warning below 0.5, 0.75 or 1.0 m/s2 of needed braking"
+  only_warnings: "danger is never changed by a variant"
+  rule:
+    choice_on_train: "fewest false among the variants that lose at most 1 true one and no near object as a whole"
+    accept_on_val: "at least 20 % fewer false, at most 2 % fewer true, every near object still warned, at most 0.2 s later"
+  seed: "drive number"
+  mlflow_experiment: apcl/track-b/kitti-collision-risk
+  limitations:
+    - KITTI has no collision; near passes at low speed stand in for danger, and the train drives have only a few
+    - the val drives were counted before (585e619), but no variant here was seen on them
+    - a driver who brakes because of the object makes a right warning count as false
+  results:   # [false, true]; run 7be6ed191ffb401ba1ef0cf522688106, split hash 4b77e6556646e075 (val drives)
+    train: {now: [498, 33], braking_1s: [415, 29], braking_2s: [400, 28], braking_4s: [385, 28], needed_0.5: [449, 33], needed_0.75: [399, 33],
+            needed_1.0: [308, 33], repeated_2: [363, 24], repeated_3: [290, 17]}   # braking and repeated together: true 13 to 20
+    chosen_on_train: needed_1.0
+    val: {now: [380, 136], needed_1.0: [62, 90]}
+    val_near_objects: "5 of 6 still warned, three of them 0.6 to 2.6 s later"
+  conclusion: >-
+    Rejected, the warning stays as it is. At walking speed almost no braking is needed, so the warning for persons within 0.5 m
+    went away together with the false ones; the train drives have no such case. Another try needs other drives: these val drives
+    have now been seen.
+  status: negative

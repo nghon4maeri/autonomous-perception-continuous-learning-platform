@@ -15,14 +15,19 @@ repository_url: "https://github.com/bdd100k/bdd100k"
 
 license:
   spdx_or_name: "BDD100K License"
-  url: "https://doc.bdd100k.com/license.html"
+  url: "http://bdd-data.berkeley.edu/download.html"
   commercial_use: false
   attribution_required: true
   notes: >
-    Copyright 2018 The Regents of the University of California. The licence on the
-    official download page (read on 2026-12-26) permits to use, copy, modify and
-    distribute the data for educational, research and not-for-profit purposes,
-    with its notice; commercial use only for members of BDD and BAIR Commons.
+    Copyright 2018 The Regents of the University of California. LICENSE.txt of the
+    official download (read on 2026-12-28, the same text as on the download page)
+    permits to use, copy, modify and distribute the software and its documentation
+    for educational, research and not-for-profit purposes, without fee and without
+    a signed agreement. Commercial use only for members of BDD and BAIR Commons and
+    their affiliates; others ask the Office of Technology Licensing of UC Berkeley.
+    The copyright notice and the paragraphs on permission, liability and warranty
+    must appear in all copies, modifications and distributions. No warranty.
+    The former licence page (doc.bdd100k.com/license.html) is gone.
     Cite Yu et al. (CVPR 2020).
 
 sensors:
