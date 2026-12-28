@@ -17,6 +17,7 @@ LEARNED = {"Car": "Car", "Van": "Car", "Pedestrian": "Pedestrian"}
 LIMITS = {"min_precision": 0.8, "min_covered": 0.8, "epochs": 50}
 QUALITY = {"Car": {"precision": 0.9, "recall": 0.8, "covered": 0.85}}
 LOG = [{"ref": f"tracking/training/0000/{i:06d}", "score": s} for i, s in enumerate((0.2, 0.9, 0.5))]
+LOG[1]["signals"] = {"camera_lidar": 0.9}
 ARTIFACTS = {
     ("gate-1", "gate.json"): {"decision": "rejected", "reasons": ["CARLA scenario: not_run"], "pairs": [], "interval_pp": None, "split": "val"},
     ("teacher-1", "teacher.json"): {"model": "yolo11l", "quality": QUALITY},
@@ -208,6 +209,7 @@ def test_a_weak_teacher_is_not_usable():
 def test_the_log_queue_is_hardest_first(world):
     items = world.get("/api/queues/kitti_tracking/log").json()["items"]
     assert [i["index"] for i in items] == [1, 2, 0]
+    assert [i["signals"] for i in items] == [{"camera_lidar": 0.9}, {}, {}]  # sets of before have no signals
 
 
 def test_a_queue_comes_in_pages(world):

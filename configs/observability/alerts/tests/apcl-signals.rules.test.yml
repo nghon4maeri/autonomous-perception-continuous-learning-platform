@@ -1,0 +1,53 @@
+rule_files:
+  - ../apcl-signals.rules.yml
+evaluation_interval: 1m
+tests:
+  # its last success was at the start, then Kafka refuses it
+  - interval: 1m
+    input_series:
+      - series: 'apcl_signals_last_success_timestamp_seconds{job="signal-collector"}'
+        values: '0x120'
+      - series: 'apcl_signals_interval_seconds{job="signal-collector"}'
+        values: '900x120'
+      - series: 'up{job="signal-collector"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: SignalCollectorStopped
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SignalCollectorStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, service: signal-collector, job: signal-collector}
+            exp_annotations: {summary: 'The signals for the hard-case selection are not collected any more; Kafka keeps the LiDAR boxes for one day only'}
+  # it crashes in the first round again and again, after 45 minutes of the clock: neither part alone holds for 10 minutes
+  - interval: 1m
+    input_series:
+      - series: 'apcl_signals_last_success_timestamp_seconds{job="signal-collector"}'
+        values: '_x50 0 0 0 stale _ 0 0 0 stale _ 0 0 0 stale _ 0 0 0 stale _'
+      - series: 'apcl_signals_interval_seconds{job="signal-collector"}'
+        values: '_x50 900 900 900 stale _ 900 900 900 stale _ 900 900 900 stale _ 900 900 900 stale _'
+      - series: 'up{job="signal-collector"}'
+        values: '1x49 1 1 1 0 0 1 1 1 0 0 1 1 1 0 0 1 1 1 0 0'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: SignalCollectorStopped
+        exp_alerts: []
+      - eval_time: 66m
+        alertname: SignalCollectorStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, service: signal-collector, job: signal-collector}
+            exp_annotations: {summary: 'The signals for the hard-case selection are not collected any more; Kafka keeps the LiDAR boxes for one day only'}
+  - interval: 1m
+    input_series:
+      - series: 'up{job="signal-collector"}'
+        values: '1x5 0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SignalCollectorStopped
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: SignalCollectorStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, service: signal-collector, job: signal-collector}
+            exp_annotations: {summary: 'The signals for the hard-case selection are not collected any more; Kafka keeps the LiDAR boxes for one day only'}

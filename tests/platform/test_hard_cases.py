@@ -122,6 +122,12 @@ def test_frame_that_is_hard_in_two_runs_is_listed_once_with_its_highest_score():
     assert all(f.score == 1.0 and f.request_id.startswith("r2/") for f in got)
 
 
+def test_a_picked_frame_says_what_each_signal_gives_alone():
+    logs = _logs(1.0).assign(unseen=99, broken=0)
+    got = hc.select_frames(hc.score_logs(logs, REF, CFG), CFG)
+    assert got and all(f.signals == {"camera_lidar": CFG.weights["camera_lidar"]} for f in got)  # what saw nothing is left out
+
+
 def test_reference_ignores_failed_requests_and_refuses_empty_windows():
     logs = pd.concat([_logs(1.0), _logs(0.1, frames=range(50), status="error", run="r2")])
     assert hc.reference_of(logs) == REF

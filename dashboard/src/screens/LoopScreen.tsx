@@ -1,7 +1,7 @@
 import { ArrowRight, Check, X } from 'lucide-react'
 import { useApi, type Frame, type Overview, type QueuePage } from '../api'
 import { conditions } from '../gate'
-import { day, label, number, percent, signed, strategy } from '../format'
+import { day, label, mainReason, number, percent, signed, strategy } from '../format'
 import { t } from '../i18n'
 import { Camera } from '../parts/Camera'
 import { Fit, Loaded, Mark, Page, Panel, RunId, Section, Title } from '../parts/basics'
@@ -77,7 +77,7 @@ function Unusual() {
   if (!first || !frame.data) return null // an extra: the screen is complete without it
   const f = frame.data, say = t().loop
   return (
-    <Section className="max-lg:mb-8 lg:flex lg:min-h-[220px] lg:flex-col" title={say.unusual} note={say.unusualNote(number(first.score ?? 0, 2), f.sequence, f.frame)}
+    <Section className="max-lg:mb-8 lg:flex lg:min-h-[220px] lg:flex-col" title={say.unusual} note={say.unusualNote(number(first.score ?? 0, 2), f.sequence, f.frame, mainReason(first.signals))}
       aside={<a className="text-sm text-link hover:underline" href={link('frames', { sequence: f.sequence, frame: f.index })}>{say.openFrame}</a>}>
       <Fit ratio={f.width / f.height}><Camera frame={f} picture={first.picture} /></Fit>
     </Section>

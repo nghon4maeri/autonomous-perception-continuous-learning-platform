@@ -1,6 +1,6 @@
-import { useApi, type Gate } from '../api'
+import { useApi, type Gate, type Persons } from '../api'
 import { conditions } from '../gate'
-import { day, percent, signed } from '../format'
+import { day, number, percent, signed } from '../format'
 import { t } from '../i18n'
 import { IntervalChart } from '../parts/IntervalChart'
 import { Choice, Loaded, Mark, Page, Panel, RunId, Section, Table, Title } from '../parts/basics'
@@ -17,6 +17,25 @@ export function GateScreen({ query }: { query: URLSearchParams }) {
         }}
       </Loaded>
     </Page>
+  )
+}
+
+const ROW = 'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 border-b border-line px-4 py-2 text-sm last:border-0 sm:grid-cols-[150px_minmax(0,1fr)_96px]'
+
+/** Persons that the old model finds and the new one does not. Not a condition, so it has no mark. The share means nothing
+ *  without the last line: two trainings that differ only in their seed lose persons as well. */
+function Lost({ persons: { seeds, same_training: same } }: { persons: Persons }) {
+  const say = t().gate.persons
+  const found = Object.entries(seeds).map(([seed, p]) => t().gate.seed(seed, say.least(number(p.lost_at_least), percent(p.lost_at_least / (p.found_before || 1)))))
+  return (
+    <li className={ROW}>
+      <h3 className="font-medium">{say.name}</h3>
+      <span className="whitespace-nowrap text-ink-2 sm:order-last">{say.state}</span>
+      <div className="max-sm:col-span-2">
+        <p>{found.join(', ')}</p>
+        <p className="text-ink-2">{same ? say.usual(percent(same.lost_share_mean), percent(same.lost_share_max)) : say.noUsual}</p>
+      </div>
+    </li>
   )
 }
 
@@ -39,7 +58,7 @@ function One({ gate, gates }: { gate: Gate; gates: Gate[] }) {
           <Panel>
             <ul>
               {rows.map((r, i) => (
-                <li key={`${r.id}${i}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 border-b border-line px-4 py-2 text-sm last:border-0 sm:grid-cols-[150px_minmax(0,1fr)_96px]">
+                <li key={`${r.id}${i}`} className={ROW}>
                   <h3 className="font-medium">{say.names[r.id]}</h3>
                   <span className="whitespace-nowrap sm:order-last"><Mark kind={r.kind}>{say.states[r.kind]}</Mark></span>
                   <div className="max-sm:col-span-2">
@@ -48,6 +67,7 @@ function One({ gate, gates }: { gate: Gate; gates: Gate[] }) {
                   </div>
                 </li>
               ))}
+              {gate.persons && <Lost persons={gate.persons} />}
             </ul>
           </Panel>
         </Section>

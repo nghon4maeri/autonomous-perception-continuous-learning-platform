@@ -2,7 +2,7 @@ import { Dialog } from '@animate-ui/react/primitives/radix-ui/dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useApi, type Item, type Queue, type QueuePage } from '../api'
-import { colour, day, label, number, percent, strategy } from '../format'
+import { colour, day, label, mainReason, number, percent, strategy } from '../format'
 import { t } from '../i18n'
 import { BUTTON, Choice, Loaded, Mark, Panel, RunId } from '../parts/basics'
 import { go, link } from '../route'
@@ -237,12 +237,12 @@ function Shot({ item, boxes, stroke, lazy }: { item: Item; boxes: boolean; strok
 }
 
 function Tile({ item, number: n, by, boxes, onOpen }: { item: Item; number: number; by: Score | undefined; boxes: boolean; onOpen: () => void }) {
-  const why = by ? score(item, by) : ''
+  const why = by ? [score(item, by), mainReason(item.signals)].filter(Boolean).join(', ') : ''
   const named = (name: string) => (why ? `${name}, ${why}` : name)
   const inside = (
     <>
       <Shot item={item} boxes={boxes} stroke={1.5} lazy />
-      {why && <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1.5 text-xs text-white tabular-nums">{why}</span>}
+      {why && <span className="absolute bottom-1 left-1 max-w-[calc(100%-8px)] truncate rounded bg-black/70 px-1.5 text-xs text-white tabular-nums">{why}</span>}
     </>
   )
   const look = 'relative block w-full overflow-hidden rounded-md outline-offset-2 hover:outline-2 hover:outline-ink'

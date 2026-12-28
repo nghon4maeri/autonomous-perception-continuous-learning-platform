@@ -137,7 +137,7 @@ def test_bad_times_are_refused(when):
 
 
 def test_running_mode_is_started_with_seconds(tmp_path, monkeypatch):
-    def started(every_s, collect_day):
+    def started(every_s, collect_day, metrics):
         assert every_s == 900
         raise RuntimeError("stop here")
 
@@ -170,3 +170,47 @@ def test_kafka_that_stops_sending_is_an_error_and_not_a_short_day(tmp_path):
 def test_day_without_pictures_is_an_error(tmp_path):
     with pytest.raises(ValueError, match="no camera boxes"):
         cs.collect("2026-12-01", RIG, CFG, LocalObjectStore(tmp_path), lambda: Kafka({"apcl.inference.results": [[]], "apcl.lidar.objects": [[]]}))
+
+
+def test_metrics_tell_whether_it_still_collects():
+    from src.platform.observability.metrics import SignalCollectorMetrics
+
+    metrics = SignalCollectorMetrics()
+
+    def value(name, **labels):
+        return metrics.registry.get_sample_value(name, labels)
+
+    def rounds(collect_day):
+        def stop(_):
+            raise Stop
+
+        with pytest.raises(Stop):
+            cs.keep_collecting(900, collect_day, lambda: cs.datetime.fromisoformat("2026-12-28T12:00"), stop, metrics)
+
+    def away(day):
+        raise TimeoutError("Kafka is away")
+
+    rounds(away)
+    assert value("apcl_signals_rounds_total", status="failed") == 1 and value("apcl_signals_last_success_timestamp_seconds") == 0
+    rounds(lambda day: {"pictures": 7 if day == "2026-12-28" else 99, "with_scan": 6, "unseen": 2, "broken": 1})
+    assert value("apcl_signals_rounds_total", status="ok") == 1 and value("apcl_signals_last_success_timestamp_seconds") > 0
+    assert value("apcl_signals_today", kind="pictures") == 7 and value("apcl_signals_interval_seconds") == 900
+
+    def empty(day):
+        raise cs.NoPictures(day)
+
+    rounds(empty)  # a day without pictures is no failure
+    assert value("apcl_signals_rounds_total", status="ok") == 2 and value("apcl_signals_today", kind="pictures") == 0
+
+
+def test_the_service_starts_the_collector_with_valid_arguments(monkeypatch):
+    unit = (cs.REPO_ROOT / "configs/systemd/apcl-signal-collector.service").read_text().replace("@RIG@", "carla_ego")
+    command = next(line for line in unit.splitlines() if line.startswith("ExecStart=")).split()[1:]
+    assert command[0] == "scripts/collect_sensor_signals.py"
+    monkeypatch.chdir(cs.REPO_ROOT)
+    started = []
+    monkeypatch.setattr("prometheus_client.start_http_server", lambda port, **kw: started.append((port, kw["addr"])))
+    monkeypatch.setattr(cs, "keep_collecting", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("stop here")))
+    monkeypatch.setattr(cs, "S3ObjectStore", lambda: None)
+    assert cs.main(command[1:]) == 1
+    assert started == [(9107, "127.0.0.1")]

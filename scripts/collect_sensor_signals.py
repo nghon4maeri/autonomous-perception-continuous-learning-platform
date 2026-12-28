@@ -8,6 +8,7 @@
 Kafka keeps the LiDAR boxes for one day and the camera boxes for three, so run it the same day, or let it run next to the
 vehicle: with --every 15 instead of --dt it reads today again every 15 minutes, and the two days before once at the start
 and after midnight (UTC). A new reading is merged with the stored one, so nothing is lost when Kafka holds less of the day than before.
+scripts/install_signal_collector.sh starts that as a service of the user, with metrics for Prometheus.
 All drives must come from the vehicle in --rig. After a run with a wrong --rig delete the stored day first (the key is in the
 output): the merge would keep its values wherever Kafka has no newer ones. Do not run two of these programs for the same day.
 """
@@ -33,6 +34,7 @@ from src.platform.ingestion.kafka_login import kafka_login, stop_if_refused  # n
 from src.platform.ingestion.kafka_producer import TOPICS  # noqa: E402
 from src.platform.ingestion.schemas import MessageSchemaError, validate_message  # noqa: E402
 from src.platform.monitoring.log_monitor_service import LocalObjectStore, ObjectStore, S3ObjectStore  # noqa: E402
+from src.platform.observability.metrics import SignalCollectorMetrics  # noqa: E402
 from src.platform.training import sensor_signals  # noqa: E402
 from src.platform.training.hard_cases import HardCaseConfig  # noqa: E402
 
@@ -100,23 +102,34 @@ def collect(day: str, rig: Rig, cfg: HardCaseConfig, store: ObjectStore, make_co
 
 
 def keep_collecting(every_s: float, collect_day: Callable[[str], dict], now: Callable[[], datetime] = lambda: datetime.now(UTC),
-                    sleep: Callable[[float], None] = time.sleep) -> None:
+                    sleep: Callable[[float], None] = time.sleep, metrics: SignalCollectorMetrics | None = None) -> None:
     """Runs until it is stopped. A round that fails is reported and the next one tries again."""
+    metrics = metrics or SignalCollectorMetrics()
+    metrics.interval.set(every_s)
     finished: set[date] = set()  # days that were read after their end
     while True:
-        today = now().date()
+        today, failed = now().date(), False
         for day in (today - timedelta(days=2), today - timedelta(days=1), today):  # Kafka has nothing complete from before
             if day in finished:
                 continue
             try:
-                logger.info("%s", json.dumps(collect_day(str(day))))
+                result = collect_day(str(day))
+                logger.info("%s", json.dumps(result))
+                if day == today:
+                    metrics.show(result)
             except NoPictures as e:
                 logger.info("%s", e)
+                if day == today:
+                    metrics.show({})
             except Exception as e:  # noqa: BLE001 - Kafka or the store is away for a while
                 logger.error("%s was not collected: %s", day, e)
+                failed = True
                 continue
             if day != today:
                 finished.add(day)
+        metrics.rounds.labels(status="failed" if failed else "ok").inc()
+        if not failed:
+            metrics.last_success.set_to_current_time()
         sleep(every_s)
 
 
@@ -129,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", type=Path, default=CONFIG)
     ap.add_argument("--store", default="s3", help="s3 (Silver) or local:<folder>")
     ap.add_argument("--bootstrap", default="localhost:9092")
+    ap.add_argument("--metrics-port", type=int, default=None, help="with --every: Prometheus metrics on this port of 127.0.0.1")
     args = ap.parse_args(argv)
     if args.every is not None and not 1 <= args.every <= 720:
         ap.error("--every must be between 1 and 720 minutes: Kafka keeps the LiDAR boxes for one day")
@@ -145,7 +159,12 @@ def main(argv: list[str] | None = None) -> int:
         store = LocalObjectStore(args.store.removeprefix("local:")) if args.store.startswith("local:") else S3ObjectStore()
         rig, cfg = Rig.load(args.rig), HardCaseConfig.load(args.config)
         if args.every is not None:
-            keep_collecting(args.every * 60, lambda day: collect(day, rig, cfg, store, make_consumer))
+            metrics = SignalCollectorMetrics()
+            if args.metrics_port is not None:
+                from prometheus_client import start_http_server
+
+                start_http_server(args.metrics_port, addr="127.0.0.1", registry=metrics.registry)
+            keep_collecting(args.every * 60, lambda day: collect(day, rig, cfg, store, make_consumer), metrics=metrics)
         result = collect(args.dt, rig, cfg, store, make_consumer)
     except Exception as e:  # noqa: BLE001 - Kafka, the store or the files; one line is enough for the person who runs it
         print(f"error: {e}", file=sys.stderr)

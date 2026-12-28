@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -75,6 +75,7 @@ class HardFrame:
     frame_id: str
     score: float
     request_id: str
+    signals: Mapping[str, float] = field(default_factory=dict)  # signal -> the score that it gives alone, without the ones that saw nothing
 
 
 def _known(value: Any) -> bool:
@@ -184,5 +185,6 @@ def select_frames(scored: pd.DataFrame, cfg: HardCaseConfig) -> list[HardFrame]:
             for r in (kept if len(kept) else frames.iloc[:1]).itertuples():
                 key = (str(r.sequence_id), str(r.frame_id))
                 if key not in best or r.score > best[key].score:
-                    best[key] = HardFrame(*key, score=float(r.score), request_id=str(r.request_id))
+                    alone = {s: cfg.weights[s] * getattr(r, f"signal_{s}", math.nan) for s in SIGNALS}
+                    best[key] = HardFrame(*key, float(r.score), str(r.request_id), {s: float(v) for s, v in alone.items() if v > 0})
     return [best[k] for k in sorted(best)]

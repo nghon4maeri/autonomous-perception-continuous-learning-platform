@@ -37,6 +37,11 @@ def test_manifest_lists_new_frames_and_counts_those_already_in_train():
     assert m["already_in_train"] == 1 and m["drives"] == [TRAIN_DRIVE] and m["sources"] == {"train_rand.txt": "ab"}
 
 
+def test_manifest_says_why_a_frame_was_picked():
+    frame = dataclasses.replace(_frame("0000", "000007"), signals={"camera_lidar": 0.9})
+    assert _build([frame])["frames"][0]["signals"] == {"camera_lidar": 0.9}
+
+
 def test_one_frame_of_a_val_drive_stops_the_build():
     with pytest.raises(DriveLeakageError):
         _build([_frame("0000", "000007"), _frame("0001", "000007")])

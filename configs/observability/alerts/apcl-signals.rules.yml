@@ -1,0 +1,17 @@
+# Prometheus alert rule for the collector of the hard-case signals (scripts/collect_sensor_signals.py). Kafka deletes the LiDAR
+# boxes after one day: what the collector has not read by then is lost.
+groups:
+  - name: apcl-signals
+    rules:
+      - alert: SignalCollectorStopped
+        # The first part has no data when the program is down, hence the second one. The last success is 0 until the first round
+        # of a start succeeds, so that a program that crashes in every first round is noticed too.
+        expr: |
+          time() - apcl_signals_last_success_timestamp_seconds > 3 * apcl_signals_interval_seconds
+            or up{job="signal-collector"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          service: signal-collector
+        annotations:
+          summary: 'The signals for the hard-case selection are not collected any more; Kafka keeps the LiDAR boxes for one day only'

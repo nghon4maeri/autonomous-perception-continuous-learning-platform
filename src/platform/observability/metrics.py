@@ -24,8 +24,8 @@ Each ``InferenceMetrics`` owns a registry (default: a fresh one), so tests never
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -140,6 +140,24 @@ class LidarDetectorMetrics:
             "apcl_lidar_compute_seconds", "Time to load a scan and to find its objects.", buckets=LATENCY_BUCKETS_S, registry=reg,
         )
         self.kafka_contact = _kafka_contact("lidar", reg)
+
+
+class SignalCollectorMetrics:
+    """scripts/collect_sensor_signals.py: whether it still reads, and what it has of today (UTC)."""
+
+    def __init__(self, registry: CollectorRegistry | None = None) -> None:
+        self.registry = reg = registry if registry is not None else CollectorRegistry()
+        self.rounds = Counter("apcl_signals_rounds", "Readings of Kafka; failed: at least one day could not be read.", ["status"], registry=reg)
+        for status in ("ok", "failed"):
+            self.rounds.labels(status=status).inc(0)
+        self.last_success = Gauge("apcl_signals_last_success_timestamp_seconds", "Unix time of the last reading without a failure, 0 before the first.", registry=reg)
+        self.interval = Gauge("apcl_signals_interval_seconds", "Time between two readings.", registry=reg)
+        self.today = Gauge("apcl_signals_today", "Stored rows of today by what is known about them.", ["kind"], registry=reg)
+        self.show({})
+
+    def show(self, result: Mapping[str, Any]) -> None:
+        for kind in ("pictures", "with_scan", "unseen", "broken"):
+            self.today.labels(kind=kind).set(result.get(kind, 0))
 
 
 class LogMonitorMetrics:

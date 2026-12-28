@@ -11,15 +11,22 @@ export type Frame = {
 export type Track = { track_id: string; class: string; frames: number[]; distance: (number | null)[] }
 export type Sequence = { sequence: string; split: string; count: number; tracks: Track[] }
 export type Pair = { seed: string; baseline_run: string; baseline_map50: number; candidate_run: string; candidate_map50: number; gain_pp: number }
+/** Both counts are the least it can be: one person lost and another found in the same picture do not show. */
+export type Persons = {
+  seeds: Record<string, { found_before: number; found_after: number; lost_at_least: number; gained_at_least: number }>
+  same_training: { lost_share_mean: number; lost_share_max: number } | null; min_confidence: number
+}
 export type Gate = {
   run: string; time: number; decision: 'rejected' | 'eligible'; reasons: string[]; pairs: Pair[]; split: string
   interval_pp: { low: number; high: number; drives: number } | null
+  /** null: the models were not judged on the same pictures. Missing in older gate runs. */
+  persons?: Persons | null
   latency?: { budget_p99_ms: number; seeds: Record<string, { run: string; p99_ms: number } | null> }
 }
 export type Content = Record<string, number>
 export type Queue = { id: string; run: string; time: number; dataset: string; strategy: string; count: number; content: Content }
 export type Item = {
-  name: string; picture: string; sequence?: string; index?: number; score?: number; instability?: number | null; novelty?: number | null
+  name: string; picture: string; sequence?: string; index?: number; score?: number; signals?: Record<string, number>; instability?: number | null; novelty?: number | null
   weather?: string | null; timeofday?: string | null; size?: [number, number]; boxes?: { class: string; box: number[] }[] | null
 }
 export type QueuePage = Queue & { start: number; matching: number; facets: Record<string, Record<string, number>>; items: Item[] }

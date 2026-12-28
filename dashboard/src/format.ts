@@ -8,6 +8,12 @@ export const day = (ms: number) => new Date(ms).toLocaleString(locale(), { dateS
 const COLOURS: Record<string, string> = { Car: '--car', Van: '--car', Pedestrian: '--pedestrian', Person: '--pedestrian', Person_sitting: '--pedestrian', Cyclist: '--cyclist' }
 export const colour = (name: string) => `var(${COLOURS[name] ?? '--other'})`
 export const label = (name: string) => t().classes[name] ?? name
+/** The signal that alone would give a picked frame the highest score, in words. */
+export function mainReason(signals: Record<string, number> | undefined): string {
+  const [first] = Object.entries(signals ?? {}).sort((a, b) => b[1] - a[1])
+  return first ? t().signals[first[0]] ?? first[0] : ''
+}
+
 export const strategy = (name: string) => t().strategies[name] ?? name
 
 /** The gate writes its reasons in English for the log; the screen explains them. An unknown reason is shown as it is. */

@@ -37,6 +37,10 @@ scrape_configs:
   - job_name: lidar-detector
     static_configs:
       - targets: ["127.0.0.1:9106"]
+  # scripts/collect_sensor_signals.py --every 15 --metrics-port 9107 (scripts/install_signal_collector.sh)
+  - job_name: signal-collector
+    static_configs:
+      - targets: ["127.0.0.1:9107"]
   - job_name: prometheus
     basic_auth: *login
     static_configs:

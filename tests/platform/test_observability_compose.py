@@ -152,6 +152,7 @@ def _exported_series() -> set[str]:
         LidarDetectorMetrics,
         LiveFusionMetrics,
         LogMonitorMetrics,
+        SignalCollectorMetrics,
     )
 
     reg = CollectorRegistry()
@@ -159,6 +160,7 @@ def _exported_series() -> set[str]:
     LogMonitorMetrics(reg, flags=KNOWN_FLAGS)
     LiveFusionMetrics(reg)
     LidarDetectorMetrics(reg)
+    SignalCollectorMetrics(reg)
     names = {s.name for fam in reg.collect() for s in fam.samples}
     m = InferenceMetrics()
     m.inference_total.labels(model="m", status="success").inc()

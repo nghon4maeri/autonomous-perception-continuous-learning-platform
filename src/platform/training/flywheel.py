@@ -156,7 +156,7 @@ def build_manifest(
         "version": MANIFEST_VERSION,
         "label_source": label_source,
         "frames": [
-            {"ref": str(ref), "score": round(f.score, 6), "request_id": f.request_id}
+            {"ref": str(ref), "score": round(f.score, 6), "request_id": f.request_id, "signals": {k: round(v, 6) for k, v in f.signals.items()}}
             for ref, f in sorted(kept.items(), key=lambda kv: str(kv[0]))
         ],
         "already_in_train": len(refs) - len(kept),

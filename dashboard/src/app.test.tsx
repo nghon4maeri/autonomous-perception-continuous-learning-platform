@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 import App from './App'
 import type { Frame, Gate, Overview, Queue, QueuePage, Sequence } from './api'
 import { conditions } from './gate'
-import { number, reason, signed } from './format'
+import { mainReason, number, reason, signed } from './format'
 import { setLanguage, t } from './i18n'
 import { lanes, runs } from './parts/Tracks'
 import { link, parse } from './route'
@@ -103,6 +103,40 @@ test('the gate screen shows the refusal and the gains', async () => {
   expect(await screen.findByRole('heading', { name: 'Từ chối, 4 điều kiện chưa đạt' })).toBeTruthy()
   expect(screen.getByText('+0,91 điểm')).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Cổng duyệt' }).getAttribute('aria-current')).toBe('page')
+})
+
+test('the gate screen says how many persons were lost, next to what is usual', async () => {
+  const seeds = { 42: { found_before: 500, found_after: 480, lost_at_least: 45, gained_at_least: 25 } }
+  serve({ '/api/gates': [{ ...gate, persons: { seeds, same_training: { lost_share_mean: 0.118, lost_share_max: 0.16 }, min_confidence: 0.25 } }] })
+  window.location.hash = link('gate')
+  render(<App />)
+  const row = (await screen.findByRole('heading', { name: 'Người bị bỏ sót thêm' })).closest('li')!
+  expect(row.textContent).toContain('Seed 42: từ 45 (9,0%)')
+  expect(row.textContent).toContain('mất 11,8%, nhiều nhất 16,0%')
+  expect(screen.getByRole('heading', { name: 'Từ chối, 4 điều kiện chưa đạt' })).toBeTruthy() // it is no condition
+})
+
+test('without two like trainings the gate screen says that there is nothing to compare with', async () => {
+  const seeds = { 42: { found_before: 0, found_after: 3, lost_at_least: 0, gained_at_least: 3 } }
+  serve({ '/api/gates': [{ ...gate, persons: { seeds, same_training: null, min_confidence: 0.25 } }] })
+  window.location.hash = link('gate')
+  render(<App />)
+  const row = (await screen.findByRole('heading', { name: 'Người bị bỏ sót thêm' })).closest('li')!
+  expect(row.textContent).toContain('Seed 42: từ 0 (0,0%)')
+  expect(row.textContent).toContain('không có mốc để so')
+})
+
+test('a gate run without a comparison of persons says nothing about them', async () => {
+  serve({ '/api/gates': [{ ...gate, persons: null }] })
+  window.location.hash = link('gate')
+  render(<App />)
+  await screen.findByText('+0,91 điểm')
+  expect(screen.queryByRole('heading', { name: 'Người bị bỏ sót thêm' })).toBeNull()
+})
+
+test('a picked frame names its strongest signal', () => {
+  expect([mainReason({ anomaly: 0.4, camera_lidar: 0.9 }), mainReason({ new_signal: 1 }), mainReason({}), mainReason(undefined)])
+    .toEqual(['vật chỉ LiDAR thấy', 'new_signal', '', ''])
 })
 
 test('an error can be tried again', async () => {

@@ -12,6 +12,8 @@ const vi = {
   copyRun: (id: string) => `Chép mã lần chạy ${id}`, copied: 'Đã chép mã lần chạy',
   points: (v: string) => `${v} điểm`,
   splits: { train: 'Huấn luyện', val: 'Kiểm tra' } as Record<string, string>,
+  /** Why a frame of the log was picked, src/platform/training/hard_cases.py. Used in the middle of a sentence. */
+  signals: { confidence: 'khung chưa chắc chắn', fragmentation: 'vật bị mất dấu một ảnh', camera_lidar: 'vật chỉ LiDAR thấy', anomaly: 'độ sáng hoặc độ nét khác thường', vlm: 'cảnh bất thường' } as Record<string, string>,
   classes: {
     Car: 'Xe hơi', Van: 'Xe van', Pedestrian: 'Người đi bộ', Person: 'Người ngồi', Person_sitting: 'Người ngồi', Cyclist: 'Người đi xe đạp',
     Truck: 'Xe tải', Tram: 'Tàu điện', Misc: 'Vật khác',
@@ -30,7 +32,7 @@ const vi = {
     better: 'Có cách tốt hơn ngẫu nhiên', notBetter: 'Chưa cách nào được chứng minh là hơn ngẫu nhiên', noComparison: 'Chưa có kết quả', noComparisonWhy: 'Cần huấn luyện xong mọi seed của từng cách chọn',
     eligible: 'Đủ điều kiện', rejected: 'Từ chối', mayPromote: 'Người quản lý có thể đưa model lên chạy', notRun: 'Chưa chạy', noModel: 'Chưa có model nào được xét',
     open: (name: string) => `Mở ${name}`,
-    unusual: 'Một khung hình lạ trong log', unusualNote: (score: string, sequence: string, frame: string) => `Độ lạ ${score} theo độ sáng và độ nét của ảnh trong log. Đây là ảnh gốc, chuỗi ${sequence}, khung ${frame}`, openFrame: 'Mở khung hình',
+    unusual: 'Một khung hình lạ trong log', unusualNote: (score: string, sequence: string, frame: string, why: string) => `Độ lạ ${score}${why ? ` vì ${why}` : ' theo độ sáng và độ nét của ảnh trong log'}. Đây là ảnh gốc, chuỗi ${sequence}, khung ${frame}`, openFrame: 'Mở khung hình',
     services: 'Dịch vụ trên máy này', up: 'Đang chạy', down: 'Tắt', serviceNames: { 'Object store': 'Kho đối tượng' } as Record<string, string>,
   },
   frames: {
@@ -60,6 +62,10 @@ const vi = {
     howMuch: 'Model mới hơn model cũ bao nhiêu', measuredOn: (split: string, drives?: number) => `Đo trên ${split}${drives ? `, khoảng tin cậy lấy mẫu lại theo ${drives} chuyến xe` : ''}`,
     chart: 'Thay đổi mAP50 của từng seed so với model cũ', chartNote: 'Chấm là từng seed, vạch đứng là trung bình, dải mờ là khoảng tin cậy. Trục ngang là thay đổi mAP50 theo điểm phần trăm', need: (v: string) => `cần ${v}`,
     added: 'Thêm ảnh từ log', table: 'mAP50 của từng cặp model', head: ['Seed', 'Model cũ', 'Model mới', 'Thay đổi', 'Lần chạy'],
+    persons: {
+      name: 'Người bị bỏ sót thêm', state: 'Để xem', least: (n: string, share: string) => `từ ${n} (${share})`,
+      usual: (mean: string, most: string) => `Chỉ đổi seed cũng mất ${mean}, nhiều nhất ${most}`, noUsual: 'Lần duyệt này không có mốc để so',
+    },
     reasons: {
       sources: { dataset_gt: 'Nhãn có sẵn của bộ dữ liệu', fixture: 'Nhãn giả để chạy thử' } as Record<string, string>,
       source: (s: string) => `${s}, chưa phải nhãn được chấp nhận`, unknownSource: (s: string) => `Nguồn "${s}"`,
@@ -74,7 +80,7 @@ const vi = {
     weathers: { clear: 'Trời quang', overcast: 'Nhiều mây', 'partly cloudy': 'Ít mây', rainy: 'Mưa', snowy: 'Tuyết', foggy: 'Sương mù', undefined: 'Không rõ' } as Record<string, string>,
     against: 'So với chọn ngẫu nhiên', randomIs: (v: string) => `ngẫu nhiên ${v}`, night: 'Ban đêm', wet: 'Mưa, tuyết', people: 'Người đi bộ mỗi ảnh', empty: 'Ảnh không có vật nào',
     about: {
-      instability: 'Model đổi ý giữa ảnh gốc và ảnh lật ngang', novelty_diversity: 'Ảnh khác xa những ảnh đã có, và khác nhau', log: 'Khung có ảnh tối hoặc mờ khác thường trong log suy luận, lạ nhất trước. Ảnh ở đây là ảnh gốc, chưa bị làm tối hay mờ',
+      instability: 'Model đổi ý giữa ảnh gốc và ảnh lật ngang', novelty_diversity: 'Ảnh khác xa những ảnh đã có, và khác nhau', log: 'Khung có dấu hiệu khó trong lúc hệ thống chạy, như ảnh tối, mờ, hoặc LiDAR thấy vật mà camera không thấy. Lạ nhất đứng trước. Ảnh ở đây là ảnh gốc',
       random: 'Mốc để so: không chọn theo tiêu chí nào',
     } as Record<string, string>,
     count: (n: string, all: string) => (n === all ? `${n} ảnh` : `${n} trong ${all} ảnh`), boxes: 'Khung vật thể', pageSize: 'Cỡ ảnh', small: 'Nhỏ', large: 'Lớn',
@@ -106,6 +112,7 @@ const en: typeof vi = {
   copyRun: (id) => `Copy run id ${id}`, copied: 'Run id copied',
   points: (v) => `${v} points`,
   splits: { train: 'Training', val: 'Validation' },
+  signals: { confidence: 'an unsure box', fragmentation: 'an object lost for one picture', camera_lidar: 'objects only the LiDAR saw', anomaly: 'unusual brightness or sharpness', vlm: 'an unusual scene' },
   classes: {
     Car: 'Car', Van: 'Van', Pedestrian: 'Pedestrian', Person: 'Sitting person', Person_sitting: 'Sitting person', Cyclist: 'Cyclist',
     Truck: 'Truck', Tram: 'Tram', Misc: 'Other object',
@@ -124,7 +131,7 @@ const en: typeof vi = {
     better: 'One way beats random', notBetter: 'No way is proven better than random', noComparison: 'No result yet', noComparisonWhy: 'Every seed of every way must be trained first',
     eligible: 'Eligible', rejected: 'Rejected', mayPromote: 'The owner may put the model into service', notRun: 'Not run yet', noModel: 'No model has been judged yet',
     open: (name) => `Open ${name}`,
-    unusual: 'An unusual frame in the log', unusualNote: (score, sequence, frame) => `Unusual by ${score}, from the brightness and sharpness in the log. This is the original picture, sequence ${sequence}, frame ${frame}`, openFrame: 'Open the frame',
+    unusual: 'An unusual frame in the log', unusualNote: (score, sequence, frame, why) => `Unusual by ${score}${why ? `, because of ${why}` : ', from the brightness and sharpness in the log'}. This is the original picture, sequence ${sequence}, frame ${frame}`, openFrame: 'Open the frame',
     services: 'Services on this machine', up: 'Running', down: 'Off', serviceNames: {},
   },
   frames: {
@@ -146,7 +153,7 @@ const en: typeof vi = {
     conditions: 'Conditions', states: { good: 'Met', bad: 'Not met', none: 'Not measured' }, needs: (s) => `Needs: ${s}`,
     names: { fair: 'Fair comparison', labels: 'Source of the labels', gain: 'Gain of each seed', interval: '95% confidence interval', latency: 'Latency', carla: 'CARLA simulation', other: 'Other condition' },
     needed: {
-      fair: 'at least 2 pairs, same data, same settings', labels: 'a person, or a teacher model that passed its check', gain: 'mAP50 up by at least 0.5 points for each seed',
+      fair: 'at least 2 pairs, same data, same settings', labels: 'a person, or a teacher that passed its check', gain: 'mAP50 up 0.5 points or more per seed',
       interval: 'entirely above 0', latency: 'p99 within the budget', carla: 'run and passed', other: '',
     },
     pairs: (n) => `${n} ${n === 1 ? 'pair' : 'pairs'}`, seed: (s, v) => `Seed ${s}: ${v}`, budget: (list, ms) => `${list}, budget ${ms} ms`,
@@ -154,6 +161,10 @@ const en: typeof vi = {
     howMuch: 'How much better the new model is', measuredOn: (split, drives) => `Measured on ${split}${drives ? `, interval resampled over ${drives} drives` : ''}`,
     chart: 'Change of mAP50 for each seed against the old model', chartNote: 'Dots are seeds, the upright line is the mean, the pale bar is the confidence interval. The axis is the change of mAP50 in percentage points', need: (v) => `needs ${v}`,
     added: 'With frames from the log', table: 'mAP50 of each pair of models', head: ['Seed', 'Old model', 'New model', 'Change', 'Run'],
+    persons: {
+      name: 'Persons lost', state: 'Note only', least: (n, share) => `${n} or more (${share})`,
+      usual: (mean, most) => `Another seed alone: ${mean}, at most ${most}`, noUsual: 'This gate run has nothing to compare it with',
+    },
     reasons: {
       sources: { dataset_gt: 'Labels that came with the data set', fixture: 'Made-up labels for a trial' },
       source: (s) => `${s}, not an accepted source`, unknownSource: (s) => `Source "${s}"`,
@@ -168,7 +179,7 @@ const en: typeof vi = {
     weathers: { clear: 'Clear', overcast: 'Overcast', 'partly cloudy': 'Partly cloudy', rainy: 'Rain', snowy: 'Snow', foggy: 'Fog', undefined: 'Unknown' },
     against: 'Against random picking', randomIs: (v) => `random ${v}`, night: 'At night', wet: 'Rain or snow', people: 'Pedestrians per picture', empty: 'Pictures without objects',
     about: {
-      instability: 'The model changes its mind when the picture is mirrored', novelty_diversity: 'Far from the pictures it already has, and from each other', log: 'Frames whose picture was unusually dark or blurred in the inference log, most unusual first. Shown here is the original picture, before that change',
+      instability: 'The model changes its mind when the picture is mirrored', novelty_diversity: 'Far from the pictures it already has, and from each other', log: 'Frames with a sign of difficulty while the system ran, like a dark or blurred picture, or an object that the LiDAR saw and the camera did not. Most unusual first. Shown here is the original picture',
       random: 'The baseline: picked by no criterion',
     },
     count: (n, all) => (n === all ? `${n} pictures` : `${n} of ${all} pictures`), boxes: 'Object boxes', pageSize: 'Picture size', small: 'Small', large: 'Large',

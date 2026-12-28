@@ -1,0 +1,59 @@
+# Can the boxes alone tell that the camera model got worse, without labels? Written before anything was measured.
+experiment:
+  name: model-decay-signals
+  hypothesis: >-
+    The drift monitor sees only brightness and sharpness. When the model finds less, its confidences should fall and more boxes
+    should lie near the decision threshold. Published work says that the mean confidence alone is a poor signal for single
+    pictures (arXiv 2009.08650, AUROC 0.320); here whole windows of 100 pictures are judged.
+  truth: "F1 of the window at confidence 0.25 and IoU 0.5, all classes; a window is worse when F1 is at least 5 points below the reference"
+  reference:
+    bdd100k: "clear daytime pictures of the calibration half (F1 and signals); also used for the other half"
+    kitti: "the unchanged pictures of the same set"
+  windows: "100 pictures in the order of their names, within one time of day and weather, or one kind of change; the rest is left out"
+  signals:   # each as the difference from the reference
+    mean_confidence: "mean of the confidences from 0.25 on"
+    near_threshold: "share of the boxes from 0.15 on that lie below 0.35"
+    boxes_per_picture: "boxes from 0.25 on"
+    baseline: "distance of the mean brightness and sharpness from the reference, as the monitor sees them today"
+  data:
+    calibration: "BDD100K official val, half of the recordings (chosen by the hash of the name), windows by time of day and weather"
+    check_1: "the other half"
+    check_2: "KITTI object val (3DOP), the drives with at least 40 pictures"
+    check_3: "KITTI object val, every third picture, as it is and darkened, blurred, noisy, hazy (two strengths), CPU"
+  model: 65ed7304f7a44e55ba4ec970e863eeea, repeated on 4fd034bb85e940ddbf05402592a71637 and 25feb4cd8ee746a092e28fdd05b3f796 (other seeds)
+  rule: >-
+    A signal goes into the monitor only if, with the direction and the threshold from the calibration half, it reaches AUROC >= 0.85
+    in check 1 and in check 3 and a rank correlation with F1 of at least 0.6 in check 2, for all three seeds.
+  seed: 0
+  mlflow_experiment: apcl/track-c/model-decay-signals
+  limitations:
+    - the changes of the pictures are made by a computer, a real sensor fault may look different
+    - 0.15 is below the threshold of the live model, so the gateway would have to pass weaker boxes on
+  first_result: >-   # AUROC for the seeds 42, 43, 44, with the direction of the hypothesis
+    Not met. near_threshold: check 1 0.93, 0.90, 0.93; check 3 0.91, 0.80, 0.94; rank correlation 0.67, 0.72, 0.66. mean_confidence: check 1
+    0.86, 0.74, 0.89; check 3 0.96, 0.86, 0.96; rank correlation 0.59, 0.60, 0.68. boxes_per_picture says nothing. Brightness and sharpness, today's
+    monitor, reach 0.59, 0.63, 0.68 in check 3. The calibration half held at most one worse window, so its directions and thresholds
+    are worth nothing, and check 1 held only two or three.
+  second_study:   # written after the first result and before its pictures were scored
+    signal: >-
+      (z_low - z_mean) / sqrt(2) over windows of 100 pictures: low is the share of the boxes from 0.25 on that lie below 0.35, mean is their mean
+      confidence, z is the distance from the reference in standard deviations of a window (400 draws of 100 reference pictures). Boxes
+      below 0.25 are not needed, so the gateway stays as it is.
+    data: >-
+      BDD100K train pictures of recordings that none of the three trainings used: 600 of clear days (300 reference, 300 test), 600 at night,
+      300 each in rain, in snow and at dawn or dusk (daytime for rain and snow), drawn with seed 0; and the 300 test pictures with the eight changes of check 3
+    truth: "F1 of the window at least 5 points below the reference"
+    alarm: "signal above 3"
+    rule: >-
+      It goes into the monitor if for each of the three seeds the AUROC is at least 0.85, at least 70 % of the worse windows raise the alarm, and at most
+      10 % of the others do.
+  second_result:   # run 361f07adc37d4c8baaeea4fe3efcf90f, split hash a1529ef2ff0e8abc
+    auroc: "0.62, 0.61, 0.28 (needed 0.85)"
+    worse_windows_with_alarm: "27 %, 55 %, 15 % of 11, 11 and 13 (needed 70 %)"
+    other_windows_with_alarm: "13 %, 19 %, 14 % (allowed 10 %)"
+  conclusion: >-
+    Rejected, the drift monitor stays as it is. A blurred picture costs 15 to 21 points of F1 and makes the signal fall: the hard objects vanish
+    completely and the easy ones that remain have a high confidence. The signal does see the night (4 to 12), where F1 falls by
+    only 3 to 6 points. How sure the model is therefore does not tell how much it misses. What could: a second sensor that sees the missed objects, as
+    the comparison of LiDAR and camera already does for the hard-case selection.
+  status: negative

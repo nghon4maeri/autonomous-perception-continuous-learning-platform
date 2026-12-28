@@ -316,7 +316,8 @@ class Experiments:
             items = []
             for f in frames[start : start + limit]:
                 _, _, s, n = f["ref"].split("/")
-                items.append({"name": f"{s}/{n}", "picture": f"/api/pictures/kitti_tracking/{s}/{int(n)}", "sequence": s, "index": int(n), "score": f["score"]})
+                items.append({"name": f"{s}/{n}", "picture": f"/api/pictures/kitti_tracking/{s}/{int(n)}", "sequence": s, "index": int(n), "score": f["score"],
+                              "signals": f.get("signals") or {}})  # sets from before 29/12/2026 have none
         else:
             names = self._load_dict(queue["run"], "picks.json")[queue["strategy"]]
             facets = _facets([keyframes[n] for n in names if n in keyframes])
