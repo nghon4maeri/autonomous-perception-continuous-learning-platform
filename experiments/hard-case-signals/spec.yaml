@@ -1,0 +1,41 @@
+experiment:
+  name: hard-case-signals
+  hypothesis: >-
+    Two signals of the hard-case selection have no source yet: camera and LiDAR disagree, and broken tracks. Both should point at
+    pictures in which the camera model misses objects, without any label.
+  dataset: kitti
+  split: >-
+    camera_lidar: object val (3DOP list, 3769 pictures, 45 raw drives). fragmentation: tracking sequences 0019 and 0020, which
+    no training has seen.
+  split_hash: 5adb268546dcedbe (object val)
+  models:
+    camera: 65ed7304f7a44e55ba4ec970e863eeea (object val), 9eac38897eb6403390919510cb7e970b (tracking), boxes from 0.25 on
+    lidar: 0abf91d28b52404191becc53679daf9d, boxes from 0.45 on
+  method: >-
+    Labels only judge the signals. An object counts as missed when no camera box of its class has IoU >= 0.5; labels from 25 px
+    height, occlusion at most 2. camera_lidar: number of LiDAR boxes without a camera box of the class at IoU 0.3.
+    fragmentation: a box in the frame before and after (IoU 0.4), none in between.
+  decide_before_looking: nothing was fixed before; this is a first look, not a test
+  baseline: the present confidence signal, and random pictures
+  results:
+    missed_per_picture_in_the_top_fifth:   # all objects, persons
+      camera_lidar: [1.55, 0.89]
+      camera_lidar_persons_only: [1.36, 1.00]
+      confidence_signal: [1.08, 0.56]
+      number_of_boxes_near_the_threshold: [1.33, 0.76]
+      random: [0.61, 0.28]
+    camera_lidar_minus_boxes_near_the_threshold_95: {all: [-0.08, 0.65], persons: [-0.03, 0.40]}   # drives resampled
+    fragmentation_auc: {"0019": 0.579, "0020": 0.499}
+  conclusion: >-
+    camera_lidar finds pictures with many missed objects, more than the present signal does. It is not clearly better than counting
+    boxes near the threshold, which needs no LiDAR. Broken tracks say almost nothing and stay without weight.
+  limitations:
+    - many missed objects in a picture do not mean that training on it helps; no strategy beat random pictures on BDD100K so far
+    - only 887 of the 4163 LiDAR boxes without a camera box lie on an object that the camera missed; others may be unlabelled, small or false
+    - pictures with many objects have more misses; the signals are partly a count of objects
+    - two sequences are few for the broken tracks
+  seed: 0 (resampling only)
+  hardware: "RTX 4060 8GB VRAM, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-c/hard-case-signals
+  mlflow_run: 11c0bac4998445b9be6d60d38ba46091
+  status: complete

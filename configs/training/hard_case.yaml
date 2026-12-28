@@ -2,8 +2,8 @@
 # These are starting values, not tuned ones: tune them with the results of a human review and log them to MLflow.
 weights:  # a signal without data is left out of the average, it does not count as "easy"
   confidence: 1.0       # detections close to the decision threshold (the logs have no confidences yet)
-  fragmentation: 0.0    # broken tracks (no source yet)
-  camera_lidar: 0.0     # camera and LiDAR disagree (needs the fusion)
+  fragmentation: 0.0    # broken tracks: no source, and on KITTI they do not show missed objects (experiments/hard-case-signals)
+  camera_lidar: 0.0     # camera and LiDAR disagree: shows missed objects there, but the fusion does not report it yet
   anomaly: 1.0          # image darker, brighter or less sharp than the reference window
   vlm: 1.0              # hazard or out-of-distribution flag of the VLM
 
