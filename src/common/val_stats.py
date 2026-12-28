@@ -72,6 +72,11 @@ class ValStats:
         """Mean AP50 of the classes. ``weights``: how often each image counts (default: once)."""
         return float(np.mean(list(self.ap50(weights).values())))
 
+    def found(self, cls: int, confidence: float) -> np.ndarray:
+        """Per image: how many boxes of a class were found by detections of at least this confidence."""
+        hits = (self.det_class == cls) & self.det_tp50 & (self.det_conf >= confidence)
+        return np.bincount(self.det_image[hits], minlength=len(self.images))
+
 
 class ValStatsRecorder:
     """Ultralytics callback for ``on_val_batch_end``: keeps the results of the last full validation of a saved model.

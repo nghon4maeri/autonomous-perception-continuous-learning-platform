@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import permutations
 
 import numpy as np
 
@@ -19,6 +20,7 @@ from src.common.val_stats import ValStats
 from src.platform.tracking.mlflow_helpers import MIN_MAP50_GAIN_PP
 
 MIN_SEEDS = 2
+PERSON, MIN_CONFIDENCE = 1, 0.25  # class index of Pedestrian; the confidence that the simulated scenarios ask for
 # Labels that did not exist before: drawn by a person, or by a teacher that passed its quality check. The gain itself is
 # always measured on the official val labels, which people have made.
 TRUSTED_LABELS = frozenset({"human", "teacher"})
@@ -132,6 +134,28 @@ def quality_failures(pairs: Sequence[tuple[Scored, Scored]], interval: Interval 
     elif not interval.low > 0:
         out.append(f"95% interval of the gain [{interval.low:+.2f}, {interval.high:+.2f}] pp includes no gain")
     return out
+
+
+def changed(before: ValStats, after: ValStats) -> dict[str, int]:
+    """Persons that only one of two models finds. The results say how many were found in an image, not which ones, so both
+    numbers are the least it can be: one person lost and another gained in the same image do not show."""
+    a, b = before.found(PERSON, MIN_CONFIDENCE), after.found(PERSON, MIN_CONFIDENCE)
+    return {"found_before": int(a.sum()), "found_after": int(b.sum()),
+            "lost_at_least": int((a - b).clip(0).sum()), "gained_at_least": int((b - a).clip(0).sum())}
+
+
+def persons(pairs: Sequence[tuple[Scored, Scored]]) -> dict | None:
+    """What a mean score hides: persons that the baseline found and the candidate misses. A report, not a reason to refuse:
+    two trainings that differ in nothing but the seed lose persons too. ``same_training`` is that share, for comparison,
+    if the baselines are such trainings."""
+    if not same_images(pairs):
+        return None
+    baselines = [b for b, _ in pairs]
+    again = [c["lost_at_least"] / c["found_before"] for a, b in permutations(baselines, 2)
+             if (c := changed(a.stats, b.stats))["found_before"]] if not _across_pairs(pairs) else []
+    return {"seeds": {c.params["seed"]: changed(b.stats, c.stats) for b, c in pairs},
+            "same_training": {"lost_share_mean": float(np.mean(again)), "lost_share_max": float(max(again))} if again else None,
+            "min_confidence": MIN_CONFIDENCE}
 
 
 def release_failures(p99_ms: Mapping[str, float | None], budget_ms: float, carla: str) -> list[str]:

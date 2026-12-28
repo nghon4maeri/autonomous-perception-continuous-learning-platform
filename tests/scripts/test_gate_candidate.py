@@ -51,6 +51,7 @@ def test_better_model_is_still_rejected_without_latency_and_carla(env):
     assert run.data.metrics["gain_pp_ci_low"] > 0 and run.data.params["seeds"] == "42,43"
     saved = json.loads(mlflow.artifacts.load_text(f"{run.info.artifact_uri}/gate.json"))
     assert saved["reasons"] == result["reasons"] and [p["seed"] for p in saved["pairs"]] == ["42", "43"]
+    assert saved["persons"]["seeds"]["43"]["found_before"] == run.data.metrics["persons_found_before_seed43"]
 
 
 def _scenarios(run_id, failed, **changes):

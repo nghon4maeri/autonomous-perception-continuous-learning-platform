@@ -194,6 +194,7 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
             "result": carla, "rules": RULES,
             "seeds": {s: {"run": found[0], "passed": found[1], "recordings": found[2]} if found else None for s, found in scenarios.items()},
         },
+        "persons": (persons := gate.persons(pairs)),
         "interval_pp": dataclasses.asdict(interval) if interval else None,
         "split": "KITTI object val (3DOP)",
         "protocol": pairs[0][1].params.get("eval_protocol"),
@@ -212,6 +213,7 @@ def decide(baseline: list[str], candidate: list[str], kitti_root: Path, experime
             **{f"gain_pp_seed{p['seed']}": p["gain_pp"] for p in result["pairs"]},
             **({"gain_pp_ci_low": interval.low, "gain_pp_ci_high": interval.high} if interval else {}),
             **{f"latency_p99_ms_seed{s}": p99 for s, p99 in p99_ms.items() if p99 is not None},
+            **({f"persons_{k}_seed{s}": v for s, c in persons["seeds"].items() for k, v in c.items()} if persons else {}),
             "reasons": len(reasons),
         })
         mlflow.log_dict(result, "gate.json")

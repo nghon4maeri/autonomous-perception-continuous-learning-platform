@@ -149,5 +149,49 @@ def test_release_conditions(p99, carla, word):
     assert carla != "passed" or reasons[0].startswith("seed 43")
 
 
+def test_lost_persons_are_counted_per_image_and_above_the_confidence_that_is_used():
+    def model(found, seed):  # found: confidences of the persons found in each of two images
+        image = np.repeat(np.arange(2), [len(f) for f in found])
+        n = len(image)
+        stats = dataclasses.replace(
+            make_stats(0), images=np.array(["a", "b"]), det_image=image, det_conf=np.concatenate(found).astype(float),
+            det_class=np.full(n, gate.PERSON), det_tp50=np.ones(n, bool), gt_image=np.array([0, 0, 0, 1, 1, 1]), gt_class=np.full(6, gate.PERSON))
+        return gate.Scored("r", {"seed": str(seed)}, 0.5, stats)
+
+    base, other = model([[0.9, 0.8], [0.9]], 42), model([[0.9, 0.8], [0.1]], 43)
+    pairs = [(base, model([[0.9, 0.2], [0.9, 0.9, 0.9]], 42)), (other, other)]
+    report = gate.persons(pairs)
+    assert report["seeds"]["42"] == {"found_before": 3, "found_after": 4, "lost_at_least": 1, "gained_at_least": 2}
+    assert report["seeds"]["43"]["lost_at_least"] == 0
+    assert report["same_training"] == {"lost_share_mean": pytest.approx(1 / 6), "lost_share_max": pytest.approx(1 / 3)}
+    assert gate.persons(pairs[:1])["same_training"] is None  # one baseline says nothing about the noise
+
+
+def test_boxes_of_other_classes_and_false_ones_are_no_persons():
+    stats = make_stats(0)
+    nothing = dataclasses.replace(stats, det_tp50=np.zeros_like(stats.det_tp50))
+    assert nothing.found(gate.PERSON, 0).sum() == 0
+    others = dataclasses.replace(stats, det_class=np.zeros_like(stats.det_class), det_tp50=np.ones_like(stats.det_tp50))
+    assert others.found(gate.PERSON, 0).sum() == 0
+    empty = [(dataclasses.replace(b, stats=nothing), dataclasses.replace(c, stats=nothing)) for b, c in _pairs()]
+    report = gate.persons(empty)
+    assert report["same_training"] is None and report["seeds"]["42"]["lost_at_least"] == 0
+
+
+def test_persons_are_not_compared_across_images_or_unlike_baselines():
+    pairs = _pairs()
+    assert gate.persons(pairs)["same_training"] is not None
+    pairs[1][0].params["train_epochs"] = "y"
+    assert gate.persons(pairs)["same_training"] is None
+    other = dataclasses.replace(pairs[0][1].stats, images=np.array([f"x{i}" for i in pairs[0][1].stats.images]))
+    assert gate.persons([(pairs[0][0], dataclasses.replace(pairs[0][1], stats=other))]) is None
+
+
+def test_persons_are_counted_as_the_scenarios_do():
+    from src.platform.simulation import judge
+
+    assert gate.MIN_CONFIDENCE == judge.MIN_CONFIDENCE
+
+
 def test_no_latency_at_all_is_refused():
     assert gate.release_failures({}, 50.0, "passed") == ["latency not measured"]
