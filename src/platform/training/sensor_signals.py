@@ -128,6 +128,17 @@ def load(store: ObjectStore, day: str) -> pd.DataFrame | None:
     return pd.read_parquet(io.BytesIO(store.get(key_of(day)))) if key_of(day) in store.list(f"{PREFIX}/dt={day}/") else None
 
 
+def merge(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
+    """Two readings of the same day. The newer one counts, but what only the older one knows stays: Kafka has deleted some
+    messages since then, and the last picture of a reading does not know yet what follows it."""
+    key = ["sequence_id", "frame_id", "received"]
+    new = new.drop_duplicates(key, keep="last")
+    if old is None or old.empty:
+        return new.reset_index(drop=True)
+    both = new.set_index(key).combine_first(old.drop_duplicates(key, keep="last").set_index(key)).reset_index()
+    return both[list(COLUMNS)].astype({"broken": "Int64", "unseen": "Int64"})
+
+
 def attach(logs: pd.DataFrame, table: pd.DataFrame | None) -> pd.DataFrame:
     """The logs with the columns of ``signals``. A picture that was sent in several runs gets the result of its own run."""
     import pandas as pd

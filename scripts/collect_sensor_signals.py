@@ -5,8 +5,11 @@
     python scripts/collect_sensor_signals.py --dt 2026-12-28 --rig configs/fusion/kitti_0926.yaml
     python scripts/select_hard_cases.py --dt 2026-12-28 ...
 
-Run it soon: Kafka keeps the LiDAR boxes for one day and the camera boxes for three. All drives of the day must come from the
-vehicle in --rig. A day that was collected before is not replaced without --again, because Kafka may hold less of it now.
+Kafka keeps the LiDAR boxes for one day and the camera boxes for three, so run it the same day, or let it run next to the
+vehicle: with --every 15 instead of --dt it reads today again every 15 minutes, and the two days before once at the start
+and after midnight (UTC). A new reading is merged with the stored one, so nothing is lost when Kafka holds less of the day than before.
+All drives must come from the vehicle in --rig. After a run with a wrong --rig delete the stored day first (the key is in the
+output): the merge would keep its values wherever Kafka has no newer ones. Do not run two of these programs for the same day.
 """
 
 from __future__ import annotations
@@ -15,8 +18,9 @@ import argparse
 import json
 import logging
 import sys
+import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +39,10 @@ from src.platform.training.hard_cases import HardCaseConfig  # noqa: E402
 logger = logging.getLogger(__name__)
 CONFIG = REPO_ROOT / "configs" / "training" / "hard_case.yaml"
 SILENT_S = 10.0  # Kafka has messages left but sends none
+
+
+class NoPictures(ValueError):
+    """Kafka has no camera boxes of the day."""
 
 
 def read_day(topic: str, day: str, make_consumer: Callable[[], Any]) -> list[sensor_signals.Received]:
@@ -80,28 +88,51 @@ def read_day(topic: str, day: str, make_consumer: Callable[[], Any]) -> list[sen
     return found
 
 
-def collect(day: str, rig: Rig, cfg: HardCaseConfig, store: ObjectStore, make_consumer: Callable[[], Any], again: bool = False) -> dict:
-    if not again and sensor_signals.load(store, day) is not None:
-        raise ValueError(f"{day} was collected before; --again replaces it")
+def collect(day: str, rig: Rig, cfg: HardCaseConfig, store: ObjectStore, make_consumer: Callable[[], Any]) -> dict:
     pictures, scans = (read_day(TOPICS[t], day, make_consumer) for t in ("inference", "lidar_objects"))
     if not pictures:
-        raise ValueError(f"no camera boxes of {day} in Kafka")
-    table = sensor_signals.signals(pictures, scans, rig, cfg)
+        raise NoPictures(f"no camera boxes of {day} in Kafka")
+    table = sensor_signals.merge(sensor_signals.load(store, day), sensor_signals.signals(pictures, scans, rig, cfg))
     if without := int(table["unseen"].isna().sum()):
         logger.warning("%d of %d pictures have no scan of the same moment: their camera_lidar signal is unknown", without, len(table))
     return {"key": sensor_signals.store_signals(store, day, table), "pictures": len(table), "scans": len(scans),
             "with_scan": int(table["unseen"].notna().sum()), "unseen": int(table["unseen"].sum()), "broken": int(table["broken"].sum())}
 
 
+def keep_collecting(every_s: float, collect_day: Callable[[str], dict], now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                    sleep: Callable[[float], None] = time.sleep) -> None:
+    """Runs until it is stopped. A round that fails is reported and the next one tries again."""
+    finished: set[date] = set()  # days that were read after their end
+    while True:
+        today = now().date()
+        for day in (today - timedelta(days=2), today - timedelta(days=1), today):  # Kafka has nothing complete from before
+            if day in finished:
+                continue
+            try:
+                logger.info("%s", json.dumps(collect_day(str(day))))
+            except NoPictures as e:
+                logger.info("%s", e)
+            except Exception as e:  # noqa: BLE001 - Kafka or the store is away for a while
+                logger.error("%s was not collected: %s", day, e)
+                continue
+            if day != today:
+                finished.add(day)
+        sleep(every_s)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dt", required=True, help="day of the logs, YYYY-MM-DD (UTC)")
+    when = ap.add_mutually_exclusive_group(required=True)
+    when.add_argument("--dt", help="day of the logs, YYYY-MM-DD (UTC)")
+    when.add_argument("--every", type=float, metavar="MINUTES", help="keep running and read today again after so many minutes")
     ap.add_argument("--rig", required=True, type=Path, help="the vehicle, configs/fusion/*.yaml")
     ap.add_argument("--config", type=Path, default=CONFIG)
     ap.add_argument("--store", default="s3", help="s3 (Silver) or local:<folder>")
     ap.add_argument("--bootstrap", default="localhost:9092")
-    ap.add_argument("--again", action="store_true", help="replace what was collected for this day")
     args = ap.parse_args(argv)
+    if args.every is not None and not 1 <= args.every <= 720:
+        ap.error("--every must be between 1 and 720 minutes: Kafka keeps the LiDAR boxes for one day")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     def make_consumer() -> Any:
         from confluent_kafka import Consumer
@@ -112,7 +143,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         store = LocalObjectStore(args.store.removeprefix("local:")) if args.store.startswith("local:") else S3ObjectStore()
-        result = collect(args.dt, Rig.load(args.rig), HardCaseConfig.load(args.config), store, make_consumer, args.again)
+        rig, cfg = Rig.load(args.rig), HardCaseConfig.load(args.config)
+        if args.every is not None:
+            keep_collecting(args.every * 60, lambda day: collect(day, rig, cfg, store, make_consumer))
+        result = collect(args.dt, rig, cfg, store, make_consumer)
     except Exception as e:  # noqa: BLE001 - Kafka, the store or the files; one line is enough for the person who runs it
         print(f"error: {e}", file=sys.stderr)
         return 1

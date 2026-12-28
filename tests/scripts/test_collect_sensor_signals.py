@@ -62,14 +62,102 @@ def test_only_valid_messages_of_the_day_are_read():
     assert k.closed == 1
 
 
-def test_day_is_stored_once(tmp_path):
+def test_second_reading_keeps_what_kafka_has_deleted(tmp_path):
     store = LocalObjectStore(tmp_path)
     result = cs.collect(DAY, RIG, CFG, store, kafka)
     assert result["pictures"] == 2 and result["scans"] == 1 and result["with_scan"] == 1 and result["unseen"] == 1
     assert len(sensor_signals.load(store, DAY)) == 2
-    with pytest.raises(ValueError, match="--again"):
-        cs.collect(DAY, RIG, CFG, store, kafka)
-    assert cs.collect(DAY, RIG, CFG, store, kafka, again=True)["pictures"] == 2
+    later = Kafka({"apcl.inference.results": [[], [sent(picture(1, []), START + 5), sent(picture(7, []), START + 7)]], "apcl.lidar.objects": [[]]})
+    result = cs.collect(DAY, RIG, CFG, store, lambda: later)
+    assert result["pictures"] == 3 and result["scans"] == 0 and result["unseen"] == 1
+    assert sorted(sensor_signals.load(store, DAY)["frame_id"]) == ["000001", "000001", "000007"]
+
+
+class Stop(Exception):
+    pass
+
+
+def _rounds(days, collect_day):
+    """keep_collecting for one round per entry of ``days``."""
+    clock = iter(days)
+
+    def sleep(seconds):
+        assert seconds == 900
+        if not left:
+            raise Stop
+
+    left = list(days)
+
+    def now():
+        left.pop()
+        return cs.datetime.fromisoformat(next(clock))
+
+    with pytest.raises(Stop):
+        cs.keep_collecting(900, collect_day, now, sleep)
+
+
+def test_days_before_are_read_once_at_the_start_and_after_midnight():
+    read = []
+    _rounds(["2026-12-28T23:40", "2026-12-28T23:55", "2026-12-29T00:10", "2026-12-29T00:25"], lambda day: read.append(day) or {})
+    assert read == ["2026-12-26", "2026-12-27", "2026-12-28", "2026-12-28", "2026-12-28", "2026-12-29", "2026-12-29"]
+
+
+def test_a_day_that_failed_until_the_next_midnight_is_not_given_up():
+    read, away = [], True
+
+    def collect_day(day):
+        read.append(day)
+        if away:
+            raise TimeoutError("Kafka is away")
+        return {}
+
+    clock = iter(["2026-12-29T12:00", "2026-12-30T00:10", "2026-12-30T00:25"])
+
+    def now_and_back():
+        nonlocal away
+        at = next(clock)
+        away = at < "2026-12-30"
+        return cs.datetime.fromisoformat(at)
+
+    rounds = iter([None, None])
+
+    def sleep(_):
+        if next(rounds, Stop) is Stop:
+            raise Stop
+
+    with pytest.raises(Stop):
+        cs.keep_collecting(900, collect_day, now_and_back, sleep)
+    assert read == ["2026-12-27", "2026-12-28", "2026-12-29", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-30"]
+
+
+@pytest.mark.parametrize("when", [["--every", "0"], ["--every", "nan"], ["--every", "2880"], [], ["--every", "15", "--dt", DAY]])
+def test_bad_times_are_refused(when):
+    with pytest.raises(SystemExit):
+        cs.main(["--rig", "x.yaml", *when])
+
+
+def test_running_mode_is_started_with_seconds(tmp_path, monkeypatch):
+    def started(every_s, collect_day):
+        assert every_s == 900
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(cs, "keep_collecting", started)
+    assert cs.main(["--every", "15", "--rig", str(cs.REPO_ROOT / "configs/fusion/carla_ego.yaml"), "--store", f"local:{tmp_path}"]) == 1
+
+
+def test_a_failed_round_is_tried_again():
+    read = []
+
+    def collect_day(day):
+        read.append(day)
+        if len(read) == 1:
+            raise TimeoutError("Kafka is away")
+        if day == "2026-12-28":
+            raise cs.NoPictures("none")
+        return {}
+
+    _rounds(["2026-12-28T10:00", "2026-12-28T10:15", "2026-12-28T10:30"], collect_day)
+    assert read == ["2026-12-26", "2026-12-27", "2026-12-28", "2026-12-26", "2026-12-28", "2026-12-28"]
 
 
 def test_kafka_that_stops_sending_is_an_error_and_not_a_short_day(tmp_path):

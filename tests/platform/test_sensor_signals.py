@@ -109,6 +109,17 @@ def test_result_reaches_the_log_of_its_own_run(tmp_path):
     assert np.isnan([scored["signal_camera_lidar"].iloc[2], scored["signal_confidence"].iloc[2], scored["signal_fragmentation"].iloc[2]]).all()
 
 
+def test_merge_keeps_what_only_one_reading_knows():
+    a, c = seen(person()), seen(person(y=0.1))
+    first = table([picture(0, [a]), picture(1, [])], [scan(1, [person()])])
+    second = table([picture(0, [a]), picture(1, []), picture(2, [c])])  # the scan is gone, the next picture has come
+    out = ss.merge(first, second).sort_values("frame_id")
+    assert out["frame_id"].tolist() == ["000000", "000001", "000002"] and list(out.columns) == list(ss.COLUMNS)
+    assert out["broken"].tolist() == [pd.NA, 1, pd.NA] and out["unseen"].tolist() == [pd.NA, 1, pd.NA]
+    assert out["confidences"].tolist() == [[0.8], [], [0.8]]
+    assert ss.merge(None, second).equals(second)
+
+
 def test_logs_without_signals_stay_as_they_are():
     logs = _logs([1.0])
     assert ss.attach(logs, None) is logs
