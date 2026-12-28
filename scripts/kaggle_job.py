@@ -209,7 +209,14 @@ def bring_home(name: str, origin: str) -> tuple[dict[str, str], list[str]]:
         tar.extractall(out, filter="data")
     failed = [f"gpu {r['gpu']}: {' '.join(r['command'])}: exit code {r['exit_code']}"
               for r in json.loads((out / "result.json").read_text()) if r["exit_code"]]
-    return import_runs(out / "mlflow", origin, resolve_tracking_uri()), failed
+    runs = import_runs(out / "mlflow", origin, resolve_tracking_uri())
+    try:
+        from scripts.job_notebook import runs_of, save
+
+        print(f"kept as {save(folder_of(name), origin, runs_of(origin))}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - the runs are safe; the notebook can be made again
+        print(f"no notebook in experiments/notebooks: {e!r}; scripts/job_notebook.py makes it", file=sys.stderr)
+    return runs, failed
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,0 +1,32 @@
+experiment:
+  name: averaged-weights
+  hypothesis: >-
+    Models that were trained from the same COCO weights can be averaged weight by weight. The average forgets less and finds
+    more than its parts, at the cost of one model at run time. Published for detectors on infrared pictures: WiSE-OD
+    (arXiv 2507.18925, table 4), YOLOv8n AP50 56.4 fine-tuned, 60.4 averaged with the model before the fine-tuning.
+  dataset: bdd100k and kitti
+  split: official val splits of both (10000 and 3769 pictures); no training
+  split_hash: 5adb268546dcedbe (KITTI val)
+  candidates:   # plain mean of all weights and of the running statistics
+    seeds: [4fd034bb85e940ddbf05402592a71637, 65ed7304f7a44e55ba4ec970e863eeea, 25feb4cd8ee746a092e28fdd05b3f796]   # random, seeds 42 to 44
+    domains: [9eac38897eb6403390919510cb7e970b, 65ed7304f7a44e55ba4ec970e863eeea]   # KITTI alone, KITTI with BDD100K pictures
+  baseline: the three random runs, scored by their training (last epoch, same protocol)
+  metrics: [AP50 of Pedestrian on BDD100K val, mAP50 on KITTI val]
+  decide_before_looking: >-
+    A candidate goes on to the nine scenarios only if its BDD100K AP50 of Pedestrian is at least one point above the best of the
+    three random runs and its KITTI mAP50 at most one point below their mean.
+  seed: none (no training, no random choice)
+  hardware: "RTX 4060 8GB VRAM, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-a/averaged-weights
+  limitations:
+    - the paper averages a model with its own ancestor; here the parts are siblings with the same ancestor, which is a harder case
+    - the KITTI-only model is its best epoch on KITTI val, the others are their last epoch
+    - one average per candidate, no search for a better share
+  results:   # last epoch protocol of the baseline, percent
+    baseline_random_runs: {bdd100k_AP50_Pedestrian: [39.5, 40.5, 40.2], kitti_mAP50: [53.4, 53.5, 54.1]}
+    seeds: {run: 02f29c10b766451eb89a1b9aef800b71, bdd100k_AP50_Pedestrian: 38.0, bdd100k_mAP50: 41.7, kitti_mAP50: 54.6}
+    domains: {run: be8b2fca13ed4b62bbf248916405e464, bdd100k_AP50_Pedestrian: 22.8, bdd100k_mAP50: 29.3, kitti_mAP50: 55.1}
+  conclusion: >-
+    Neither candidate passes the rule. Averaging gains about one point of mAP50 on KITTI and loses on BDD100K, most of all with
+    the KITTI-only model. The scenarios were not run.
+  status: negative

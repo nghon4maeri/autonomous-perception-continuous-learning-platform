@@ -193,6 +193,17 @@ def run(name: str, gpu: str, limit: float) -> None:
         print(e, file=sys.stderr)
 
 
+def keep_logs(name: str) -> None:
+    """Fetch the logs of the commands, for the notebook of the job. The results do not depend on them."""
+    logs = folder_of(name) / "output" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    for i in range(len(json.loads((folder_of(name) / "bundle" / "job.json").read_text())["queues"][0])):
+        try:
+            colab("download", "-s", f"apcl-{name}", f"/kaggle/working/logs/gpu0-{i}.log", str(logs / f"gpu0-{i}.log"))
+        except (RuntimeError, OSError) as e:
+            print(f"no log of command {i}: {e}", file=sys.stderr)
+
+
 def finish(name: str, limit: float) -> None:
     """Wait for the end of the job, bring its files home, stop the session."""
     session, out = f"apcl-{name}", folder_of(name) / "output"
@@ -212,6 +223,7 @@ def finish(name: str, limit: float) -> None:
         keep_checkpoints(name)
         if time.monotonic() > limit:  # its program may be dead without a marker, and the session costs all the same
             files = save(session, out)
+            keep_logs(name)
             print(f"no end within --max-hours: the session is stopped, {len(files)} files were saved", file=sys.stderr)
             break
         print("the job still runs", flush=True)
@@ -223,6 +235,7 @@ def finish(name: str, limit: float) -> None:
                 colab("download", "-s", session, f"/kaggle/working/{result}", str(out / result))
             with tarfile.open(out / "mlflow.tar") as tar:
                 tar.getmembers()  # raises when the file is cut off
+        keep_logs(name)
     colab("stop", "-s", session)
     if missing := [r for r in RESULTS if r not in files]:
         raise LookupError(f"the job left no {' and no '.join(missing)}; its output above says why. The session is stopped")

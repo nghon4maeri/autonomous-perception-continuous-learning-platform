@@ -140,6 +140,7 @@ class Colab:
 
     def __init__(self, looks=0, files=job.RESULTS, done=(FIRST,), fails=(), started=99, outage=()):
         self.started, self.outage, self.asked = started, outage, 0  # outage: the questions for the status that fail
+        self.log = None
         self.there, self.sent, self.dies = None, [], []  # folder with the checkpoints of the job; uploaded bytes; epochs at which it is lost
         self.calls, self.lives, self.looks, self.files, self.done, self.fails = [], False, looks, files, done, set(fails)
 
@@ -158,6 +159,11 @@ class Colab:
             if self.there is None or not (source := self.there / args[3].rsplit("/", 1)[1]).exists():
                 raise RuntimeError("colab download: no such file")
             Path(args[4]).write_bytes(source.read_bytes())
+            return ""
+        if what == "download" and "/logs/" in args[3]:
+            if self.log is None:
+                raise RuntimeError("colab download: no such file")
+            Path(args[4]).write_text(self.log)
             return ""
         self.calls.append(what)
         if what == "upload":
@@ -265,6 +271,14 @@ def test_checkpoint_that_is_cut_off_does_not_replace_a_good_one_and_is_reported(
     (folder / "output/checkpoints/gpu0-0" / f"{ARCHIVE}.part").write_text("left over")
     with tarfile.open(job.pack("people")) as tar:
         assert [n for n in tar.getnames() if "checkpoints" in n] == [f"checkpoints/gpu0-0/{ARCHIVE}"]
+
+
+def test_log_of_the_command_comes_home_and_a_missing_one_does_no_harm(built):
+    colab = Colab()
+    built(colab)
+    colab.log = "epoch 40"
+    assert job.main(["--name", "people"]) == 0
+    assert (job.folder_of("people") / "output/logs/gpu0-0.log").read_text() == "epoch 40"
 
 
 def test_job_that_failed_leaves_its_last_epoch_here(built, tmp_path):
