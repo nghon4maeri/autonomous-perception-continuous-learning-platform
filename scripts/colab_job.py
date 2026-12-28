@@ -7,20 +7,31 @@
 
 Needs the Colab CLI (google-colab-cli), logged in. One session has one GPU, so a job may only use --gpu0. A session costs
 compute units until it is stopped. That happens when the job has ended and its files are here, when it left none, or after
---max-hours. A lost
+--max-hours. That limit must leave time for the downloads and the setup before a training and for its evaluation after it:
+results come home only when a command has ended. A lost
 connection does not end the job: this program goes on waiting. If this program itself is ended, the session stays, and
 ``--collect`` waits for it again. ``--collect`` also repeats a failed copy to MLflow.
+
+The last epoch of every training is fetched while it runs (output/checkpoints). If Colab takes the machine away, a new session
+goes on from there, at most --restarts times and only if the lost one had finished an epoch. The same command also goes on after
+--max-hours or after this computer was off. To stop a job for good, end this program first and then the session: a session that
+is gone while this program runs is replaced after some minutes. --fresh starts again from the first epoch. Jobs that were built before
+src/common/checkpoints.py existed have no checkpoints.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import shutil
 import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from mlflow.exceptions import MlflowException
@@ -30,11 +41,19 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.colab_entry import ENDED, STARTED  # noqa: E402
-from scripts.kaggle_job import DET3D, bring_home, folder_of  # noqa: E402
+from scripts.kaggle_job import bring_home, folder_of  # noqa: E402
+from src.common.checkpoints import ARCHIVE, MARKER, read_state  # noqa: E402
 
 GPUS = ("T4", "L4", "A100")
 RESULTS = ("mlflow.tar", "result.json")
 WAIT_S, TRIES = 120, 3
+KEEP_S = 120  # between two looks for a new checkpoint while the job runs
+PAUSE_S = 300  # before a new session, for a person who stopped the old one on purpose
+PART = 15 * 2**20  # an upload of 100 MB was cut off after 30 seconds
+
+
+class SessionGone(LookupError):
+    """Colab has taken the machine away."""
 
 
 def colab(*args: str, quiet: bool = True, seconds: float | None = None) -> str:
@@ -53,15 +72,83 @@ def pack(name: str) -> Path:
     job = json.loads((out / "bundle" / "job.json").read_text())
     if len(job["queues"]) != 1:
         raise ValueError("a Colab session has one GPU: build the job with --gpu0 only")
-    if any(command[0] == DET3D for command in job["queues"][0]):
-        raise ValueError("the 3D detector needs the point clouds, which are not loaded here: run it on Kaggle")
     if any(p.startswith("kitti/tracking/") for p in json.loads((out / "bundle" / "inputs" / "kitti_sha256.json").read_text())):
         raise ValueError("this job reads KITTI tracking pictures, which are not loaded here: run it on Kaggle")
     archive = out / "bundle.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(out / "bundle", ".")
         tar.add(out / "notebook" / "kaggle_entry.py", "kaggle_entry.py")
+        if saved := progress(name):
+            for command in saved:
+                tar.add(out / "output" / "checkpoints" / command / ARCHIVE, f"checkpoints/{command}/{ARCHIVE}")
+            print(f"going on after epoch: {saved}", flush=True)
     return archive
+
+
+def progress(name: str) -> dict[str, int]:
+    """Folder of a command -> its finished epochs that are safe on this computer."""
+    found = {p.parent.name: read_state(p) for p in sorted((folder_of(name) / "output" / "checkpoints").glob(f"*/{ARCHIVE}"))}
+    return {command: state["epoch"] for command, state in found.items() if state}
+
+
+def keep_checkpoints(name: str) -> None:
+    """Fetch the checkpoints that are newer than those here. Never fails: the next look will do."""
+    session, folder = f"apcl-{name}", folder_of(name)
+    for i in range(len(json.loads((folder / "bundle" / "job.json").read_text())["queues"][0])):
+        command = f"gpu0-{i}"
+        home, there = folder / "output" / "checkpoints" / command, f"/kaggle/working/checkpoints/{command}"
+        part = home / f"{ARCHIVE}.part"
+        try:
+            home.mkdir(parents=True, exist_ok=True)
+            colab("download", "-s", session, f"{there}/{MARKER}", str(home / MARKER))
+            epoch = json.loads((home / MARKER).read_text())["epoch"]
+        except (RuntimeError, OSError, ValueError):  # no epoch yet, or no connection
+            continue
+        if epoch <= progress(name).get(command, 0):
+            continue
+        try:
+            colab("download", "-s", session, f"{there}/{ARCHIVE}", str(part))
+            state = read_state(part)
+            if state is None:
+                raise OSError("the archive is cut off")
+            part.replace(home / ARCHIVE)
+            print(f"{command}: epoch {state['epoch']} is safe here", flush=True)
+        except (RuntimeError, OSError) as e:
+            print(f"{command}: epoch {epoch} is NOT safe here: {e}", file=sys.stderr, flush=True)
+
+
+@contextlib.contextmanager
+def keeping(name: str) -> Iterator[None]:
+    """``colab exec`` blocks until the job ends, so a thread fetches the checkpoints meanwhile."""
+    stop = threading.Event()
+
+    def look() -> None:
+        while not stop.wait(KEEP_S):
+            keep_checkpoints(name)
+
+    thread = threading.Thread(target=look, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
+def upload(session: str, archive: Path) -> None:
+    """In parts that colab_entry.py puts together."""
+    with archive.open("rb") as whole:
+        for number, block in enumerate(iter(lambda: whole.read(PART), b"")):
+            part = archive.with_name("part")
+            part.write_bytes(block)
+            for left in reversed(range(TRIES)):
+                try:
+                    colab("upload", "-s", session, str(part), f"/content/bundle.tar.gz.{number:03d}")
+                    break
+                except RuntimeError:
+                    if not left:
+                        raise
+            part.unlink()
 
 
 def exists(session: str) -> bool:
@@ -94,13 +181,14 @@ def run(name: str, gpu: str, limit: float) -> None:
     except RuntimeError as e:
         raise RuntimeError(f"{e}\nlook at colab sessions: a machine may have been started all the same") from e
     try:
-        colab("upload", "-s", session, str(archive), "/content/bundle.tar.gz")
+        upload(session, archive)
     except BaseException:
         colab("stop", "-s", session)
         raise
     try:
-        colab("exec", "-s", session, "-f", str(REPO_ROOT / "scripts" / "colab_entry.py"), "--timeout", "0", quiet=False,
-              seconds=max(limit - time.monotonic(), 0))
+        with keeping(name):
+            colab("exec", "-s", session, "-f", str(REPO_ROOT / "scripts" / "colab_entry.py"), "--timeout", "0", quiet=False,
+                  seconds=max(limit - time.monotonic(), 0))
     except RuntimeError as e:  # the job has failed, or only the connection to it: finish() finds out
         print(e, file=sys.stderr)
 
@@ -113,7 +201,7 @@ def finish(name: str, limit: float) -> None:
     while (files := marker(session, ENDED, out)) is None:
         try:
             if not exists(session):
-                raise LookupError(f"the session {session} is gone, and its results with it")
+                raise SessionGone(f"the session {session} is gone; epochs that are safe here: {progress(name) or 'none'}")
             started = started or marker(session, STARTED, out) is not None
             misses += not started
         except RuntimeError as e:  # no connection to Colab now; the job does not need it
@@ -121,6 +209,7 @@ def finish(name: str, limit: float) -> None:
         if misses >= TRIES:
             colab("stop", "-s", session)
             raise LookupError(f"the job never started; the session {session} is stopped")
+        keep_checkpoints(name)
         if time.monotonic() > limit:  # its program may be dead without a marker, and the session costs all the same
             files = save(session, out)
             print(f"no end within --max-hours: the session is stopped, {len(files)} files were saved", file=sys.stderr)
@@ -128,6 +217,7 @@ def finish(name: str, limit: float) -> None:
         print("the job still runs", flush=True)
         time.sleep(WAIT_S)
     else:
+        keep_checkpoints(name)  # a command that failed goes on from its last epoch
         if set(RESULTS) <= set(files):
             for result in RESULTS:
                 colab("download", "-s", session, f"/kaggle/working/{result}", str(out / result))
@@ -136,6 +226,21 @@ def finish(name: str, limit: float) -> None:
     colab("stop", "-s", session)
     if missing := [r for r in RESULTS if r not in files]:
         raise LookupError(f"the job left no {' and no '.join(missing)}; its output above says why. The session is stopped")
+
+
+def run_to_the_end(name: str, gpu: str, limit: float, restarts: int) -> None:
+    """A new session when Colab takes one away, as long as each of them gets further than the one before."""
+    for left in reversed(range(restarts + 1)):
+        before = sum(progress(name).values())
+        run(name, gpu, limit)
+        try:
+            return finish(name, limit)
+        except SessionGone as e:
+            if not left or sum(progress(name).values()) <= before or time.monotonic() > limit:
+                raise
+            print(f"{e}\na new session goes on in {PAUSE_S} seconds; end this program if you stopped the old one yourself",
+                  file=sys.stderr, flush=True)
+            time.sleep(PAUSE_S)
 
 
 def save(session: str, out: Path) -> list[str]:
@@ -163,17 +268,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gpu", choices=GPUS, default="T4", help="the others cost more compute units per hour")
     ap.add_argument("--collect", action="store_true", help="wait for a job that was started before, fetch its results and stop it")
     ap.add_argument("--max-hours", type=float, default=10, help="stop the session after this time even if the job has not ended")
+    ap.add_argument("--restarts", type=int, default=2, help="new sessions at most, when Colab takes the machine away")
+    ap.add_argument("--fresh", action="store_true", help="put the checkpoints of an earlier try aside and start with the first epoch")
     args = ap.parse_args(argv)
+    if args.fresh and args.collect:
+        ap.error("--collect takes the job as it is, --fresh starts a new one")
     hint = (f"If colab sessions shows apcl-{args.name}, it still costs compute units: go on with --collect, or stop it with "
-            f"colab stop -s apcl-{args.name}")
+            f"colab stop -s apcl-{args.name}. If it is gone: the same command without --collect goes on from the last safe epoch")
+    saved = folder_of(args.name) / "output" / "checkpoints"
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: sys.exit(f"ended from outside. {hint}"))
     try:
         limit = time.monotonic() + args.max_hours * 3600
+        if args.fresh and saved.exists():
+            saved.rename(saved.with_name(f"checkpoints-{time.strftime('%Y%m%d-%H%M%S')}"))
         if not args.collect:
-            run(args.name, args.gpu, limit)
+            run_to_the_end(args.name, args.gpu, limit, args.restarts)
         # Without a session --collect can still copy the files of an earlier try. A new job never falls back to old files.
-        if not args.collect or exists(f"apcl-{args.name}") or not (folder_of(args.name) / "output" / "result.json").exists():
+        elif exists(f"apcl-{args.name}") or not (folder_of(args.name) / "output" / "result.json").exists():
             finish(args.name, limit)
         runs, failed = bring_home(args.name, f"colab/apcl-{args.name}")
         failed += not_run(args.name)
@@ -181,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e or type(e).__name__}\n{hint}", file=sys.stderr)
         return 1
     print(json.dumps(runs, indent=1))
+    if not failed:
+        shutil.rmtree(saved, ignore_errors=True)  # the runs are in MLflow
     if failed:
         print("\n".join(["these commands failed:", *failed]), file=sys.stderr)
     return 1 if failed else 0

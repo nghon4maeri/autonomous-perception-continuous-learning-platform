@@ -70,12 +70,33 @@ def test_queue_goes_on_after_a_failure_and_fills_the_placeholders(tmp_path, monk
     monkeypatch.setattr(entry, "WORK", tmp_path)
     app = tmp_path / "app"
     app.mkdir()
-    (app / "a.py").write_text("import os, sys; print(sys.argv[1:], os.environ['CUDA_VISIBLE_DEVICES']); sys.exit(len(sys.argv) - 2)")
+    (app / "a.py").write_text("import os, sys; print(sys.argv[1:], os.environ['CUDA_VISIBLE_DEVICES'], os.environ['APCL_CHECKPOINTS']); sys.exit(len(sys.argv) - 2)")
     commands = [["a.py", "{weights}", "x"], ["a.py", "{work}"]]
     done = []
-    entry.run_queue(0, commands, Path(sys.executable), app, {}, tmp_path, done.append)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    entry.run_queue(0, commands, Path(sys.executable), app, {}, logs, done.append)
     assert [(r["gpu"], r["command"], r["exit_code"]) for r in done] == [(0, commands[0], 1), (0, commands[1], 0)]
-    assert (tmp_path / "gpu0-1.log").read_text().strip() == f"['{tmp_path / 'gpu0-1'}'] 0"
+    assert (logs / "gpu0-1.log").read_text().strip() == f"['{tmp_path / 'gpu0-1'}'] 0 {tmp_path / 'checkpoints/gpu0-1'}"
+
+
+def test_checkpoints_of_the_bundle_reach_the_command_they_belong_to(tmp_path, monkeypatch):
+    bundle, output = tmp_path / "input/bundle", tmp_path / "output"
+    for folder in ("code", "inputs", "checkpoints/gpu0-0"):
+        (bundle / folder).mkdir(parents=True)
+    (bundle / "code/a.py").write_text("import os, pathlib; print(pathlib.Path(os.environ['APCL_CHECKPOINTS'], 'checkpoint.tar').read_text())")
+    (bundle / "checkpoints/gpu0-0/checkpoint.tar").write_text("epoch 7")
+    (bundle / "inputs/kitti_sha256.json").write_text("{}")
+    (bundle / "job.json").write_text(json.dumps({"commit": "c", "weights": {}, "queues": [[["a.py"]]]}))
+    for name, value in (("INPUT", tmp_path / "input"), ("OUTPUT", output), ("WORK", tmp_path / "work")):
+        monkeypatch.setattr(entry, name, value)
+    for name in ("link_kitti", "save"):
+        monkeypatch.setattr(entry, name, lambda *a: None)
+    monkeypatch.setattr(entry, "install", lambda *a: Path(sys.executable))
+    real = entry.subprocess.run
+    monkeypatch.setattr(entry.subprocess, "run", lambda c, **k: real(c, **k) if c[1] == "a.py" else None)
+    assert entry.main() == 0
+    assert (output / "logs/gpu0-0.log").read_text().strip() == "epoch 7"
 
 
 def test_notebook_needs_only_the_standard_library():

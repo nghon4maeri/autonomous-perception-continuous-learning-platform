@@ -1,0 +1,25 @@
+experiment:
+  name: road-planes-lidar
+  hypothesis: >-
+    The box sampling of the training pastes persons, cyclists and cars from other scans. Without road planes they keep the height
+    of their own scan and may float or sink. Set on the road of the new scan they look like real ones, which should help most
+    for the small classes.
+  dataset: kitti
+  split: official 3DOP train (3712 scans) and val (3769 scans)
+  baseline: 0abf91d28b52404191becc53679daf9d   # x, y, z only, 60 epochs, no road planes
+  change: road planes on in gt_sampling; nothing else (same seed, epochs, batch size, code of OpenPCDet, point clouds by sha256)
+  road_planes: >-
+    train_planes.zip linked in docs/GETTING_STARTED.md of OpenPCDet,
+    sha256 672451441ebbbff360d2a9465f04712f0f4bb8fe033b70203485cf3d803cf2f4
+  metrics:
+    - AP40 3D moderate per class, official KITTI evaluation of OpenPCDet
+  decide_before_looking: >-
+    Road planes are kept if the mean AP40 3D moderate of the three classes rises by at least 1 point and no class falls by more
+    than 1. Only then is a run with 80 epochs, as in the published config, worth its time.
+  seed: 666
+  hardware: Colab T4 (the baseline ran on a Kaggle T4)
+  mlflow_experiment: apcl/track-a/kitti-detection3d
+  limitations:
+    - one seed each; the spread between seeds was not measured, so a small difference proves nothing
+    - the baseline ran on another machine; the GPU type is the same, the number of CPU cores may differ
+  status: draft

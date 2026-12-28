@@ -17,6 +17,9 @@ MLflow rules (mlflow-tracking rules):
 - Log the 6 required params (plus git_commit, eval_protocol) BEFORE training starts.
 - Artifacts: best.pt, eval_results.json (per-class AP), the config file.
 - source="fixture" is only accepted for ``apcl/.../smoke-*`` experiments.
+
+With $APCL_CHECKPOINTS set (src/common/checkpoints.py) every epoch is kept there, and a training that finds its own
+checkpoint goes on from it. The time in ``train_duration_s`` is then that of the last part only.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ import numpy as np
 import torch
 import yaml
 
+from src.common.checkpoints import Checkpoints, key_of
 from src.common.val_stats import ARTIFACT as VAL_STATS_ARTIFACT
 from src.common.val_stats import ValStatsRecorder
 from src.perception.detection.latency import log_latency
@@ -216,6 +220,21 @@ def _ultralytics_mlflow_off() -> Iterator[None]:
         dict.__setitem__(SETTINGS, "mlflow", previous)
 
 
+def _keep_epochs(checkpoints: Checkpoints) -> Any:
+    """Callback for ``on_model_save``. The last epoch is left out: Ultralytics cannot go on from a finished training."""
+
+    def keep(trainer: Any) -> None:
+        done = trainer.epoch + 1
+        if done >= trainer.epochs:
+            return
+        try:
+            checkpoints.save(done, [p for p in (Path(trainer.last), Path(trainer.best)) if p.exists()])
+        except OSError:  # e.g. a full disk; the training itself is fine
+            logger.exception("the checkpoint of epoch %d was not kept", done)
+
+    return keep
+
+
 def _mean(x: Any) -> float:
     return float(np.mean(x))
 
@@ -315,6 +334,16 @@ class YOLOTrainer:
             weights_arg = f"{self.model_name}.pt" if pretrained else f"{self.model_name}.yaml"
         hardware_str = describe_hardware(cuda_available) if hardware is None else hardware
 
+        checkpoints = Checkpoints.from_env(key_of({
+            "model": self.model_name, "run": run_name, "seed": seed, "weights": weights_sha256 or weights_arg, "settings": cfg,
+            "train": split_hash, "val": val_split_hash, "data": data_params,
+        }))
+        weights_dir = project_dir / run_name / "weights"
+        resumed = checkpoints.restore(weights_dir) if checkpoints else 0
+        if resumed:
+            logger.warning("going on after epoch %d", resumed)
+            tags = {**(tags or {}), "resumed_from_epoch": str(resumed)}
+
         with start_apcl_run(
             experiment_name, run_name,
             track="A", dataset="kitti", split="train", source=source, tags=tags,
@@ -341,9 +370,11 @@ class YOLOTrainer:
             })
             mlflow.log_artifact(str(config_path))
 
-            model = YOLO(weights_arg)
+            model = YOLO(str(weights_dir / "last.pt") if resumed else weights_arg)
             recorder = ValStatsRecorder()
             model.add_callback("on_val_batch_end", recorder)
+            if checkpoints:
+                model.add_callback("on_model_save", _keep_epochs(checkpoints))
             t0 = time.monotonic()
             with _ultralytics_mlflow_off():
                 results = model.train(
@@ -356,6 +387,7 @@ class YOLOTrainer:
                     name=run_name,
                     exist_ok=True,
                     verbose=False,
+                    **({"resume": True} if resumed else {}),
                 )
             duration_s = time.monotonic() - t0
 

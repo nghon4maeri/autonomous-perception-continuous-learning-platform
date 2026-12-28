@@ -15,6 +15,7 @@ import pytest
 
 from scripts import colab_entry as entry
 from scripts import colab_job as job
+from src.common.checkpoints import ARCHIVE, MARKER, Checkpoints, read_state
 
 FILES = {
     "training/image_2/000001.png": b"p" * 5000, "training/label_2/000001.txt": b"label", "training/calib/000001.txt": b"calib",
@@ -66,17 +67,19 @@ def serve():
         server.server_close()
 
 
-def test_only_the_needed_part_of_an_archive_is_loaded(serve, tmp_path, monkeypatch):
+@pytest.mark.parametrize("lidar", [False, True])
+def test_only_the_needed_part_of_an_archive_is_loaded(serve, tmp_path, monkeypatch, lidar):
     monkeypatch.setattr(entry, "BLOCK", 1000)
     monkeypatch.setattr(entry, "INPUT", tmp_path)
     content = _zip(FILES)
     url, asked = serve(content)
     monkeypatch.setattr(entry, "ADDRESS", url + "{}")
-    entry.attach({})
+    entry.attach({"velodyne": 1} if lidar else {})
     found = {str(p.relative_to(tmp_path / "kitti-3d")): p.read_bytes() for p in (tmp_path / "kitti-3d").rglob("*.*")}
-    assert found == {n: c for n, c in FILES.items() if "velodyne" not in n and "testing" not in n}
+    assert found == {n: c for n, c in FILES.items() if (lidar or "velodyne" not in n) and "testing" not in n}
     assert (tmp_path / "kitti-tracking/training/image_02").is_dir()
-    assert sum(last - first + 1 for first, last in asked) < len(content) - 5000  # most of the point cloud was skipped
+    if not lidar:
+        assert sum(last - first + 1 for first, last in asked) < len(content) - 5000  # most of the point cloud was skipped
 
 
 def test_server_without_parts_is_an_error(serve):
@@ -91,11 +94,14 @@ def test_session_needs_only_the_standard_library():
 
 
 def test_program_of_kaggle_gets_the_folder_with_the_data(tmp_path, monkeypatch):
-    with tarfile.open(tmp_path / "bundle.tar.gz", "w:gz") as tar:
+    with tarfile.open(tmp_path / "whole", "w:gz") as tar:
         for name, text in (("job.json", "{}"), ("kaggle_entry.py", "INPUT = None\ndef main():\n    return str(INPUT)\n")):
             data = tarfile.TarInfo(name)
             data.size = len(text)
             tar.addfile(data, io.BytesIO(text.encode()))
+    whole = (tmp_path / "whole").read_bytes()
+    for number in range(12):  # .010 comes after .009
+        (tmp_path / f"bundle.tar.gz.{number:03d}").write_bytes(whole[number * 20 : (number + 1) * 20 if number < 11 else None])
     monkeypatch.setattr(entry, "BUNDLE", tmp_path / "bundle.tar.gz")
     monkeypatch.setattr(entry, "INPUT", tmp_path / "input")
     monkeypatch.setattr(entry, "attach", lambda job: None)
@@ -134,6 +140,7 @@ class Colab:
 
     def __init__(self, looks=0, files=job.RESULTS, done=(FIRST,), fails=(), started=99, outage=()):
         self.started, self.outage, self.asked = started, outage, 0  # outage: the questions for the status that fail
+        self.there, self.sent, self.dies = None, [], []  # folder with the checkpoints of the job; uploaded bytes; epochs at which it is lost
         self.calls, self.lives, self.looks, self.files, self.done, self.fails = [], False, looks, files, done, set(fails)
 
     def __call__(self, *args, quiet=True, seconds=None):
@@ -145,7 +152,21 @@ class Colab:
             if not self.lives:
                 raise RuntimeError("colab status: Session not found.")
             return ""
+        if what == "download" and not self.lives:
+            raise RuntimeError("colab download: Session not found.")
+        if what == "download" and "/checkpoints/" in args[3]:
+            if self.there is None or not (source := self.there / args[3].rsplit("/", 1)[1]).exists():
+                raise RuntimeError("colab download: no such file")
+            Path(args[4]).write_bytes(source.read_bytes())
+            return ""
         self.calls.append(what)
+        if what == "upload":
+            self.sent.append(Path(args[3]).read_bytes())
+        if what == "exec" and self.dies:
+            Checkpoints(self.there, "k").save(self.dies.pop(0), [Path(__file__)])
+            job.keep_checkpoints("people")  # what the thread does
+            self.lives = False
+            raise RuntimeError("colab exec: connection lost")
         if what in self.fails:
             raise RuntimeError(f"colab {what}: broken")
         if what in ("new", "stop"):
@@ -177,6 +198,7 @@ def built(tmp_path, monkeypatch):
     """A job as kaggle_job.py builds it."""
     monkeypatch.setattr(job, "folder_of", lambda name: tmp_path / name)
     monkeypatch.setattr(job, "WAIT_S", 0)
+    monkeypatch.setattr(job, "PAUSE_S", 0)
     monkeypatch.setattr(job.signal, "signal", lambda *_: None)
 
     def build(colab, queues=((FIRST,),), hashes=()):
@@ -202,6 +224,100 @@ def test_job_runs_comes_home_and_the_session_is_stopped(built):
     assert job.main(["--name", "people"]) == 0 and colab.calls == WHOLE
     with tarfile.open(folder / "bundle.tar.gz") as tar:
         assert {"./job.json", "kaggle_entry.py"} <= set(tar.getnames())
+
+
+def test_lost_machine_is_replaced_and_the_training_goes_on(built, tmp_path, monkeypatch):
+    colab = Colab()
+    folder = built(colab)
+    colab.there, colab.dies = tmp_path / "there", [3, 7]
+    packed = []
+    original = job.pack
+    monkeypatch.setattr(job, "pack", lambda name: (packed.append(job.progress(name)), original(name))[1])
+    assert job.main(["--name", "people"]) == 0
+    assert packed == [{}, {"gpu0-0": 3}, {"gpu0-0": 7}] and colab.calls == ["new", "upload", "exec"] * 2 + WHOLE
+    with tarfile.open(fileobj=io.BytesIO(colab.sent[-1])) as tar:
+        assert f"checkpoints/gpu0-0/{ARCHIVE}" in tar.getnames()
+    assert not (folder / "output/checkpoints").exists()  # the runs are in MLflow now
+
+
+@pytest.mark.parametrize(("epochs", "sessions"), [([3, 3, 9], 2), ([1, 2, 3, 4], 3)])
+def test_machine_that_is_lost_again_and_again_does_not_cost_without_end(built, tmp_path, capsys, epochs, sessions):
+    colab = Colab()
+    folder = built(colab)
+    colab.there, colab.dies = tmp_path / "there", epochs
+    assert job.main(["--name", "people"]) == 1 and colab.calls.count("new") == sessions
+    assert "goes on from the last safe epoch" in capsys.readouterr().err
+    assert read_state(folder / f"output/checkpoints/gpu0-0/{ARCHIVE}")["epoch"] == 3
+
+
+def test_checkpoint_that_is_cut_off_does_not_replace_a_good_one_and_is_reported(built, tmp_path, capsys):
+    colab = Colab()
+    built(colab)
+    colab.there, colab.lives = tmp_path / "there", True
+    Checkpoints(colab.there, "k").save(3, [Path(__file__)])
+    job.keep_checkpoints("people")
+    Checkpoints(colab.there, "k").save(4, [Path(__file__)])
+    (colab.there / ARCHIVE).write_bytes((colab.there / ARCHIVE).read_bytes()[:5000])
+    job.keep_checkpoints("people")
+    assert json.loads((colab.there / MARKER).read_text())["epoch"] == 4 and job.progress("people") == {"gpu0-0": 3}
+    assert "epoch 4 is NOT safe here" in capsys.readouterr().err
+    folder = job.folder_of("people")
+    (folder / "output/checkpoints/gpu0-0" / f"{ARCHIVE}.part").write_text("left over")
+    with tarfile.open(job.pack("people")) as tar:
+        assert [n for n in tar.getnames() if "checkpoints" in n] == [f"checkpoints/gpu0-0/{ARCHIVE}"]
+
+
+def test_job_that_failed_leaves_its_last_epoch_here(built, tmp_path):
+    colab = Colab(files=[])
+    built(colab)
+    colab.there = tmp_path / "there"
+    Checkpoints(colab.there, "k").save(6, [Path(__file__)])
+    assert job.main(["--name", "people"]) == 1 and job.progress("people") == {"gpu0-0": 6}
+
+
+def test_checkpoints_are_fetched_while_the_job_runs(built, monkeypatch):
+    built(Colab())
+    looked = threading.Event()
+    monkeypatch.setattr(job, "KEEP_S", 0.01)
+    monkeypatch.setattr(job, "keep_checkpoints", lambda name: looked.set())
+    with job.keeping("people"):
+        assert looked.wait(5)
+
+
+def test_fresh_start_puts_the_old_checkpoints_aside(built, tmp_path, monkeypatch):
+    folder = built(Colab())
+    Checkpoints(folder / "output/checkpoints/gpu0-0", "k").save(5, [Path(__file__)])
+    seen = []
+    monkeypatch.setattr(job, "run", lambda name, gpu, limit: seen.append(job.progress(name)))
+    monkeypatch.setattr(job, "finish", lambda name, limit: (_ for _ in ()).throw(LookupError("stop here")))
+    assert job.main(["--name", "people", "--fresh"]) == 1 and seen == [{}]
+    (old,) = (folder / "output").glob("checkpoints-*")
+    assert read_state(old / "gpu0-0" / ARCHIVE)["epoch"] == 5
+
+
+def test_large_bundle_is_sent_in_parts_and_a_part_is_tried_again(built, tmp_path, monkeypatch):
+    colab = Colab()
+    built(colab)
+    monkeypatch.setattr(job, "PART", 1000)
+    (tmp_path / "bundle.tar.gz").write_bytes(content := bytes(range(250)) * 10)
+    original, failures = colab.__call__, [1]
+
+    def flaky(*args, **options):
+        if failures:
+            failures.pop()
+            raise RuntimeError("colab upload: timed out")
+        return original(*args, **options)
+
+    monkeypatch.setattr(job, "colab", flaky)
+    job.upload("s", tmp_path / "bundle.tar.gz")
+    assert b"".join(colab.sent) == content and [len(p) for p in colab.sent] == [1000, 1000, 500]
+
+
+def test_lidar_detector_may_run_here(built):
+    command = ["scripts/train_det3d.py", "--work-dir", "{work}"]
+    colab = Colab(done=(command,))
+    built(colab, queues=[[command]])
+    assert job.main(["--name", "people"]) == 0 and colab.calls == WHOLE
 
 
 def test_lost_connection_does_not_end_the_job(built):
@@ -305,11 +421,11 @@ def test_new_job_whose_machine_is_lost_does_not_take_old_files(built, capsys):
 def test_session_without_a_job_is_stopped(built):
     colab = Colab(fails=["upload"])
     built(colab)
-    assert job.main(["--name", "people"]) == 1 and colab.calls == ["new", "upload", "stop"]
+    assert job.main(["--name", "people"]) == 1 and colab.calls == ["new", *["upload"] * job.TRIES, "stop"]
 
 
 @pytest.mark.parametrize(("change", "message"), [
-    ({"queues": [[FIRST], [SECOND]]}, "one GPU"), ({"queues": [[[job.DET3D]]]}, "3D detector"),
+    ({"queues": [[FIRST], [SECOND]]}, "one GPU"),
     ({"hashes": ["kitti/tracking/training/image_02/0000/000001.png"]}, "tracking pictures"),
 ])
 def test_job_that_cannot_run_there_starts_no_session(built, capsys, change, message):

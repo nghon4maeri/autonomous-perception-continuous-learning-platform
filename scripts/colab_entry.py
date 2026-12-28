@@ -22,6 +22,7 @@ STARTED, ENDED = "started.json", "ended.json"  # written first and last, with th
 ADDRESS = "https://www.kaggle.com/api/v1/datasets/download/{}"  # public datasets need no login
 KITTI, BDD100K = "garymk/kitti-3d-object-detection-dataset", "marquis03/bdd100k"
 KITTI_PARTS = ("training/image_2/", "training/label_2/", "training/calib/", "devkit_object/mapping/")
+POINT_CLOUDS = "training/velodyne/"  # 13 GB, only for the 3D detector
 BLOCK = 32 * 2**20
 
 
@@ -90,8 +91,9 @@ def unpack(archive: zipfile.ZipFile, wanted: Callable[[str], bool], target: Path
 
 
 def attach(job: dict) -> None:
+    parts = (*KITTI_PARTS, POINT_CLOUDS) if "velodyne" in job else KITTI_PARTS
     with zipfile.ZipFile(RemoteFile(ADDRESS.format(KITTI))) as archive:
-        count = unpack(archive, lambda name: any(f"/{part}" in f"/{name}" for part in KITTI_PARTS), INPUT / "kitti-3d")
+        count = unpack(archive, lambda name: any(f"/{part}" in f"/{name}" for part in parts), INPUT / "kitti-3d")
     print(f"KITTI: {count} files", flush=True)
     (INPUT / "kitti-tracking" / "training" / "image_02").mkdir(parents=True)  # colab_job.py refuses a job that reads tracking
     if "bdd100k" in job:
@@ -116,6 +118,9 @@ def mark(name: str) -> None:
 def train() -> int:
     bundle = INPUT / "bundle"
     bundle.mkdir(parents=True)
+    with BUNDLE.open("wb") as whole:  # it came in parts, because a long upload is cut off
+        for part in sorted(BUNDLE.parent.glob(f"{BUNDLE.name}.*")):
+            whole.write(part.read_bytes())
     with tarfile.open(BUNDLE) as tar:
         tar.extractall(bundle, filter="data")
     attach(json.loads((bundle / "job.json").read_text()))

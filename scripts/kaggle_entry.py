@@ -4,7 +4,8 @@ Attached datasets: the bundle of the job (``job.json``, ``code/``, ``inputs/``) 
 that a training reads is compared with the sha256 in the job first, so a copy that differs stops the notebook.
 MLflow writes to a local SQLite store, because the tracking server is not reachable from here. The output is written again
 after every command, so a later failure or the time limit does not cost the finished runs: ``mlflow.tar``, ``logs/`` and
-``result.json`` with the exit codes. ``kaggle_job.py fetch`` copies the runs to the server.
+``result.json`` with the exit codes. ``kaggle_job.py fetch`` copies the runs to the server. ``checkpoints/`` has the last epoch
+of every command (src/common/checkpoints.py); a bundle that brings this folder along makes its commands go on from there.
 """
 
 from __future__ import annotations
@@ -209,7 +210,7 @@ def run_queue(
             words = [w.format(work=WORK / f"gpu{gpu}-{i}", weights=WORK / "weights", inputs=app.parent / "inputs") for w in command]
             print(f"gpu {gpu}: {' '.join(command)}", flush=True)
             started = time.monotonic()
-            code = subprocess.run([str(python), *words], cwd=app, env={**env, "CUDA_VISIBLE_DEVICES": str(gpu)},
+            code = subprocess.run([str(python), *words], cwd=app, env={**env, "CUDA_VISIBLE_DEVICES": str(gpu), "APCL_CHECKPOINTS": str(logs.parent / "checkpoints" / f"gpu{gpu}-{i}")},
                                   stdout=log, stderr=subprocess.STDOUT).returncode
         print(f"gpu {gpu}: exit code {code} after {time.monotonic() - started:.0f} s", flush=True)
         finished({"gpu": gpu, "command": command, "exit_code": code})
@@ -230,6 +231,8 @@ def main() -> int:
         folder.mkdir(parents=True)
     shutil.copytree(bundle / "code", app)
     copy_inputs(bundle / "inputs", WORK / "inputs")
+    if (bundle / "checkpoints").is_dir():
+        shutil.copytree(bundle / "checkpoints", OUTPUT / "checkpoints")
     subprocess.run(["nvidia-smi", "-L"], check=True)
     link_kitti(INPUT, bundle, data)
     verify(data, json.loads((bundle / "inputs" / "kitti_sha256.json").read_text()))
