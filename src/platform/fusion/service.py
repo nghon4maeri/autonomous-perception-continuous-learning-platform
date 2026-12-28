@@ -107,6 +107,7 @@ class _Drive:
     fusion: LiveFusion
     seen: float
     counted: dict[str, int]
+    unchecked: int = 0
     silent: frozenset[str] = frozenset()
 
 
@@ -218,6 +219,8 @@ class FusionService:
         for reason, count in drive.fusion.dropped.items():
             self.metrics.dropped.labels(reason=reason).inc(count - drive.counted.get(reason, 0))
         drive.counted = dict(drive.fusion.dropped)
+        self.metrics.unchecked.inc(drive.fusion.unchecked - drive.unchecked)
+        drive.unchecked = drive.fusion.unchecked
         sent = 0
         for scene in scenes:
             try:

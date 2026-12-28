@@ -144,7 +144,9 @@ def test_the_program_reads_until_it_is_told_to_stop(monkeypatch):
     assert len(client.messages(TOPICS["lidar_objects"])) == 1 and closed
     assert metrics.registry.get_sample_value("apcl_lidar_scans_total", {"status": "skipped"}) == 3
     assert metrics.registry.get_sample_value("apcl_lidar_kafka_contact_timestamp_seconds") > 0
-    assert model.min_score == run_lidar_detector.MIN_CONFIDENCE
+    assert model.min_score == run_lidar_detector.WEAK_CONFIDENCE  # this vehicle has camera_check
+    without = Rig.load(RIG).model_copy(update={"camera_check": False})
+    assert run_lidar_detector.min_confidence(without) == run_lidar_detector.MIN_CONFIDENCE
 
 
 def test_kitti_vehicle_is_the_one_of_the_calibration():

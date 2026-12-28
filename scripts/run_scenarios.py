@@ -30,8 +30,7 @@ import mlflow  # noqa: E402
 import torch  # noqa: E402
 
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
-from scripts.run_lidar_detector import MIN_CONFIDENCE as MIN_CONFIDENCE_3D  # noqa: E402
-from scripts.run_lidar_detector import load_model  # noqa: E402
+from scripts.run_lidar_detector import load_model, min_confidence  # noqa: E402
 from src.common.types import Detection  # noqa: E402
 from src.perception.detection.pointpillars import ego_boxes  # noqa: E402
 from src.perception.detection.trainer import _git_commit, describe_hardware  # noqa: E402
@@ -69,7 +68,7 @@ def detector(weights: Path, imgsz: int) -> rules.Detector:
 
 def detector_3d(run_id: str, rig: Rig) -> rules.Detector3D:
     model = load_model(run_id, "cuda" if torch.cuda.is_available() else "cpu")
-    model.min_score = MIN_CONFIDENCE_3D  # as in the live program
+    model.min_score = min_confidence(rig)  # as in the live program
     camera = rig.to_camera()
     return lambda points: ego_boxes(model, points, camera, rig.classes, rig.road_z)
 
@@ -95,10 +94,12 @@ def run_one(
     if evaluated is None:
         raise ValueError("a camera model or a 3D detector is needed")
     params, rig = mlflow.get_run(evaluated).data.params, Rig.load(RIG)
+    if run_id is None:  # the perfect camera would sort out the false persons of the LiDAR and confirm the weak ones
+        rig = rig.model_copy(update={"camera_check": False})
     details = {"rules": rules.RULES}
     if lidar_run is not None:
-        details = {"rules": rules.CHAIN_RULES, "lidar_run": lidar_run, "lidar_min_confidence": MIN_CONFIDENCE_3D,
-                   "camera": "model" if run_id else "true boxes"}
+        details = {"rules": rules.CHAIN_RULES, "lidar_run": lidar_run, "lidar_min_confidence": min_confidence(rig),
+                   "camera_check": rig.camera_check, "camera": "model" if run_id else "true boxes"}
     with tempfile.TemporaryDirectory() as tmp:
         if run_id is not None:
             weights = Path(mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="best.pt", dst_path=tmp))

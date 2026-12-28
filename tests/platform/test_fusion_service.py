@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from datasets.adapters.schema import BoundingBox3D
 from scripts import run_live_fusion
 from src.common.types import CoordinateFrame, Detection
+from src.fusion.confirm import in_picture
 from src.fusion.live import VehicleState
 from src.fusion.tracker import Detection3D
 from src.platform.fusion.rig import Rig
@@ -88,6 +89,28 @@ def test_three_topics_in_and_dangerous_objects_out(setup):
     assert car["class_name"] == "car" and isinstance(car["tracking_id"], str)
     assert car["position"] == pytest.approx([40, 0], abs=0.3)
     assert {k for k, _ in client.messages(TOPICS["fusion"])} == {"run_1"}
+
+
+def test_a_weak_person_needs_the_camera_and_scans_without_a_picture_are_counted(setup):
+    """The names in the messages are the ones of the models, with a capital letter."""
+    service, client, _ = setup
+    camera = Rig.load(RIG).to_camera()
+    person = Detection3D("Pedestrian", 0.25, BoundingBox3D(15.0, 2.0, 0.9, 0.8, 0.6, 1.8, 0.0, CoordinateFrame.EGO))
+    for sequence_id, pictures in (("seen", True), ("dark", False)):
+        for i in range(8):
+            t = i / 10
+            service.handle(TOPICS["vehicle"], build_vehicle_state_message(
+                sequence_id, VehicleState(t, np.eye(4), np.zeros(2), CoordinateFrame.MAP)))
+            service.handle(TOPICS["lidar_objects"], build_lidar_objects_message(
+                sequence_id=sequence_id, frame_id=str(i), timestamp=t, model="m", model_version="1", objects=[person]))
+            if pictures:
+                service.handle(TOPICS["inference"], build_inference_message(
+                    sequence_id=sequence_id, frame_id=str(i), timestamp=t, model="m", model_version="1",
+                    detections=[Detection(1, "Pedestrian", 0.6, in_picture(person, camera))]))
+    service.close_idle(everything=True)
+    last = {m["sequence_id"]: m["objects"] for m in out(client)}
+    assert [o["class_name"] for o in last["seen"]] == ["pedestrian"] and last["dark"] == []
+    assert service.metrics.registry.get_sample_value("apcl_fusion_scans_unchecked_total") == 8
 
 
 def test_drives_do_not_mix(setup):

@@ -25,6 +25,7 @@ from scipy.spatial.transform import Rotation
 
 from src.common.types import CoordinateFrame, Detection, FusedTrack
 from src.fusion.calibration.camera import Camera, check_pose
+from src.fusion.confirm import CameraCheck, confirm
 from src.fusion.ekf.filter import wrap
 from src.fusion.risk.assessment import EgoState, Risk, RiskConfig, assess_risk
 from src.fusion.tracker import Detection3D, FusionConfig, FusionTracker
@@ -38,6 +39,7 @@ _MAX_STATES = 1000  # kept while no measurement comes; 10 s at 100 Hz
 _TURN_OVER_S = 0.3
 _MAX_WAITING = 200  # measurements
 _RESTART_AFTER = 3  # vehicle states
+_SAME_MOMENT_S = 0.06  # a picture this near to a scan shows the same scene; both sensors run at 10 Hz
 REASONS = ("late", "duplicate", "no_state", "wrong_time", "failed")  # why a message was not used
 
 logger = logging.getLogger(__name__)
@@ -87,6 +89,7 @@ class LiveConfig:
     silent_s: float = 1.0  # a source this far behind the others has failed
     fusion: FusionConfig = field(default_factory=FusionConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
+    check: CameraCheck | None = None  # None: every LiDAR object is believed
 
     def __post_init__(self) -> None:
         for name in ("delay_s", "max_state_gap_s", "max_jump_s", "silent_s"):
@@ -105,6 +108,7 @@ class LiveFusion:
     def __init__(self, camera: Camera, frame: CoordinateFrame, config: LiveConfig | None = None) -> None:
         self.camera, self.frame, self.config = camera, frame, config or LiveConfig()
         self.dropped: Counter[str] = Counter()  # by reason, see REASONS
+        self.unchecked = 0  # scans judged without a picture of the same moment, although ``check`` is on
         self._arrival = itertools.count()
         self._tracker = FusionTracker(self.config.fusion, frame)
         self._start()
@@ -117,6 +121,7 @@ class LiveFusion:
         self._waiting: list[tuple[float, int, int, Sequence]] = []  # heap: time, rank of the sensor, arrival, objects
         self._newest: dict[int, float] = {}  # newest time by rank of the sensor
         self._heard: dict[str, float] = {}  # newest time by source
+        self._picture: tuple[float, Sequence[Detection]] | None = None  # the last one used
         self._first = math.inf
         self._done = (-math.inf, 0)  # time and rank of the last measurement that left the heap
 
@@ -225,11 +230,24 @@ class LiveFusion:
 
     def _use(self, rank: int, objects: Sequence, state: VehicleState) -> Scene:
         if rank == _RANK[_LIDAR]:
+            if self.config.check is not None:
+                picture = self._picture_at(state.timestamp)
+                self.unchecked += picture is None
+                objects = confirm(objects, picture, self.camera, self.config.check)
             sensor, tracks = _LIDAR, self._tracker.add_lidar(state.timestamp, objects, state.pose)
         else:
+            self._picture = state.timestamp, objects
             sensor, tracks = _CAMERA, self._tracker.add_camera(state.timestamp, objects, self.camera, state.pose)
         ego = EgoState(state.pose[:2, 3], state.heading, state.velocity, self.frame, self._turn_rate(state))
         return Scene(state.timestamp, sensor, tracks, assess_risk(tracks, ego, self.config.risk), self.frame)
+
+    def _picture_at(self, timestamp: float) -> Sequence[Detection] | None:
+        """Camera boxes of the moment of a scan, or None. The picture of the same time is still waiting, the LiDAR goes first."""
+        pictures = [(t, objects) for t, rank, _, objects in self._waiting if rank == _RANK[_CAMERA]]
+        if self._picture is not None:
+            pictures.append(self._picture)
+        near = min(pictures, key=lambda p: abs(p[0] - timestamp), default=None)
+        return near[1] if near is not None and abs(near[0] - timestamp) <= _SAME_MOMENT_S else None
 
     def _turn_rate(self, state: VehicleState) -> float:
         """[rad/s], over the last third of a second or a little more; 0 while that is not known."""

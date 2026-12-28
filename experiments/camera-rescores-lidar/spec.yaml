@@ -1,0 +1,42 @@
+experiment:
+  name: camera-rescores-lidar
+  hypothesis: >-
+    A camera box of the same class over the projected LiDAR box is evidence for the object. A score that combines both
+    ranks persons and cyclists better than the LiDAR score alone, without any training of a network.
+    Published for PointPillars on KITTI val, 3D AP moderate: CLOCs (arXiv 2009.00784, table III) pedestrian 51.42 -> 54.17;
+    LCF3D (arXiv 2601.09812, table 5, matching only) mean of the classes 64.35 -> 70.21. Other detectors, so only the direction counts.
+  dataset: kitti
+  split: val (official 3DOP list, 3769 pictures); no network was trained on it
+  baseline: the same LiDAR boxes with their own score
+  lidar_models: [fc7c5a622e9a4abc9b150ed9b0fe8269, 0abf91d28b52404191becc53679daf9d]
+  camera_models: [65ed7304, 9eac3889]   # first the one of the live chain, second the KITTI-only one
+  method: >-
+    Per class a logistic regression on logit(LiDAR score), overlap found or not, logit(camera score of the best box with IoU >= 0.3).
+    Fitted on half of the raw drives and used on the other half, then the other way round. Boxes are never moved, added or removed.
+  metrics:
+    - AP40 3D moderate per class, official KITTI evaluation of OpenPCDet
+    - precision and recall below 30 m at a fixed number of false boxes per scan
+  decide_before_looking: >-
+    Used only if, with camera model 65ed7304 and both LiDAR models, pedestrian AND cyclist AP40 rise by at least 1 point each and
+    car falls by at most 0.5. The CARLA scenarios are not used to choose anything.
+  seed: 42
+  hardware: "RTX 4060 8GB VRAM, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-b/kitti-late-fusion
+  limitations:
+    - camera and LiDAR come from the same moment; live they may be up to 0.1 s apart
+    - one seed per network; halves of val share the city and the sensors
+    - the weights in src/fusion/confirm.py were fitted on all of val but one drive; the numbers below come from the halves
+    - a perfect camera in the scenarios confirms weak persons and removes false ones, so the 8 of 9 is an upper bound
+  results:  # KITTI val, AP40 3D moderate, camera model 65ed7304, LiDAR score alone -> with the camera
+    329c5fe12c6e472481587eb8a402835d: {lidar: 0abf91d2, car: 75.46 -> 75.93, pedestrian: 40.22 -> 46.41, cyclist: 60.24 -> 60.04}
+    30f006555e79485ab39d48b2d016525a: {lidar: fc7c5a62, car: 74.96 -> 75.25, pedestrian: 41.85 -> 46.64, cyclist: 63.55 -> 65.02}
+    persons_below_30_m:  # LiDAR score from 0.45 on -> with the camera, halves; logs are artifacts of the two runs
+      0abf91d2: {false_per_scan_at_same_recall: 0.248 -> 0.109, recall_at_same_false: 0.646 -> 0.714}
+      fc7c5a62: {false_per_scan_at_same_recall: 0.195 -> 0.123, recall_at_same_false: 0.690 -> 0.732}
+    carla_perfect_camera: 7 -> 8 of 9 (c151435454a8498e98de32551730794a, fe2b595a33bd4fb29886765366d664b5)
+    # the 8 of 9 was measured before run_scenarios.py switched the check off for a LiDAR judged alone; it gives 7 of 9 now
+    carla_real_camera: 5 -> 5 of 9 (8a01ae58ac86421dbd30bbfb3234bbbc, 236f41c048024a999e042098b7955865)
+  decision: >-
+    The rule was NOT met: the cyclist does not rise with 0abf91d2. Deviation, decided after seeing the results: the camera is used
+    for pedestrians only, whose gain appears with both LiDAR models. Cars and cyclists keep the LiDAR score.
+  status: complete

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.common.types import CoordinateFrame
 from src.fusion.calibration.camera import Camera
+from src.fusion.confirm import CameraCheck
 from src.fusion.live import LiveConfig
 from src.fusion.risk.assessment import RiskConfig
 
@@ -46,6 +47,7 @@ class Rig(_Strict):
     classes: Annotated[dict[str, str], Field(min_length=1)]
     delay_s: Positive
     road_z: Annotated[float, Field(allow_inf_nan=False)] = 0.0  # height of the road in the ego frame
+    camera_check: bool = False  # persons need both sensors; the 3D detector then sends its weak objects too
 
     @classmethod
     def load(cls, path: Path) -> Rig:
@@ -62,5 +64,6 @@ class Rig(_Strict):
     def live_config(self) -> LiveConfig:
         o = self.outline
         return LiveConfig(
-            delay_s=self.delay_s, risk=RiskConfig(ego_front_m=o.front_m, ego_rear_m=o.rear_m, ego_width_m=o.width_m)
+            delay_s=self.delay_s, check=CameraCheck() if self.camera_check else None,
+            risk=RiskConfig(ego_front_m=o.front_m, ego_rear_m=o.rear_m, ego_width_m=o.width_m),
         )

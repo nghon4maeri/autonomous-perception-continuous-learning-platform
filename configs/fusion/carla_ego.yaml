@@ -20,3 +20,5 @@ outline: {front_m: 2.4, rear_m: 2.4, width_m: 2.0}
 classes: {Car: car, Van: car, Truck: car, Pedestrian: pedestrian, Person_sitting: pedestrian, Cyclist: cyclist}
 
 delay_s: 0.15  # longest wait for a message that comes late
+
+camera_check: true  # persons need both sensors

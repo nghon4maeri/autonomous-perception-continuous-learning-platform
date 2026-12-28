@@ -52,10 +52,13 @@ def test_runs_with_a_real_lidar_do_not_count_for_the_gate(model, tmp_path, capsy
     for name in rules.SCENARIOS:
         record(root, name, None if name == "clear_highway" else 5.0)
     monkeypatch.setattr(run_scenarios, "detector_3d", lambda run_id, rig: lambda points: [])
+    # a perfect camera must not help the LiDAR when that is judged alone
     for arguments, camera in ((["--lidar-run", model], "true boxes"), (["--lidar-run", model, "--run", model], "model")):
         assert run_scenarios.main([*arguments, "--carla-root", str(root)]) == 0
         line = json.loads(next(x for x in capsys.readouterr().out.splitlines() if x.startswith("{")))
         params = mlflow.get_run(line["judged_by"]).data.params
+        checked = camera == "model"
+        assert (params["camera_check"], params["lidar_min_confidence"]) == ((str(checked), "0.1" if checked else "0.45"))
         assert params["rules"] == rules.CHAIN_RULES and params["camera"] == camera and params["lidar_run"] == model
     assert gate_candidate.scenarios_of(model) is None
     with pytest.raises(SystemExit):

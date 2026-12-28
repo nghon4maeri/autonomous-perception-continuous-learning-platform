@@ -110,6 +110,8 @@ class LiveFusionMetrics:
         self.registry = reg = registry if registry is not None else CollectorRegistry()
         self.scenes = Counter("apcl_fusion_scenes", "Scenes sent, by their highest risk.", ["level"], registry=reg)
         self.dropped = Counter("apcl_fusion_dropped", "Measurements not used.", ["reason"], registry=reg)
+        self.unchecked = Counter(
+            "apcl_fusion_scans_unchecked", "LiDAR scans whose persons were judged without a picture of the same moment.", registry=reg)
         for reason in ("late", "duplicate", "no_state", "wrong_time", "failed", "invalid", "too_many_drives"):
             self.dropped.labels(reason=reason).inc(0)
         self.silent = Gauge("apcl_fusion_silent_drives", "Drives in which a source has stopped.", ["source"], registry=reg)
