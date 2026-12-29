@@ -346,7 +346,7 @@ class TestMessages:
         stats = r.replay_sequence("seqA")
         assert len(client.messages("apcl.sensor.camera")) == 3
         assert len(client.messages("apcl.sensor.lidar")) == 3
-        assert client.messages("apcl.sensor.camera")[0][0] == "seqA/000000"
+        assert client.messages("apcl.sensor.camera")[0][0] == "seqA"
         assert client.flush_calls == 1
         assert stats.messages == 6
 

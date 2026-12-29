@@ -3,7 +3,8 @@
 #   python scripts/benchmark_isvc.py load-model --device cpu --onnx <file>
 #   scripts/k8s_install_streaming.sh
 # The namespace is full. Before loading another model or a benchmark, and before going back to the GPU, stop the stream:
-#   kubectl -n apcl-serving scale deployment/apcl-camera-stream --replicas=0
+#   kubectl -n apcl-serving annotate scaledobject apcl-camera-stream autoscaling.keda.sh/paused-replicas=0
+# and afterwards the same with autoscaling.keda.sh/paused-replicas- (scaling the deployment by hand would be undone by KEDA).
 # Back to the GPU: also stop Kafka (kubectl -n apcl-streaming scale statefulset/kafka --replicas=0), which has no place in the
 # memory budget of laptop-s1; then apply overlays/laptop-s1 and serving
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -13,19 +14,25 @@ resources:
   - ../../serving
   - ../../streaming
 patches:
-  # The detector needs 1 GiB less than on the GPU, and Kafka takes it. Together as much as in laptop-s1.
+  # Up to 3 detectors and 2 camera streams, with the waypoint. What the detector needs less than on the GPU goes to Kafka: together
+  # as much memory as in laptop-s1. Measured peaks: detector 156 MiB, camera stream 145 MiB, waypoint 130 MiB, Kafka 447 MiB.
   - target: {kind: ResourceQuota, name: apcl-serving-quota}
     patch: |
-      - {op: replace, path: /spec/hard/requests.memory, value: 1536Mi}
-      - {op: replace, path: /spec/hard/limits.memory, value: 1536Mi}
+      - {op: replace, path: /spec/hard/requests.memory, value: 1792Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1792Mi}
+      - {op: replace, path: /spec/hard/requests.cpu, value: "6"}
+      - {op: replace, path: /spec/hard/limits.cpu, value: "6"}
   - target: {kind: InferenceService, name: yolo11n}
     patch: |
+      - {op: replace, path: /spec/predictor/maxReplicas, value: 3}
+      # Pictures per second for each detector: 0.7 x 18.5, what one took through the mesh with 1 CPU (2026-12-29, KITTI pictures).
+      - {op: replace, path: /spec/predictor/autoScaling/metrics/0/external/target/value, value: "13"}
       - {op: replace, path: /spec/predictor/model/storageUri, value: pvc://apcl-model-repo/triton-cpu}
       - op: replace
         path: /spec/predictor/model/resources
         value:
-          requests: {cpu: "2", memory: 1Gi}
-          limits: {cpu: "2", memory: 1Gi}
+          requests: {cpu: "1", memory: 384Mi}
+          limits: {cpu: "1", memory: 384Mi}
       - op: add
         path: /spec/predictor/model/env
         value:

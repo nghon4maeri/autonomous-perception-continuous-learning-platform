@@ -110,7 +110,7 @@ def _run_golden_path(tmp_path: Path, producer: Any, fetch: Fetch, *, strict_orde
     local_paths: list[Path] = []
     for key, msg in cam_msgs:
         validate_message(CAMERA_TOPIC, msg)
-        assert key == f"{msg['sequence_id']}/{msg['frame_id']}"
+        assert key == msg["sequence_id"]
         assert msg["object_uri"].startswith("s3://")
         assert msg["coordinate_frame"] == "camera"
         local = store.local_path(msg["object_uri"])

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -91,7 +92,7 @@ class CameraService:
         self.model, self.model_version = model, model_version
         self.tried_again = tried_again
         self.metrics = metrics or CameraStreamMetrics()
-        self._undelivered = 0
+        self._undelivered, self._counting = 0, threading.Lock()
 
     def handle(self, topic: str, message: dict[str, Any]) -> str:
         """Never raises because of a picture. -> ``ok``, ``failed`` or ``unavailable``"""
@@ -127,9 +128,10 @@ class CameraService:
     def count_undelivered(self) -> None:
         """A message may fail to arrive after ``handle`` has returned, e.g. without the right to write to a topic. Call it regularly."""
         self.producer.poll()
-        total = self.producer.delivery_errors_total
-        self.metrics.undelivered.inc(total - self._undelivered)
-        self._undelivered = total
+        with self._counting:
+            total = self.producer.delivery_errors_total
+            self.metrics.undelivered.inc(total - self._undelivered)
+            self._undelivered = total
 
     def _log(self, message: dict[str, Any], picture: np.ndarray, received: float, seconds: float, status: str) -> None:
         """One row per picture, as the gateway writes it. ``timestamp`` is the clock of this service: it decides the day of the row."""
@@ -147,3 +149,61 @@ class CameraService:
             self.producer.publish_dlq(topic, message if isinstance(message, dict) else {"value": message}, str(exc))
         except Exception:
             logger.exception("the dead letter for a picture was not sent")
+
+
+class Lanes:
+    """Several vehicles at the same time, the pictures of each one after the other, so that its results keep their order.
+
+    Only the newest picture of each camera of a vehicle waits: when a new one comes first, the old one is given to ``skipped`` instead of
+    ``handle``. So a service with too much to do answers for fewer pictures, and not later and later.
+    """
+
+    def __init__(self, handle: Callable[[str, dict[str, Any]], object], skipped: Callable[[], object], threads: int) -> None:
+        self.handle, self.skipped = handle, skipped
+        self._waiting: dict[tuple[str, str], tuple[str, Any]] = {}  # by vehicle and camera, the longest waiting first
+        self._busy: set[str] = set()  # vehicles
+        self._change, self._closed = threading.Condition(), False
+        self._threads = [threading.Thread(target=self._work, daemon=True) for _ in range(threads)]
+        for thread in self._threads:
+            thread.start()
+
+    def add(self, topic: str, message: Any) -> None:
+        names = message if isinstance(message, dict) else {}
+        place = str(names.get("sequence_id")), str(names.get("camera_id"))
+        with self._change:
+            replaced = place in self._waiting
+            self._waiting[place] = (topic, message)  # keeps the place in the queue
+            self._change.notify()
+        if replaced:
+            self.skipped()
+
+    def close(self) -> None:
+        """Ends after the pictures that are being worked on. What still waits is skipped: a program that stops has little time."""
+        with self._change:
+            self._closed = True
+            dropped = len(self._waiting)
+            self._waiting.clear()
+            self._change.notify_all()
+        for _ in range(dropped):
+            self.skipped()
+        for thread in self._threads:
+            thread.join()
+
+    def _work(self) -> None:
+        while True:
+            with self._change:
+                while not (free := [place for place in self._waiting if place[0] not in self._busy]):
+                    if self._closed:
+                        return
+                    self._change.wait()
+                vehicle = free[0][0]
+                self._busy.add(vehicle)
+                item = self._waiting.pop(free[0])
+            try:
+                self.handle(*item)
+            except Exception:
+                logger.exception("a picture was not handled")
+            finally:
+                with self._change:
+                    self._busy.discard(vehicle)
+                    self._change.notify_all()

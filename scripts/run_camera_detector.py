@@ -5,11 +5,12 @@
     python scripts/run_camera_detector.py --isvc-url http://<predictor>/v2/models/yolo11n/infer --model-version <MLflow run>
 
 The results go to apcl.inference.results, where live fusion reads them, and one log per picture to apcl.inference.logs. Several
-of these programs share the work: Kafka gives each of them some of the partitions.
+of these programs share the work: Kafka gives each of them some of the vehicles.
 
-Pictures older than --max-age-s are skipped, because a vehicle has no use for them, and so is a picture for which the model or the
-store does not answer. With 0 every picture is taken, e.g. to work through a recorded drive: the program then waits for the model
-and the store. After a few minutes it gives up with an error, and continues with the same picture when it is started again.
+Pictures older than --max-age-s are skipped, because a vehicle has no use for them. So is a picture for which the model or the store
+does not answer, and one that still waits when the next one of its camera comes. With 0 every picture is taken, e.g. to work
+through a recorded drive: the program then waits for the model and the store. After a few minutes it gives up with an error, and
+continues with the same picture when it is started again.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import numpy as np  # noqa: E402
 from src.perception.detection.remote import build_remote_predictor  # noqa: E402
 from src.platform.ingestion.kafka_consumer import SensorConsumer  # noqa: E402
 from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
-from src.platform.serving.camera_stream import INPUT, CameraService, read_from  # noqa: E402
+from src.platform.serving.camera_stream import INPUT, CameraService, Lanes, read_from  # noqa: E402
 from src.platform.serving.kserve import ModelUnavailable  # noqa: E402
 from src.platform.storage.minio_client import get_client  # noqa: E402
 
@@ -46,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model-version", required=True, help="MLflow run of the served weights")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--max-age-s", type=float, default=1.0, help="older pictures are skipped; 0: none is")
+    ap.add_argument("--parallel", type=int, default=4, help="vehicles at the same time; with --max-age-s 0 always one")
     ap.add_argument("--bootstrap", default="localhost:9092")
     ap.add_argument("--group", default=GROUP, help="Kafka consumer group")
     ap.add_argument("--metrics-port", type=int, default=None, help="Prometheus metrics on this port")
@@ -53,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.max_age_s < 0:
         ap.error("--max-age-s must not be negative")
+    if args.parallel < 1:
+        ap.error("--parallel must be at least 1")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     every = args.max_age_s == 0
@@ -78,15 +82,16 @@ def main(argv: list[str] | None = None) -> int:
         auto_offset_reset="earliest" if every else "latest", keep_until_done=every,
     )
 
-    def work(item: tuple[str, dict]) -> bool:
-        """-> whether the picture is done with"""
+    def work_until_done(item: tuple[str, dict]) -> bool:
+        """-> False: given up, or told to stop"""
         start, wait = time.monotonic(), 1.0
-        while service.handle(*item) == "unavailable" and every:
+        while service.handle(*item) == "unavailable":
             if time.monotonic() - start + wait > GIVE_UP_S or stopping.wait(wait):
                 return False
             wait = min(2 * wait, 15.0)
         return True
 
+    lanes = None if every else Lanes(service.handle, service.metrics.pictures.labels(status="skipped").inc, args.parallel)
     items, skipped = consumer.messages(), 0
     logging.info("ready")
     try:
@@ -97,8 +102,10 @@ def main(argv: list[str] | None = None) -> int:
                 logging.info("stopping")
                 break
             service.count_undelivered()
-            if item is not None:
-                if not work(item):
+            if item is not None and lanes:
+                lanes.add(*item)
+            elif item is not None:
+                if not work_until_done(item):
                     if stopping.is_set():
                         break
                     logging.error("no answer for %d s: giving up", GIVE_UP_S)
@@ -107,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
                 service.metrics.pictures.labels(status="skipped").inc(consumer.skipped - skipped)
                 skipped = consumer.skipped
     finally:
+        if lanes:
+            lanes.close()
         producer.flush()
         service.count_undelivered()
         items.close()  # leaves the consumer group

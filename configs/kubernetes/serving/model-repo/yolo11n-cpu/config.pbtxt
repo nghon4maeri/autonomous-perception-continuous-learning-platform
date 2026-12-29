@@ -12,4 +12,4 @@ instance_group [
   { count: 1, kind: KIND_CPU }
 ]
 # The CPU limit of the pod in overlays/laptop-cpu. By default there is one thread per core of the machine, and they hold each other up.
-parameters { key: "intra_op_thread_count" value: { string_value: "2" } }
+parameters { key: "intra_op_thread_count" value: { string_value: "1" } }

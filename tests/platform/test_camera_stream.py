@@ -1,5 +1,9 @@
 """The camera detector between Kafka topics, with fakes for Kafka, the object store and the model."""
 
+import threading
+import time
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -12,6 +16,7 @@ from src.platform.ingestion.schemas import validate_message
 from src.platform.serving.camera_stream import (
     MAX_IMAGE_BYTES,
     CameraService,
+    Lanes,
     StoreUnavailable,
     read_from,
 )
@@ -154,6 +159,9 @@ def program(setup, monkeypatch):
         def messages(self):
             yield TOPICS["camera"], message()
             seen["done"].append("7")
+            end = time.monotonic() + 5  # it may be worked on in another thread
+            while not any(count(service, s) for s in ("ok", "unavailable")) and time.monotonic() < end:
+                time.sleep(0.005)
             self.skipped = 2
             yield None
 
@@ -191,7 +199,7 @@ def test_a_recorded_drive_waits_for_the_model(program, setup, monkeypatch, argum
         return [CAR]
 
     service.detect = detect
-    monkeypatch.setattr(run_camera_detector.threading, "Event", lambda: type("E", (), {"wait": lambda *_: False, "is_set": lambda _: False})())
+    monkeypatch.setattr(run_camera_detector, "threading", SimpleNamespace(Event=lambda: type("E", (), {"wait": lambda *_: False, "is_set": lambda _: False})()))
     assert run(*arguments) == 0 and seen["done"] == ["7"]
     assert len(calls) - 1 == tries and len(setup[1].messages(TOPICS["inference"])) == results
     assert len(setup[1].messages(TOPICS["logs"])) == rows
@@ -212,7 +220,7 @@ def test_after_a_long_outage_the_program_ends_and_the_picture_is_not_done(progra
 def test_stop_keeps_a_finished_picture_and_leaves_an_unfinished_one(program, monkeypatch, during_work, done):
     seen, service, run = program
     stop = run_camera_detector.threading.Event()
-    monkeypatch.setattr(run_camera_detector.threading, "Event", lambda: stop)
+    monkeypatch.setattr(run_camera_detector, "threading", SimpleNamespace(Event=lambda: stop))
 
     def detect(picture):
         if picture.shape[0] == 48:  # not the blank one
@@ -235,3 +243,59 @@ def test_a_model_with_other_classes_ends_the_program_before_a_picture_is_read(pr
     with pytest.raises(ValueError, match="80 classes"):
         run()
     assert "role" not in seen
+
+
+def test_vehicles_do_not_wait_for_each_other_and_a_new_picture_replaces_a_waiting_one():
+    done, skipped, started, go = [], [], threading.Semaphore(0), threading.Event()
+
+    def handle(topic, message):
+        started.release()
+        if message["frame_id"] == "1":
+            assert go.wait(5)
+        done.append((message["sequence_id"], message["frame_id"]))
+
+    lanes = Lanes(handle, lambda: skipped.append(1), threads=3)
+    for vehicle in "ab":
+        lanes.add("t", {"sequence_id": vehicle, "frame_id": "1"})
+    assert started.acquire(timeout=5) and started.acquire(timeout=5)  # both at the same time
+    for frame in "234":
+        lanes.add("t", {"sequence_id": "a", "frame_id": frame})  # a third thread is free, but "a" is being worked on
+    lanes.add("t", {"sequence_id": "a", "frame_id": "2", "camera_id": "left"})  # another camera replaces nothing
+    assert not started.acquire(timeout=0.1) and len(skipped) == 2
+    go.set()
+    assert started.acquire(timeout=5) and started.acquire(timeout=5)
+    lanes.close()
+    assert [f for v, f in done if v == "a"] == ["1", "4", "2"] and ("b", "1") in done
+
+
+def test_close_finishes_the_picture_in_work_and_skips_the_waiting_one():
+    done, skipped, started, go = [], [], threading.Event(), threading.Event()
+
+    def handle(topic, message):
+        started.set()
+        go.wait(5)
+        done.append(message["frame_id"])
+
+    lanes = Lanes(handle, lambda: (skipped.append(1), go.set()), threads=1)
+    lanes.add("t", {"sequence_id": "a", "frame_id": "1"})
+    assert started.wait(5)
+    lanes.add("t", {"sequence_id": "a", "frame_id": "2", "camera_id": "x"})
+    lanes.close()
+    assert done == ["1"] and skipped == [1]
+
+
+def test_a_lane_goes_on_after_an_error_and_takes_any_message():
+    seen, second = [], threading.Event()
+
+    def handle(topic, message):
+        seen.append(message)
+        if len(seen) == 1:
+            raise RuntimeError("once")
+        second.set()
+
+    lanes = Lanes(handle, lambda: None, threads=1)
+    lanes.add("t", "not an object")
+    lanes.add("t", {"sequence_id": "a"})
+    assert second.wait(5)
+    lanes.close()
+    assert seen == ["not an object", {"sequence_id": "a"}]

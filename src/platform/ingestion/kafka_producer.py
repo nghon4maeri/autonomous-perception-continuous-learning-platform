@@ -97,7 +97,8 @@ class SensorProducer:
             logger.debug("Kafka delivered to %s [%d] @ %d", msg.topic(), msg.partition(), msg.offset())
 
     def publish_camera(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
-        self._publish(TOPICS["camera"], f"{sequence_id}/{frame_id}", payload)
+        """Keyed by drive: its pictures stay in their order, also when several detectors share the work."""
+        self._publish(TOPICS["camera"], sequence_id, payload)
 
     def publish_lidar(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
         """Keyed by drive: live fusion needs the scans of a drive in their order."""

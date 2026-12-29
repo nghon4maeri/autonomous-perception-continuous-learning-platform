@@ -12,8 +12,8 @@ kind: ResourceQuota
 metadata: {name: apcl-streaming-quota, namespace: apcl-streaming}
 spec:
   hard:
-    requests.memory: 1Gi
-    limits.memory: 1Gi
+    requests.memory: 768Mi
+    limits.memory: 768Mi
     requests.cpu: "1"
     limits.cpu: "1"
     requests.nvidia.com/gpu: "0"

@@ -8,8 +8,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: apcl-camera-stream, namespace: apcl-serving}
 spec:
-  replicas: 1
-  strategy: {type: Recreate}  # the quota has no room for a second one
+  strategy: {type: Recreate}  # the quota has no room for more than the ScaledObject below allows
   selector:
     matchLabels: {app: apcl-camera-stream}
   template:
@@ -47,8 +46,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           resources:
-            requests: {cpu: 200m, memory: 256Mi}
-            limits: {cpu: "1", memory: 256Mi}
+            requests: {cpu: 200m, memory: 192Mi}
+            limits: {cpu: "1", memory: 192Mi}
           # Whether its loop has lately read from a reachable Kafka. /metrics itself also answers when the loop hangs.
           readinessProbe:
             exec:
@@ -73,3 +72,20 @@ spec:
       volumes:
         - name: kafka-ca
           configMap: {name: apcl-kafka-ca}
+---
+# By the pictures that arrive, also those that are skipped because they are too old. The lag of the consumer group would say little:
+# skipping keeps it short. One vehicle sends about 10 pictures per second. The topic has 4 partitions to share, and all
+# pictures of a vehicle are in one of them.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: apcl-camera-stream, namespace: apcl-serving}
+spec:
+  scaleTargetRef: {name: apcl-camera-stream}
+  minReplicaCount: 1
+  maxReplicaCount: 2
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://apcl-prometheus.apcl-monitoring.svc.cluster.local:9090
+        query: sum(rate(apcl_camera_pictures_total{job="camera-stream"}[1m]))
+        threshold: "12"  # for each copy

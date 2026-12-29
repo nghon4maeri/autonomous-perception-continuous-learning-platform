@@ -492,7 +492,7 @@ class TestSensorProducer:
     @pytest.mark.parametrize(
         ("method", "topic", "key"),
         [
-            ("publish_camera", "apcl.sensor.camera", "0001/000000"),
+            ("publish_camera", "apcl.sensor.camera", "0001"),
             ("publish_lidar", "apcl.sensor.lidar", "0001"),
             # one drive in one partition: live fusion needs the pictures in their order
             ("publish_inference_result", "apcl.inference.results", "0001"),

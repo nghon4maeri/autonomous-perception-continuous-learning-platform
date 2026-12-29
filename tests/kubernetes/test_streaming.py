@@ -82,7 +82,20 @@ def test_laptop_cpu_needs_no_gpu_and_no_more_memory_than_the_gpu_slice():
     model = _kind(docs, "InferenceService")[0]["spec"]["predictor"]["model"]
     assert "nvidia.com/gpu" not in model["resources"]["limits"]
     assert {"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"} in model["env"]
-    # detector + waypoint (256Mi) + camera stream fill the namespace
-    stream = STREAM["containers"][0]["resources"]["limits"]["memory"]
+    # all copies that the scaling allows and the waypoint (256Mi, 1 CPU) have a place in the namespace
+    stream = STREAM["containers"][0]["resources"]["limits"]
+    copies = named("ScaledObject", "apcl-camera-stream")["spec"]["maxReplicaCount"]
+    detectors = _kind(docs, "InferenceService")[0]["spec"]["predictor"]["maxReplicas"]
+    assert copies > 1 and detectors > 1
     (serving,) = [q for q in _kind(docs, "ResourceQuota") if q["metadata"]["namespace"] == "apcl-serving"]
-    assert _mib(model["resources"]["limits"]["memory"]) + 256 + _mib(stream) <= _mib(serving["spec"]["hard"]["limits.memory"])
+    hard, one = serving["spec"]["hard"], model["resources"]["limits"]
+    assert detectors * _mib(one["memory"]) + 256 + copies * _mib(stream["memory"]) <= _mib(hard["limits.memory"])
+    assert detectors * int(one["cpu"]) + 1 + copies * int(stream["cpu"]) <= int(hard["limits.cpu"])
+
+
+def test_camera_stream_scales_by_its_own_pictures():
+    scaling = named("ScaledObject", "apcl-camera-stream")["spec"]
+    assert scaling["scaleTargetRef"]["name"] == "apcl-camera-stream"
+    (trigger,) = scaling["triggers"]
+    assert 'apcl_camera_pictures_total{job="camera-stream"}' in trigger["metadata"]["query"]
+    assert "replicas" not in named("Deployment", "apcl-camera-stream")["spec"]  # an apply would undo the scaling

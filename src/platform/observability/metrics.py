@@ -148,7 +148,7 @@ class CameraStreamMetrics:
     def __init__(self, registry: CollectorRegistry | None = None) -> None:
         self.registry = reg = registry if registry is not None else CollectorRegistry()
         self.pictures = Counter(
-            "apcl_camera_pictures", "Pictures: ok, failed, unavailable (each try without the model, the store or Kafka), or skipped because they were old.",
+            "apcl_camera_pictures", "Pictures: ok, failed, unavailable (each try without the model, the store or Kafka), or skipped because they were old or a newer one came.",
             ["status"], registry=reg,
         )
         for status in ("ok", "failed", "unavailable", "skipped"):
