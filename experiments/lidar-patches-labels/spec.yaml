@@ -1,0 +1,34 @@
+experiment:
+  name: lidar-patches-labels
+  hypothesis: >-
+    The labelling teacher misses persons that are partly hidden, and each of them teaches the student "nothing here". The LiDAR
+    detector sees many of them. Painting over the places where only the LiDAR sees a person covers most of the missed ones.
+  dataset: kitti
+  split: object val (3DOP list, 3769 pictures, 45 raw drives); neither the teacher nor the LiDAR detector has learned from it
+  split_hash: 5adb268546dcedbe
+  models:
+    teacher: yolo11m at 1280 (training e766608c, thresholds of measurement 12fefd58 from its held-out drives)
+    lidar: 0abf91d28b52404191becc53679daf9d, Pedestrian boxes from 0.45 on, projected into the picture
+  method: >-
+    A LiDAR person counts when no label and no painted place of the teacher overlaps it at IoU 0.3; its box is painted over, except
+    where a label is. A labelled person is covered when it has a label of its class at IoU 0.5 or at least half of it is painted over
+    (the rule of src/platform/labeling/auto_label.py). Hidden persons: KITTI occlusion 1 or 2.
+  metrics: [covered share of the hidden persons with and without LiDAR, share of the new places with a real person, area painted over]
+  decide_before_looking: >-
+    Build it into auto_label.py if the covered share of the hidden persons reaches 0.80 and at least half of the new places hold a real
+    person (at least half of a person of any kind, also Person_sitting and Cyclist, lies inside). Otherwise drop it. This val split
+    chooses no threshold.
+  seed: 0 (nothing random but the resampling of drives)
+  hardware: "CPU only, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-c/lidar-patches-labels
+  mlflow_run: 56cea7d7a68147e4a144864901bf74f2
+  results:
+    hidden_persons: {number: 947, with_a_label: 0.492, covered_by_the_teacher: 0.622, covered_with_lidar: "0.640, 95% interval 0.451 to 0.714"}
+    new_places: {number: 1229, with_a_real_person: 0.033, mostly_in_a_DontCare_area_without_a_person: 0.020}
+    area_painted_over: 1.26% -> 1.46%
+  conclusion: >-
+    Both conditions fail. The persons that the teacher misses are mostly missed by the LiDAR detector too, and 97% of the places where only the
+    LiDAR sees a person hold none. auto_label.py stays as it is. The
+    method itself is the limit: even with a perfect second detector, the real box of every hidden person, painting around the labels covers
+    only 0.675 (computed in the review).
+  status: negative

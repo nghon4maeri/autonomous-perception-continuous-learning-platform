@@ -1,0 +1,37 @@
+experiment:
+  name: wide-camera-input
+  hypothesis: >-
+    The camera model misses small persons because the input makes them small: a KITTI picture is 1242 px wide and is shrunk to 640.
+    At a width of 1280 the same weights find more of the persons that are 12 to 32 px tall at the present input, without training.
+  dataset: kitti, bdd100k
+  split: KITTI object val (3DOP list, 3769 pictures, 45 raw drives); BDD100K val (10000 pictures)
+  split_hash: 5adb268546dcedbe (KITTI object val)
+  model: yolo11s of run 70107d25bef74e03abbaf2daeb320eff (seed 42, trained at 640), last.pt
+  method: >-
+    Validation at imgsz 640 and 1280, everything else equal. The input keeps the shape of the picture: a KITTI picture becomes about
+    1280x384, a BDD100K picture about 1280x736. BDD100K is there for quality only; the live input would be 384x1280.
+    Recall: labelled persons with a box of their class at IoU 0.5 and confidence 0.25, by their height at the 640 input.
+  decide_before_looking: >-
+    Keep the wide input if on both datasets the recall of persons of 12 to 32 px rises by at least 10 points and mAP50 falls by at
+    most 1 point, and p99 on the laptop GPU stays within 20 ms at 384x1280. If only near persons (over 100 px) or mAP50 get worse,
+    train at 1280 instead. If the recall does not rise, drop it. The CARLA scenarios decide nothing here.
+  seed: 42 (training), 0 (resampling whole drives and recordings)
+  hardware: "quality on the CPU; latency on the RTX 4060 8GB VRAM, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-a/wide-camera-input
+  mlflow_run: b73cc0b844fd42f695d7c7355151afb2
+  results:   # 640 -> 1280; difference with 95% interval, in points
+    kitti:
+      map50: 65.5 -> 75.0, +9.5 [6.7, 12.0]
+      recall_of_persons: {12_32_px: "22.4 -> 42.7, +20.3 [12.4, 31.0]", 32_100_px: "61.1 -> 70.8, +9.7 [2.6, 13.2]", over_100_px: "82.1 -> 79.8, -2.3 [-6.2, +2.6]"}
+      false_persons_per_picture: 0.13 -> 0.18
+    bdd100k:
+      map50: 60.0 -> 60.5, +0.5 [-1.2, +2.0]
+      recall_of_persons: {12_32_px: "52.3 -> 58.4, +6.2 [5.0, 7.3]", 32_100_px: "82.1 -> 78.3, -3.8 [-4.9, -2.7]", over_100_px: "88.3 -> 81.6, -6.7 [-10.3, -3.1]"}
+      false_persons_per_picture: 0.52 -> 0.64
+  conclusion: >-
+    Not kept as it is: on BDD100K the small persons gain 6 points instead of 10, and persons over 32 px get worse there, 4 points for 32 to
+    100 px and 7 above. The rule has no case for a recall that rises by less than 10 points. Training at 1280 is therefore a choice made
+    after seeing the results: recall of small persons rises on both datasets and mAP50 does not fall. The idea behind it, not measured, is
+    that a network trained at 640 has seen few objects this large. On KITTI alone the conditions on quality are met.
+  not_measured: p99 at 384x1280 on the laptop GPU; it has to stay within 20 ms before a training at 1280 pays off
+  status: complete

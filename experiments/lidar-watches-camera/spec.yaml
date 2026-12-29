@@ -1,0 +1,43 @@
+# Written before anything was measured. Follows experiments/model-decay-signals, where the camera's own confidences failed.
+experiment:
+  name: lidar-watches-camera
+  hypothesis: >-
+    When the camera model finds less, more objects are seen by the LiDAR only. The share of LiDAR boxes without a camera box therefore
+    tells, without labels, that the camera got worse, also for blur, where the confidences of the camera model were misleading.
+  dataset: kitti
+  split: object val (3DOP list), every third picture as in model-decay-signals; no network was trained on it
+  split_hash: 5adb268546dcedbe
+  camera_models: [4fd034bb85e940ddbf05402592a71637, 65ed7304f7a44e55ba4ec970e863eeea, 25feb4cd8ee746a092e28fdd05b3f796]
+  lidar_model: 0abf91d28b52404191becc53679daf9d, boxes from score 0.45 on, projected into the picture
+  changes: as they are, and darker, blurred, noisy, hazy in two strengths each; the LiDAR scan stays as it is
+  signal: >-
+    Share of the LiDAR boxes (at least 25 px tall in the picture) that no camera box from confidence 0.25 on, of any class, overlaps
+    at IoU 0.3, over a window of 100 pictures in the order of their names
+  truth: "F1 of the window at confidence 0.25 and IoU 0.5 at least 5 points below F1 of the unchanged pictures of the reference half"
+  method: >-
+    The raw drives are split into two halves (seed 0). One half gives the reference F1 and the threshold with the best balanced accuracy,
+    the other half is judged; then the other way round. The numbers are over both judged halves.
+  baseline: brightness and sharpness, as the drift monitor sees them today (0.59, 0.63, 0.68 in the earlier experiment)
+  decide_before_looking: >-
+    It goes into the monitor if for each of the three models AUROC is at least 0.85, at least 70% of the worse windows raise the alarm and
+    at most 10% of the others do. Otherwise drop it.
+  limitations:
+    - the changes are made by a computer, a real fault may look different
+    - rain and fog also harm the LiDAR, which is unchanged here, so the result is an upper bound for bad weather
+    - several windows show the same pictures with another change, so they are not independent
+  seed: 0
+  hardware: "CPU only, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-c/lidar-watches-camera
+  mlflow_run: 09f2de5d316d41eb9b4af1eca790fec8
+  results:   # the three camera models in the order above; 99 windows each, 62, 64 and 65 of them worse
+    auroc: [0.909, 0.950, 0.926]   # needed 0.85
+    worse_windows_with_alarm: [0.677, 0.609, 0.769]   # needed 0.70
+    other_windows_with_alarm: [0.081, 0.029, 0.000]   # allowed 0.10
+    auroc_of_brightness_and_sharpness: [0.581, 0.627, 0.613]
+    share_seen_by_lidar_only: {unchanged: [0.212, 0.212, 0.217], strong_blur: [0.407, 0.450, 0.378], strong_noise: [0.490, 0.524, 0.435]}
+  conclusion: >-
+    The rule is not met: with two of the three models fewer than 70% of the worse windows raise the alarm. The signal itself is good. It ranks
+    the windows far better than brightness and sharpness, and it sees strong blur, which the confidences did not. What it misses are
+    mostly windows with a small loss, but also some with strong haze. Nothing goes into the drift monitor yet: another threshold would have to be checked on drives that chose nothing,
+    and KITTI val has none left.
+  status: negative
