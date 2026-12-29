@@ -4,9 +4,9 @@ Endpoints
 ---------
 - ``POST /v1/detect?sequence_id=&frame_id=&camera_id=&timestamp=`` — body = raw image bytes
   (PNG/JPEG). Header ``X-Request-Id`` is used as ``request_id`` if present, else a UUID is
-  generated. 200 → ``{request_id, model, model_version, latency_ms, sequence_id, frame_id,
+  generated (also when it does not match ``NAME``). 200 → ``{request_id, model, model_version, latency_ms, sequence_id, frame_id,
   detections}`` (``detections`` items as in ``apcl.inference.results``: ``bbox_2d`` absolute
-  pixels x1, y1, x2, y2, image plane). 400 empty/undecodable image, 413 too large, 500 model error, 503 model not reachable,
+  pixels x1, y1, x2, y2, image plane). 400 empty/undecodable image or a bad id, 413 too large, 500 model error, 503 model not reachable,
   503 + ``Retry-After`` when ``MAX_WAITING`` images or ``MAX_HELD_BYTES`` are here already, 408 when the image takes
   longer than ``UPLOAD_S`` to arrive. A WebSocket gets ``{request_id, error: busy}``; the server closes it (1009)
   when a message is larger than ``MAX_IMAGE_BYTES``.
@@ -48,7 +48,9 @@ import contextlib
 import functools
 import hashlib
 import logging
+import math
 import queue
+import re
 import threading
 import time
 import uuid
@@ -82,6 +84,7 @@ MAX_UPLOADS = 4  # pictures that wait for the object store; with more, a log goe
 MAX_HELD_BYTES = 64 * 1024 * 1024  # of all images here together, without what the server buffers per WebSocket
 UPLOAD_S = 30
 DEFAULT_SEQUENCE_ID = "gateway"
+NAME = re.compile(r"[!-~]{1,128}")  # ids that clients send: they are copied into Kafka, so their size has a limit
 
 # queue item: (kind "results" | "logs", payload, finalize(payload) -> payload | None)
 _Item = tuple[str, dict[str, Any], Callable[[dict[str, Any]], dict[str, Any]] | None]
@@ -369,8 +372,13 @@ def create_app(
         camera_id: str | None = None,
         timestamp: float | None = None,
     ) -> JSONResponse:
-        rid = request.headers.get("x-request-id") or None
+        rid = request.headers.get("x-request-id") or ""
+        rid = rid if NAME.fullmatch(rid) else None
         try:
+            if any(name and not NAME.fullmatch(name) for name in (sequence_id, frame_id)):
+                raise _Refused(400, "bad id")
+            if timestamp is not None and not (math.isfinite(timestamp) and timestamp >= 0):
+                raise _Refused(400, "bad timestamp")
             with room.place() as take:
                 data = await _read(request, take)
                 code, body = await work(
@@ -384,8 +392,11 @@ def create_app(
 
     @app.websocket("/v1/ws")
     async def ws_detect(ws: WebSocket) -> None:
-        await ws.accept()
         seq = ws.query_params.get("sequence_id") or DEFAULT_SEQUENCE_ID
+        if not NAME.fullmatch(seq):
+            await ws.close(1008)
+            return
+        await ws.accept()
         n = 0
         try:
             while True:

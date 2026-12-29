@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Install Argo CD v3.6.7 on a running minikube and let it deploy the gateway from GitHub (configs/kubernetes/gitops).
-# Idempotent.
+# Idempotent. Before: scripts/k8s_install_streaming.sh, which brings the detector, Kafka and the mesh that the gateway uses.
 #
-#   scripts/k8s_install_gitops.sh --model <best.onnx>   # install / upgrade, and copy the model into the cluster
-#   scripts/k8s_install_gitops.sh                       # the same, the model is there already
-#   scripts/k8s_install_gitops.sh --render              # print the manifests, no cluster needed
+#   set -a; . ./.env; set +a             # the Kafka password of the gateway, made by scripts/init_dev_env.py
+#   scripts/k8s_install_gitops.sh            # install / upgrade
+#   scripts/k8s_install_gitops.sh --render   # print the manifests, no cluster needed
 #
-# The model goes to the folder that configs/kubernetes/gateway/gateway.yaml names. The access token of the gateway is
-# made on the first run and stays in the cluster. To use the gateway:
-#   kubectl -n apcl-gateway port-forward service/apcl-gateway 8080:80
+# The access token of the gateway is made on the first run and stays in the cluster. To use the gateway:
+#   kubectl -n apcl-gateway port-forward deployment/apcl-gateway 8080
 #   kubectl -n apcl-gateway get secret apcl-gateway-token -o jsonpath='{.data.token}' | base64 -d
 set -euo pipefail
 
@@ -18,15 +17,13 @@ declare -A SHA256=(
   [crds/application-crd.yaml]=9fd0da3e7097ad6d1af614fabd5c960bc7ddb00d768c3ef485a2fda6e9460df8
   [crds/appproject-crd.yaml]=084150a2feccd188a1dee09cd8a3a259dfacecdfb7e10037df78900f60816482
 )
-HELPER_IMAGE=docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
 K8S="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/configs/kubernetes"
 
-model="" render=""
+render=""
 case "$#:${1:-}" in
   0:) ;;
   1:--render) render=1 ;;
-  2:--model) model="$2"; [[ -f "$model" ]] || { echo "error: no such file: $model" >&2; exit 2; } ;;
-  *) echo "usage: $0 [--render | --model <best.onnx>]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--render]" >&2; exit 2 ;;
 esac
 
 work="$(mktemp -d)"
@@ -45,28 +42,26 @@ if [[ -n "$render" ]]; then cat "$work/all.yaml"; exit 0; fi
 [[ "$(kubectl config current-context)" == "minikube" ]] || {
   echo "error: kubectl context is not 'minikube'" >&2; exit 1; }
 
-echo "== namespaces, volume and token"
-kubectl apply --server-side -f "$K8S/gitops/namespaces.yaml"
+: "${APCL_KAFKA_GATEWAY_PASSWORD:?run scripts/init_dev_env.py, then load .env}"
+ca="$(kubectl -n apcl-streaming get secret kafka-tls -o jsonpath='{.data.ca\.crt}' | base64 -d)" && [[ -n "$ca" ]] || {
+  echo "error: no Kafka in the cluster (scripts/k8s_install_streaming.sh)" >&2; exit 1; }
+
+echo "== namespaces, mesh rules, token and Kafka login"
+kubectl apply --server-side --force-conflicts -f "$K8S/gitops/namespaces.yaml"
+kubectl apply -k "$K8S/mesh/gateway"
 kubectl -n apcl-gateway get secret apcl-gateway-token >/dev/null 2>&1 ||
   python3 -c "import secrets; print(secrets.token_urlsafe(32), end='')" |
   kubectl -n apcl-gateway create secret generic apcl-gateway-token --from-file=token=/dev/stdin
-
-if [[ -n "$model" ]]; then
-  echo "== model"
-  folder="$(sed -nE 's|.*--onnx=/model/([0-9a-f]{32})/best\.onnx$|\1|p' "$K8S/gateway/gateway.yaml")"
-  [[ -n "$folder" ]] || { echo "error: no model folder in gateway.yaml" >&2; exit 1; }
-  sum="$(sha256sum <"$model" | cut -d' ' -f1)"
-  kubectl -n apcl-gateway delete pod model-copy --ignore-not-found
-  kubectl -n apcl-gateway run model-copy --image="$HELPER_IMAGE" --restart=Never --stdin --quiet --rm --overrides='{"spec": {
-    "automountServiceAccountToken": false,
-    "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
-      "seccompProfile": {"type": "RuntimeDefault"}},
-    "volumes": [{"name": "model", "persistentVolumeClaim": {"claimName": "apcl-gateway-model"}}],
-    "containers": [{"name": "model-copy", "image": "'"$HELPER_IMAGE"'", "stdin": true, "stdinOnce": true,
-      "command": ["sh", "-ec", "mkdir -p /model/'"$folder"'; cd /model/'"$folder"'; cat >new.onnx; echo \"'"$sum"'  new.onnx\" | sha256sum -c; mv new.onnx best.onnx"],
-      "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
-      "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}, "limits": {"cpu": "500m", "memory": "64Mi"}},
-      "volumeMounts": [{"name": "model", "mountPath": "/model"}]}]}}' <"$model"
+login() { kubectl -n apcl-gateway get secret/apcl-gateway-kafka configmap/apcl-kafka-ca -o jsonpath='{.items[*].metadata.resourceVersion}' 2>/dev/null || true; }
+login_before="$(login)"
+# Through stdin, so that the password is not seen in the list of processes. Server-side: no copy of it in an annotation.
+printf %s "$APCL_KAFKA_GATEWAY_PASSWORD" |
+  kubectl -n apcl-gateway create secret generic apcl-gateway-kafka --from-file=password=/dev/stdin --dry-run=client -o yaml |
+  kubectl apply --server-side -f -
+kubectl -n apcl-gateway create configmap apcl-kafka-ca --from-literal=ca.crt="$ca" --dry-run=client -o yaml | kubectl apply -f -
+# A running gateway has read the old ones.
+if [[ -n "$login_before" && "$login_before" != "$(login)" ]] && kubectl -n apcl-gateway get deployment apcl-gateway >/dev/null 2>&1; then
+  kubectl -n apcl-gateway rollout restart deployment/apcl-gateway
 fi
 
 echo "== Argo CD"

@@ -74,5 +74,6 @@ def image_stats(img: np.ndarray) -> dict[str, float | int]:
         "width": int(w),
         "height": int(h),
         "brightness": float(gray.mean()),
-        "blur_score": float(cv2.Laplacian(gray, cv2.CV_64F).var()),
+        # 16 bits hold every value of this filter; 64 bits need 16 bytes per pixel, too much for a large picture.
+        "blur_score": float(cv2.meanStdDev(cv2.Laplacian(gray, cv2.CV_16S))[1][0, 0] ** 2),
     }

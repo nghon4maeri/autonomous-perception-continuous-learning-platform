@@ -11,6 +11,9 @@ from confluent_kafka.admin import (
     AclOperation,
     AclPermissionType,
     AdminClient,
+    AlterConfigOpType,
+    ConfigEntry,
+    ConfigResource,
     NewTopic,
     ResourcePatternType,
     ResourceType,
@@ -38,10 +41,14 @@ TOPICS: list[dict] = [
     {"name": "apcl.pipeline.dlq", "partitions": 1, "config": {"retention.ms": "2592000000"}},     # 30 days
 ]
 
+# For each partition, next to its time limit. Kafka deletes whole segments, so a partition holds at most the sum of the two:
+# 2.3 GB if all 24 were full, and 0.7 GB for the two that the gateway writes. What must last is in the object store.
+SIZE_LIMITS = {"retention.bytes": str(64 * 1024**2), "segment.bytes": str(32 * 1024**2)}
+
 # user: (topics it reads, topics it writes, start of its consumer group names); "*" = all. admin may do everything.
 RIGHTS: dict[str, tuple[list[str], list[str], str | None]] = {
     "replay": ([], ["apcl.sensor.camera", "apcl.sensor.lidar", "apcl.vehicle.state", "apcl.pipeline.dlq"], None),
-    "gateway": ([], ["apcl.inference.results", "apcl.inference.logs", "apcl.pipeline.dlq"], None),
+    "gateway": ([], ["apcl.inference.results", "apcl.inference.logs"], None),
     "camera": (
         ["apcl.sensor.camera"], ["apcl.inference.results", "apcl.inference.logs", "apcl.pipeline.dlq"], "apcl-camera-detector",
     ),
@@ -89,19 +96,34 @@ def set_rights(admin: AdminClient) -> None:
     logger.info("Rights: %d set, %d added, %d taken away", len(wanted), len(wanted - present), len(present - wanted))
 
 
+def set_limits(admin: AdminClient, names: set[str]) -> None:
+    """The settings of topics that exist already."""
+    wanted = [
+        ConfigResource(ResourceType.TOPIC, t["name"], incremental_configs=[
+            ConfigEntry(key, value, incremental_operation=AlterConfigOpType.SET)
+            for key, value in (t["config"] | SIZE_LIMITS).items()
+        ])
+        for t in TOPICS if t["name"] in names
+    ]
+    if wanted:
+        for future in admin.incremental_alter_configs(wanted).values():
+            future.result()
+
+
 def main() -> int:
     admin = AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS} | kafka_login("admin", BOOTSTRAP_SERVERS))
     set_rights(admin)
 
     existing = set(admin.list_topics(timeout=10).topics.keys())
     logger.info("Existing topics: %s", existing)
+    set_limits(admin, existing)
 
     to_create = [
         NewTopic(
             t["name"],
             num_partitions=t["partitions"],
             replication_factor=1,
-            config=t.get("config", {}),
+            config=t["config"] | SIZE_LIMITS,
         )
         for t in TOPICS
         if t["name"] not in existing

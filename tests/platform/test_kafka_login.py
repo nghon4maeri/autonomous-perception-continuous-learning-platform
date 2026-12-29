@@ -66,6 +66,22 @@ def test_each_program_may_use_exactly_its_topics():
     assert "*" not in {t for _, writes, _ in init.RIGHTS.values() for t in writes}
 
 
+def test_topics_have_a_size_limit_also_when_they_exist_already():
+    set_ = {}
+
+    class Admin:
+        def incremental_alter_configs(self, resources):
+            for r in resources:
+                set_[r.name] = {e.name: e.value for e in r.incremental_configs}
+            return {}
+
+    init.set_limits(Admin(), {"apcl.inference.logs", "somebody.else"})
+    assert set(set_) == {"apcl.inference.logs"}
+    assert set_["apcl.inference.logs"]["retention.ms"] == "259200000"
+    per_partition = sum(int(v) for k, v in set_["apcl.inference.logs"].items() if k.endswith(".bytes"))
+    assert per_partition * sum(t["partitions"] for t in init.TOPICS) < 2.5e9
+
+
 def test_viewer_changes_nothing():
     mine = [b for b in init.bindings() if b.principal == "User:viewer"]
     assert mine and {b.operation for b in mine} <= {AclOperation.READ, AclOperation.DESCRIBE}

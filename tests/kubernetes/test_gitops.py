@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import yaml
 
@@ -19,10 +20,6 @@ def _deployment() -> dict:
 
 def _container() -> dict:
     return _deployment()["spec"]["template"]["spec"]["containers"][0]
-
-
-def _env() -> dict:
-    return {e["name"]: e["value"] for e in _container()["env"]}
 
 
 def _quota() -> dict:
@@ -76,22 +73,69 @@ def test_images_are_pinned_by_digest():
     assert _container()["image"] == yaml.safe_load((GATEWAY / "kustomization.yaml").read_text())["images"][0]["name"]
 
 
-def test_threads_equal_the_cpu_limit():
-    """More threads than CPUs made the gateway more than ten times slower."""
-    assert int(_env()["APCL_GATEWAY_THREADS"]) == _cpu(_container()["resources"]["limits"]["cpu"])
+def test_gateway_uses_the_detector_and_kafka_of_the_camera_stream():
+    def args(container: dict) -> dict:
+        return dict(a.removeprefix("--").split("=", 1) for a in container["args"])
+
+    stream = next(d for d in _overlay_docs(K8S / "streaming") if d["kind"] == "Deployment")
+    theirs, ours = args(stream["spec"]["template"]["spec"]["containers"][0]), args(_container())
+    for name in ("isvc-url", "model", "model-version", "bootstrap"):
+        assert ours[name] == theirs[name]
 
 
-def test_model_folder_is_the_reported_run():
-    args = dict(a.removeprefix("--").split("=", 1) for a in _container()["args"])
-    assert re.fullmatch(r"/model/[0-9a-f]{32}/best\.onnx", args["onnx"])
-    assert args["onnx"].split("/")[2] == args["model-version"]
+def test_gateway_accepts_its_arguments():
+    from scripts import serve_gateway
+
+    source = Path(serve_gateway.__file__).read_text()
+    for arg in _container()["args"]:
+        assert f'"{arg.split("=")[0]}"' in source
 
 
-def test_update_and_model_copy_fit_the_quota_together():
-    limits, quota = _container()["resources"]["limits"], _quota()
+def test_install_script_makes_what_the_gateway_mounts_and_reads():
     script = (K8S.parents[1] / "scripts/k8s_install_gitops.sh").read_text()
-    cpu, memory = re.search(r'"limits": {"cpu": "(\w+)", "memory": "(\w+)"}', script).groups()
-    assert 2 * _mib(limits["memory"]) + _mib(memory) <= _mib(quota["limits.memory"])
-    assert 2 * _cpu(limits["cpu"]) + _cpu(cpu) <= _cpu(quota["limits.cpu"])
-    assert int(quota["pods"]) >= 3  # the old one, the new one and the copy
+    spec = _deployment()["spec"]["template"]["spec"]
+    secrets = {v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v}
+    secrets |= {e["valueFrom"]["secretKeyRef"]["name"] for e in _container()["env"] if "valueFrom" in e}
+    assert secrets == {"apcl-gateway-token", "apcl-gateway-kafka"}
+    for name in secrets:
+        assert f"create secret generic {name}" in script
+    for name in (v["configMap"]["name"] for v in spec["volumes"] if "configMap" in v):
+        assert f"create configmap {name}" in script
+
+
+def test_only_the_gateway_account_is_let_in():
+    """The pod runs as the account that the detector and Kafka know, in a namespace of the mesh."""
+    docs = _docs(GITOPS / "namespaces.yaml")
+    (account,) = _kind(docs, "ServiceAccount")
+    name = account["metadata"]
+    assert _deployment()["spec"]["template"]["spec"]["serviceAccountName"] == name["name"]
+    namespace = next(d for d in _kind(docs, "Namespace") if d["metadata"]["name"] == name["namespace"])
+    assert namespace["metadata"]["labels"]["istio.io/dataplane-mode"] == "ambient"
+    principal = f"cluster.local/ns/{name['namespace']}/sa/{name['name']}"
+    for file in ("mesh/authz-serving.yaml", "streaming/authz.yaml"):
+        assert principal in (K8S / file).read_text()
+
+
+def test_prometheus_may_and_does_read_the_gateway():
+    docs = _overlay_docs(K8S / "mesh/gateway")
+    assert _kind(docs, "PeerAuthentication")[0]["spec"]["mtls"]["mode"] == "STRICT"
+    closed, rule = sorted(_kind(docs, "AuthorizationPolicy"), key=lambda p: len(p["spec"]))
+    assert closed["spec"] == {}
+    (allowed,) = rule["spec"]["rules"]
+    assert allowed["from"] == [{"source": {"principals": ["cluster.local/ns/apcl-monitoring/sa/apcl-prometheus"]}}]
+    assert allowed["to"] == [{"operation": {"ports": [str(_container()["ports"][0]["containerPort"])]}}]
+    assert rule["spec"]["selector"]["matchLabels"] == _deployment()["spec"]["selector"]["matchLabels"]
+    config = next(d for d in _overlay_docs(K8S / "monitoring") if d["metadata"]["name"] == "apcl-prometheus-config")
+    job = next(j for j in yaml.safe_load(config["data"]["prometheus.yml"])["scrape_configs"] if j["job_name"] == "gateway")
+    service = _kind(_overlay_docs(GATEWAY), "Service")[0]
+    namespace = yaml.safe_load((GATEWAY / "kustomization.yaml").read_text())["namespace"]
+    host = f"{service['metadata']['name']}.{namespace}.svc.cluster.local"
+    assert job["static_configs"] == [{"targets": [f"{host}:{service['spec']['ports'][0]['port']}"]}]
+
+
+def test_an_update_fits_the_quota():
+    limits, quota = _container()["resources"]["limits"], _quota()
+    assert 2 * _mib(limits["memory"]) <= _mib(quota["limits.memory"])
+    assert 2 * _cpu(limits["cpu"]) <= _cpu(quota["limits.cpu"])
+    assert int(quota["pods"]) >= 2  # the old one and the new one
     assert _deployment()["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 0, "maxSurge": 1}

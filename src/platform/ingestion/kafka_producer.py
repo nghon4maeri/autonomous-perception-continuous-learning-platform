@@ -73,6 +73,7 @@ class SensorProducer:
                 "linger.ms": 5,
                 "batch.size": 65536,
                 "compression.type": "lz4",
+                "queue.buffering.max.kbytes": 65536,  # while Kafka is away; the default is 1 GiB
             }
             | kafka_login(role, bootstrap_servers)
         )

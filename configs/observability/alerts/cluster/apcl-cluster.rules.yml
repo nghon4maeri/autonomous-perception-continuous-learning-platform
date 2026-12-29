@@ -19,6 +19,14 @@ groups:
           service: log-monitor
         annotations:
           summary: 'No numbers of the log monitor for 5 minutes. It does not run, so no log is stored or checked'
+      - alert: GatewayAbsent
+        expr: absent(up{job="gateway"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: 'The gateway does not answer for 5 minutes. Clients get no detections; the camera stream does not need it'
       - alert: AlertsDoNotReachSlack
         # Slack will not tell: this one is seen in Prometheus and Alertmanager, and in Slack only once it works again.
         expr: sum(increase(alertmanager_notifications_failed_total[15m])) > 0 or absent(up{job="alertmanager"} == 1)

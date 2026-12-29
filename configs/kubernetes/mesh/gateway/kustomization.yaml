@@ -1,0 +1,10 @@
+# Rules of the namespace of the gateway, applied by scripts/k8s_install_gitops.sh, which makes that namespace.
+# Whom the gateway may call stands at those it calls: ../authz-serving.yaml and ../../streaming/authz.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - authz.yaml

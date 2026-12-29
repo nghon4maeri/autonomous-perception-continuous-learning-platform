@@ -12,24 +12,24 @@ metadata:
   name: apcl-gateway
   labels:
     app.kubernetes.io/part-of: apcl
+    istio.io/dataplane-mode: ambient
     pod-security.kubernetes.io/enforce: restricted
 ---
-# Two gateway pods, because an update runs the new one next to the old one, and the pod that copies a model.
+# Two gateway pods, because an update runs the new one next to the old one. The old one may be of before 2026-12-30, with a
+# detector of its own: 512Mi, 2 CPU.
 apiVersion: v1
 kind: ResourceQuota
 metadata: {name: apcl-gateway-quota, namespace: apcl-gateway}
 spec:
   hard:
-    limits.memory: 1088Mi
-    limits.cpu: "5"
-    pods: "3"
+    limits.memory: 896Mi
+    limits.cpu: "3"
+    pods: "2"
     requests.nvidia.com/gpu: "0"
     services.loadbalancers: "0"
     services.nodeports: "0"
 ---
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: apcl-gateway-model, namespace: apcl-gateway}
-spec:
-  accessModes: [ReadWriteOnce]
-  resources: {requests: {storage: 1Gi}}
+kind: ServiceAccount
+metadata: {name: apcl-gateway, namespace: apcl-gateway}
+automountServiceAccountToken: false

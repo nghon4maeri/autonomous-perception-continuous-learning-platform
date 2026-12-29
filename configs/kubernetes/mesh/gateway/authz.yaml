@@ -1,0 +1,26 @@
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: apcl-gateway}
+spec:
+  mtls: {mode: STRICT}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-nothing, namespace: apcl-gateway}
+spec: {}
+---
+# No program in the cluster calls the gateway. People reach it with kubectl port-forward, which does not pass the mesh, and need
+# the token. Prometheus reads /metrics; this rule cannot see paths, but the other paths need the token too.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-gateway, namespace: apcl-gateway}
+spec:
+  selector:
+    matchLabels: {app: apcl-gateway}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["8080"]}

@@ -36,6 +36,8 @@ COPY schemas/kafka/ schemas/kafka/
 COPY scripts/serve_gateway.py scripts/run_camera_detector.py scripts/
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# A small file can hold a huge picture: OpenCV refuses more than 3840 x 2160 pixels instead of taking gigabytes.
+ENV OPENCV_IO_MAX_IMAGE_PIXELS=8294400
 ARG GIT_COMMIT
 LABEL org.opencontainers.image.revision=${GIT_COMMIT}
 

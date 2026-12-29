@@ -104,7 +104,7 @@ def test_only_gateway_camera_stream_and_loadgen_may_infer():
     ]
     (rule,) = p["spec"]["rules"]
     assert _principals(rule) == {
-        "cluster.local/ns/apcl-serving/sa/apcl-client-gateway",
+        "cluster.local/ns/apcl-gateway/sa/apcl-gateway",
         "cluster.local/ns/apcl-serving/sa/apcl-camera-stream",
         "cluster.local/ns/apcl-serving/sa/apcl-isvc-loadgen",
     }
@@ -159,6 +159,7 @@ def test_policy_principals_name_existing_service_accounts():
         for root in (K8S / "serving", K8S / "monitoring", K8S / "monitors", K8S / "streaming")
         for sa in _kind(_overlay_docs(root), "ServiceAccount")
     }
+    defined.add("cluster.local/ns/apcl-gateway/sa/apcl-gateway")  # configs/kubernetes/gitops/namespaces.yaml, see test_gitops.py
     defined.add(WAYPOINT_PRINCIPAL)  # created by Istio for the Gateway
     for name, p in _policies(_docs() + _overlay_docs(K8S / "streaming") + _overlay_docs(K8S / "monitors")).items():
         for rule in p["spec"].get("rules", []):

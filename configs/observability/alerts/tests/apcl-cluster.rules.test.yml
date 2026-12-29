@@ -10,11 +10,24 @@ tests:
       - {series: 'apcl_camera_kafka_contact_timestamp_seconds{pod="a"}', values: '0+60x10'}
       - {series: 'apcl_log_monitor_kafka_contact_timestamp_seconds{pod="b"}', values: '0+60x10'}
       - {series: 'up{job="alertmanager"}', values: '1x10'}
+      - {series: 'up{job="gateway"}', values: '1x10'}
       - {series: 'alertmanager_notifications_failed_total{integration="slack"}', values: '3x10'}
     alert_rule_test:
       - {eval_time: 10m, alertname: AlertsDoNotReachSlack, exp_alerts: []}
       - {eval_time: 10m, alertname: CameraStreamAbsent, exp_alerts: []}
       - {eval_time: 10m, alertname: LogMonitorAbsent, exp_alerts: []}
+      - {eval_time: 10m, alertname: GatewayAbsent, exp_alerts: []}
+
+  - name: the gateway is known and down
+    interval: 1m
+    input_series:
+      - {series: 'up{job="gateway"}', values: '1x2 0x10'}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayAbsent
+        exp_alerts:
+          - exp_labels: {severity: warning, service: gateway}
+            exp_annotations: {summary: 'The gateway does not answer for 5 minutes. Clients get no detections; the camera stream does not need it'}
 
   - name: the camera stream never started and the log monitor went away
     interval: 1m

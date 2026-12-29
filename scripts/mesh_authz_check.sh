@@ -6,7 +6,7 @@
 #
 #   scripts/mesh_authz_check.sh /tmp/istio-authz-check.txt
 #
-# Pods: apcl-serving/authz-gateway  (SA apcl-client-gateway: the allowed caller)
+# Pods: apcl-serving/authz-gateway  (SA apcl-isvc-loadgen: an allowed caller, with the rights of the gateway)
 #       apcl-serving/authz-intruder (SA apcl-authz-intruder: in the mesh, not allowed)
 #       default/authz-plaintext     (namespace not in the mesh: plaintext, no mTLS)
 # The two apcl-serving pods use 0.2 CPU / 128Mi of the quota: do not run while a
@@ -49,7 +49,7 @@ cleanup                              # strict before the run
 trap 'cleanup || true' EXIT          # never masks the scenario exit code
 
 kubectl -n apcl-serving create sa apcl-authz-intruder --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-pod_json authz-gateway apcl-serving apcl-client-gateway yes | kubectl apply -f - >/dev/null
+pod_json authz-gateway apcl-serving apcl-isvc-loadgen yes | kubectl apply -f - >/dev/null
 pod_json authz-intruder apcl-serving apcl-authz-intruder no | kubectl apply -f - >/dev/null
 pod_json authz-plaintext default default no | kubectl apply -f - >/dev/null
 kubectl -n apcl-serving wait --for=condition=Ready pod/authz-gateway pod/authz-intruder --timeout=180s >/dev/null
@@ -103,7 +103,7 @@ run "1. 403 — in-mesh SA not allowed (L7, waypoint)" apcl-serving authz-intrud
   "$C -X POST -H 'Content-Type: application/octet-stream' --data-binary 'x' $INFER"
 run "2. reset — plaintext from outside the mesh (STRICT mTLS)" default authz-plaintext reset \
   "$C $SVC/v2/health/ready"
-run "3. 200 — SA apcl-client-gateway, real inference" apcl-serving authz-gateway 200 \
+run "3. 200 — SA apcl-isvc-loadgen, real inference" apcl-serving authz-gateway 200 \
   "$C -X POST -H 'Content-Type: application/octet-stream' -H \"Inference-Header-Content-Length: \$(cat /tmp/hlen)\" --data-binary @/tmp/req $INFER"
 # Extra checks (review 3.8 SR-3 / LOW-4)
 run "4. 403 — allowed SA, Triton model-repository API (L7)" apcl-serving authz-gateway 403 \
@@ -116,7 +116,7 @@ run "7. reset — in-mesh SA to Triton metrics :8002 (L4, only Prometheus)" apcl
   "$C http://$POD_IP:8002/metrics"
 run "8. reset — in-mesh SA to Prometheus :9090 (L4, only keda-operator)" apcl-serving authz-intruder reset \
   "$C $PROM/api/v1/query?query=up"
-run "9. 200 — SA apcl-client-gateway, readiness" apcl-serving authz-gateway 200 \
+run "9. 200 — SA apcl-isvc-loadgen, readiness" apcl-serving authz-gateway 200 \
   "$C $SVC/v2/health/ready"
 # Security review 3.9: path tricks against the L7 rules (exact ALLOW paths -> 403 either way)
 run "10. 403 — allowed SA, double slash /v2//repository/index" apcl-serving authz-gateway 403 \

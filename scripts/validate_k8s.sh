@@ -31,7 +31,7 @@ validate() {
 
 status=0
 for dir in "$ROOT/base" "$ROOT"/overlays/*/ "$ROOT/serving" "$ROOT/gateway" "$ROOT/monitoring" "$ROOT/mesh" \
-    "$ROOT/mesh/training"; do
+    "$ROOT/mesh/training" "$ROOT/mesh/gateway"; do
   dir="${dir%/}"
   [[ -f "$dir/kustomization.yaml" ]] || continue
   echo "== ${dir#"$ROOT"/}"

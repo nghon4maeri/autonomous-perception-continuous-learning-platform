@@ -1,4 +1,4 @@
-# Scrapes the camera stream, the monitors, and Triton metrics (:8002) of the KServe predictor pods, so that KEDA can scale and the
+# Scrapes the gateway, the camera stream, the monitors, and Triton metrics (:8002) of the KServe predictor pods, so that KEDA can scale and the
 # alert rules (configs/observability/alerts) have data. Namespaced RBAC only: it may list the pods of the two namespaces that it
 # scrapes, so no ClusterRole is needed.
 # Storage is an emptyDir (6h / 256MB cap): the series are for scaling and alerts, not for history.
@@ -132,6 +132,11 @@ data:
             action: keep
           - source_labels: [__meta_kubernetes_pod_name]
             target_label: pod
+      - job_name: gateway
+        sample_limit: 2000  # its image comes from GitHub: it must not be able to fill Prometheus
+        body_size_limit: 1MB
+        static_configs:  # by its Service: it has one pod, and Prometheus needs no rights in that namespace
+          - targets: ["apcl-gateway.apcl-gateway.svc.cluster.local:80"]
       - job_name: alertmanager
         static_configs:
           - targets: ["apcl-alertmanager.apcl-monitoring.svc.cluster.local:9093"]

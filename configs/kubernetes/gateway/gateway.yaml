@@ -1,7 +1,7 @@
-# Gateway with ONNX Runtime on the CPU. The namespace, the volume with the models and the token are not here: they are
-# state, made once by scripts/k8s_install_gitops.sh, and Argo CD may not touch them.
+# HTTP and WebSocket in front of the detector on KServe, the same one that the camera stream uses. Results and logs go to Kafka.
+# The namespace, the service account, the token, the Kafka login and the mesh rules are not here: scripts/k8s_install_gitops.sh
+# makes them, and Argo CD may not touch them.
 # Only a Deployment and a Service may be here: Argo CD leaves out any other kind without an error (gitops/argocd).
-# There is no Kafka in this cluster, so the gateway answers requests but its inference logs are dropped.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,24 +18,33 @@ spec:
     metadata:
       labels: {app: apcl-gateway}
     spec:
+      serviceAccountName: apcl-gateway  # the name by which the detector and Kafka let it in (mesh/authz-serving, streaming/authz)
       automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        fsGroup: 65532
+        fsGroup: 65532  # the token file is readable for this group
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: gateway
           image: ghcr.io/nghon4maeri/apcl-gateway
-          # The folder is the MLflow run of the training, so changing the model is a commit too.
           args:
-            - --onnx=/model/9eac38897eb6403390919510cb7e970b/best.onnx
+            - --isvc-url=http://yolo11n-predictor.apcl-serving.svc.cluster.local/v2/models/yolo11n/infer
             - --model=yolo11n
-            - --model-version=9eac38897eb6403390919510cb7e970b
+            - --model-version=9eac38897eb6403390919510cb7e970b  # MLflow run of the training
+            - --bootstrap=kafka.apcl-streaming.svc.cluster.local:9093
+            - --queue-size=1000
+            # The camera stream uses the same detector: two of its pods on the CPU answered 18.7 pictures/s in all.
+            - --parallel=2
+            - --rate-limit=10
+            - --rate-burst=20
           env:
             - {name: APCL_GATEWAY_TOKEN_FILE, value: /run/token/token}
-            - {name: APCL_GATEWAY_THREADS, value: "2"}  # the CPU limit below; more threads are held back all the time
+            - {name: APCL_KAFKA_CA_FILE, value: /run/kafka/ca.crt}
+            - name: APCL_KAFKA_GATEWAY_PASSWORD
+              valueFrom: {secretKeyRef: {name: apcl-gateway-kafka, key: password}}
           ports:
             - {name: http, containerPort: 8080}
           securityContext:
@@ -43,8 +52,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           resources:
-            requests: {cpu: 500m, memory: 384Mi}
-            limits: {cpu: "2", memory: 512Mi}  # peak with 200 requests at once: 376 MiB
+            requests: {cpu: 200m, memory: 192Mi}
+            limits: {cpu: "1", memory: 384Mi}  # peak with 200 requests at once: 291 MiB
+          # The gateway only, not the detector: without the detector it answers 503, which tells a client more than no answer.
           startupProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
@@ -55,13 +65,13 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 30
           volumeMounts:
-            - {name: model, mountPath: /model, readOnly: true}
             - {name: token, mountPath: /run/token, readOnly: true}
+            - {name: kafka-ca, mountPath: /run/kafka, readOnly: true}
       volumes:
-        - name: model
-          persistentVolumeClaim: {claimName: apcl-gateway-model, readOnly: true}
         - name: token
           secret: {secretName: apcl-gateway-token, defaultMode: 0440}
+        - name: kafka-ca
+          configMap: {name: apcl-kafka-ca}
 ---
 apiVersion: v1
 kind: Service

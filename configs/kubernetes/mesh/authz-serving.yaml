@@ -18,7 +18,7 @@ spec:
     - from:
         - source:
             principals:
-              - cluster.local/ns/apcl-serving/sa/apcl-client-gateway
+              - cluster.local/ns/apcl-gateway/sa/apcl-gateway
               - cluster.local/ns/apcl-serving/sa/apcl-camera-stream
               - cluster.local/ns/apcl-serving/sa/apcl-isvc-loadgen
       to:

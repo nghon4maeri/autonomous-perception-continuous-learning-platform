@@ -1,5 +1,6 @@
-# What Argo CD may do outside its own namespace: deployments and services of the gateway. It cannot read the secret with
-# the token, but a deployment can: whoever may push to the branch that Argo CD follows can get the token.
+# What Argo CD may do outside its own namespace: deployments and services of the gateway. It cannot read the secrets, but a
+# deployment can: whoever may push to the branch that Argo CD follows gets the token and the Kafka login of the gateway, and may call the
+# detector in its name. So protect that branch on GitHub.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: argocd-gateway, namespace: apcl-gateway}

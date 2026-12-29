@@ -85,6 +85,46 @@ def test_request_id_generated_when_absent():
     assert a and b and a != b
 
 
+@pytest.mark.parametrize("query", ["sequence_id=" + "x" * 129, "frame_id=a%0Ab", "timestamp=nan", "timestamp=-1"])
+def test_what_a_client_sends_into_kafka_has_a_limit(query):
+    tc, queue, metrics, client = _setup()
+    r = tc.post(f"/v1/detect?{query}", content=_png())
+    assert r.status_code == 400 and r.json()["error"].startswith("bad ")
+    queue.drain()
+    assert client.total() == 0
+
+
+def test_a_request_with_an_odd_id_is_still_logged():
+    tc, queue, _, client = _setup()
+    r = tc.post("/v1/detect", content=_png(), headers={"X-Request-Id": "x" * 129})
+    assert r.status_code == 200 and len(r.json()["request_id"]) == 32
+    queue.drain()
+    assert client.total() == 2
+
+
+def test_websocket_with_a_bad_drive_name_is_refused():
+    from starlette.websockets import WebSocketDisconnect
+
+    tc, *_ = _setup()
+    with pytest.raises(WebSocketDisconnect), tc.websocket_connect("/v1/ws?sequence_id=" + "x" * 129):
+        pass
+
+
+def test_the_image_refuses_huge_pictures():
+    import re
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / "configs/docker/gateway.Dockerfile").read_text()
+    limit = re.search(r"^ENV (OPENCV_IO_MAX_IMAGE_PIXELS)=(\d+)$", text, re.M)
+    code = ("import cv2, numpy as np\nfrom src.platform.serving.gateway import _decode\n"
+            "png = lambda n: cv2.imencode('.png', np.zeros((n, 3840), np.uint8))[1].tobytes()\n"
+            "assert _decode(png(2160)) is not None and _decode(png(2161)) is None")
+    subprocess.run([sys.executable, "-c", code], check=True, env={"PATH": "", limit[1]: limit[2], "PYTHONPATH": "."},
+                   cwd=Path(__file__).resolve().parents[2])
+
+
 def test_predictor_sees_decoded_bgr_image():
     pred = FakePredictor()
     tc, *_ = _setup(pred)
@@ -282,6 +322,14 @@ def test_image_stats_flat_and_textured():
 class _Msg:
     def topic(self):
         return LOGS
+
+
+def test_blur_score_is_the_variance_of_the_laplacian():
+    """The drift monitor compares it with values stored before, so it must not change."""
+    img = np.random.default_rng(0).integers(0, 256, (120, 160, 3), dtype=np.uint8)
+    img[:60] = np.where(img[:60] > 127, 255, 0)  # the largest steps there are
+    expected = cv2.Laplacian(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
+    assert image_stats(img)["blur_score"] == pytest.approx(expected, rel=1e-12)
 
 
 def test_async_delivery_errors_counted_as_dropped():

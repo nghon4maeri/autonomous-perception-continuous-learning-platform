@@ -9,5 +9,6 @@ configMapGenerator:
   - name: apcl-alert-rules
     files:
       - alerts/apcl-drift.rules.yml
+      - alerts/apcl-gateway.rules.yml
       - alerts/apcl-stream.rules.yml
       - alerts/cluster/apcl-cluster.rules.yml
