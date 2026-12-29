@@ -141,5 +141,13 @@ run "16. reset — in-mesh SA to the waypoint Envoy admin :15000" apcl-serving a
 run "17. 200 KNOWN GAP — in-mesh SA reads waypoint Envoy stats :15020" apcl-serving authz-intruder 200 \
   "$C http://$WP_IP:15020/stats/prometheus"
 
+# The way of a drift alert to the retraining, once scripts/schedule_retraining.py has installed it
+if kubectl -n apcl-monitoring get service apcl-retrain-trigger >/dev/null 2>&1; then
+  run "18. reset — in-mesh SA to the retraining trigger (L4, only Alertmanager)" apcl-serving authz-intruder reset \
+    "$C -X POST http://apcl-retrain-trigger.apcl-monitoring.svc.cluster.local:9096/webhook/retrain"
+  run "19. reset — in-mesh SA to Kubeflow Pipelines (L4, only its namespace and the trigger)" apcl-serving authz-intruder reset \
+    "$C http://ml-pipeline.kubeflow.svc.cluster.local:8888/apis/v2beta1/runs"
+fi
+
 echo "# result: $([[ $fail == 0 ]] && echo 'all scenarios as expected' || echo 'MISMATCH')" >>"$OUT"
 exit "$fail"

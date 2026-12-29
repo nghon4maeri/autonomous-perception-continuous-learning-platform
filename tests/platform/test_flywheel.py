@@ -209,6 +209,37 @@ def test_log_of_the_training_pictures_is_accepted(replay):
     fw.check_replayed_frames(logs, root, sample=10)
 
 
+def test_the_light_may_change_during_the_day(replay):
+    root, logs = replay
+    dark = logs["brightness"].where(logs.index < 9, logs["brightness"] * 0.4)  # one jump
+    logs = logs.assign(brightness=dark, timestamp=range(20))
+    fw.check_replayed_frames(logs, root, sample=20)
+    with pytest.raises(ValueError, match="too few"):
+        fw.check_replayed_frames(logs[:1], root)
+
+
+def _smooth(root, sequence, levels):
+    folder = root / "training/image_02" / sequence
+    folder.mkdir(parents=True)
+    for i, level in enumerate(levels):
+        picture = np.full((40, 50, 3), int(level), np.uint8)
+        picture.reshape(-1, 3)[: round((level % 1) * 2000)] += 1  # the mean may lie between two gray levels
+        cv2.imwrite(str(folder / f"{i:06d}.png"), picture)
+    return pd.DataFrame({"sequence_id": sequence, "frame_id": [f"{i:06d}" for i in range(len(levels))], "brightness": levels,
+                         "status": "ok", "loop_index": 0})
+
+
+def test_other_pictures_of_a_calm_video_are_refused_also_beside_good_drives(tmp_path):
+    """Neighbours in a video are almost equally bright, in the wrong drive too."""
+    good = _smooth(tmp_path, "0001", 100 + 0.5 * np.arange(60))
+    calm = _smooth(tmp_path, "0002", 100 - 0.5 * np.arange(20))
+    fw.check_replayed_frames(pd.concat([good, calm]), tmp_path)
+    wrong = calm.assign(brightness=good["brightness"][:20].to_numpy())
+    for logs in (wrong, pd.concat([good, wrong])):
+        with pytest.raises(ValueError, match="logs of 0002 do not belong"):
+            fw.check_replayed_frames(logs, tmp_path)
+
+
 def test_failed_requests_and_repeated_passes_do_not_matter(replay):
     root, logs = replay
     again = logs.assign(frame_id=logs["frame_id"] + "__L1", loop_index=1)

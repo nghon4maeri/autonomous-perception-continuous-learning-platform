@@ -7,7 +7,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
 
-COPY requirements/train-cu121.txt /tmp/requirements.txt
+# cpu: without the CUDA libraries, a third of the size. Enough for every step of the pipeline but the training on the GPU.
+ARG TORCH=cu121
+COPY requirements/train-${TORCH}.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-compile --require-hashes -r /tmp/requirements.txt
 
 COPY requirements/pipeline.txt /tmp/pipeline.txt

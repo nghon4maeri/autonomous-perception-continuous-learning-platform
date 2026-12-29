@@ -1,6 +1,7 @@
 # Allow-list: only these paths reach the build, never .env, mlruns/ or datasets on disk.
 *
 !requirements/train-cu121.txt
+!requirements/train-cpu.txt
 !requirements/pipeline.txt
 !src/**/*.py
 !datasets/adapters/**/*.py

@@ -42,7 +42,7 @@ lock-ci:  ## Regenerate requirements/ci-cpu.txt (CPU torch for GitHub Actions; v
 		--index-strategy unsafe-best-match --emit-index-url -o requirements/ci-cpu.txt
 	rm requirements/ci-versions.tmp
 
-lock-train:  ## Regenerate the two lock files of the training image from the versions in dev-cu121.txt
+lock-train:  ## Regenerate the lock files of the training image (CUDA, CPU, pipeline steps) from the versions in dev-cu121.txt
 	uv pip compile requirements/train.in -c requirements/dev-cu121.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
@@ -50,6 +50,13 @@ lock-train:  ## Regenerate the two lock files of the training image from the ver
 	uv pip compile requirements/pipeline.in -c requirements/dev-cu121.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-strategy unsafe-best-match -o requirements/pipeline.txt
+	sed -nE '/^(torch|torchvision|triton|nvidia-)/!s/^([A-Za-z0-9._-]+==[^ ;]+).*/\1/p' requirements/dev-cu121.txt \
+		> requirements/ci-versions.tmp
+	uv pip compile requirements/train.in -c requirements/ci-versions.tmp -c requirements/constraints-cpu.txt \
+		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
+		--index-url https://pypi.org/simple --extra-index-url $(TORCH_CPU_INDEX) \
+		--index-strategy unsafe-best-match --emit-index-url -o requirements/train-cpu.txt
+	rm requirements/ci-versions.tmp
 
 lock-gateway:  ## Regenerate the lock file of the gateway image from the versions in ci-cpu.txt
 	uv pip compile requirements/gateway.in -c requirements/ci-cpu.txt \

@@ -96,6 +96,7 @@ def test_everything_has_a_place_in_the_namespace():
     (quota,) = [d for d in yaml.safe_load_all(out.stdout) if d and d["kind"] == "ResourceQuota" and d["metadata"]["name"] == "apcl-monitoring-quota"]
     copies = _kind(DOCS, "ScaledObject")[0]["spec"]["maxReplicaCount"]
     specs = [container(DOCS, NAMES[0])] * copies + [container(DOCS, NAMES[1])]
+    specs += [container(_overlay_docs(K8S / "retraining"), "apcl-retrain-trigger")]
     specs += [container(MONITORING, n) for n in ("apcl-prometheus", "apcl-alertmanager")]
     assert sum(_mib(s["resources"]["limits"]["memory"]) for s in specs) <= _mib(quota["spec"]["hard"]["limits.memory"])
     assert len(specs) <= int(quota["spec"]["hard"]["pods"])

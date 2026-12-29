@@ -57,3 +57,17 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, service: alertmanager}
             exp_annotations: {summary: 'Alertmanager does not run or could not deliver a message to Slack in the last 15 minutes'}
+
+  - name: The trigger of the retraining refuses the messages, Slack takes them
+    interval: 1m
+    input_series:
+      - {series: 'up{job="alertmanager"}', values: '1x12'}
+      - {series: 'alertmanager_notifications_failed_total{integration="webhook"}', values: '0x3 1+1x9'}
+      - {series: 'alertmanager_notifications_failed_total{integration="slack"}', values: '0x12'}
+    alert_rule_test:
+      - {eval_time: 12m, alertname: AlertsDoNotReachSlack, exp_alerts: []}
+      - eval_time: 12m
+        alertname: DriftDoesNotReachRetraining
+        exp_alerts:
+          - exp_labels: {severity: warning, service: retrain-trigger}
+            exp_annotations: {summary: 'Alerts about drift do not reach the trigger of the retraining: not installed (scripts/schedule_retraining.py) or it refuses them'}

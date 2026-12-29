@@ -115,6 +115,13 @@ def test_frames_of_different_runs_or_sequences_do_not_make_an_episode():
     assert hc.select_frames(hc.score_logs(logs, REF, CFG), CFG) == []
 
 
+def test_pictures_of_the_camera_stream_make_one_run():
+    """Each of them has a request id of its own, so by the id alone none would ever have a neighbour."""
+    logs = _logs(0.4)
+    logs["request_id"] = [f"stream-{i:032x}" for i in range(len(logs))]
+    assert [f.frame_id for f in hc.select_frames(hc.score_logs(logs, REF, CFG), CFG)] == ["000000", "000005"]
+
+
 def test_frame_that_is_hard_in_two_runs_is_listed_once_with_its_highest_score():
     logs = pd.concat([_logs(0.6, run="r1"), _logs(0.4, run="r2"), _logs(0.65, run="r3")])
     got = hc.select_frames(hc.score_logs(logs, REF, CFG), CFG)

@@ -1,0 +1,132 @@
+# Alertmanager -> Kubeflow Pipelines (webhook_trigger.py). It decides for every alert about drift whether a retraining should start and
+# notes the decision in MLflow. It starts none: that needs the option --live, which is a decision of the owner.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-retrain-trigger, namespace: apcl-monitoring}
+automountServiceAccountToken: false
+---
+# Which alerts it has answered, so that a new start does not answer them again.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: apcl-retrain-trigger, namespace: apcl-monitoring}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 64Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-retrain-trigger, namespace: apcl-monitoring}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # two could both start a training
+  selector:
+    matchLabels: {app: apcl-retrain-trigger}
+  template:
+    metadata:
+      labels: {app: apcl-retrain-trigger}
+    spec:
+      serviceAccountName: apcl-retrain-trigger
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: trigger
+          image: apcl/monitor:local
+          imagePullPolicy: Never
+          args:
+            - src.platform.training.webhook_trigger
+            - --in-cluster
+            - --port=9096
+            - --state-db=/state/trigger/state.db
+            - --pipeline-id=$(PIPELINE_ID)
+            - --pipeline-version-id=$(PIPELINE_VERSION_ID)
+            - --fixed-params-json=$(PIPELINE_ARGUMENTS)
+            - --dataset=kitti_tracking
+            - --split=val
+            - --drift-experiment=apcl/track-c/kitti-stream-drift
+          env:
+            - {name: MLFLOW_TRACKING_URI, value: "http://host.minikube.internal:5000"}  # still outside the cluster
+            - {name: MLFLOW_DISABLE_AGENT_HINT, value: "1"}
+            - {name: HOME, value: /tmp}
+            - name: PIPELINE_ID
+              valueFrom: {configMapKeyRef: {name: apcl-retrain-trigger, key: pipeline-id}}
+            - name: PIPELINE_VERSION_ID
+              valueFrom: {configMapKeyRef: {name: apcl-retrain-trigger, key: pipeline-version-id}}
+            - name: PIPELINE_ARGUMENTS
+              valueFrom: {configMapKeyRef: {name: apcl-retrain-trigger, key: arguments}}
+            - name: APCL_RETRAIN_TOKEN
+              valueFrom: {secretKeyRef: {name: apcl-retrain-token, key: token}}
+          envFrom:
+            - secretRef: {name: apcl-retrain-trigger}
+          ports:
+            - {name: http, containerPort: 9096}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders: [{name: Host, value: localhost}]  # it answers to no other name than its own
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders: [{name: Host, value: localhost}]
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: apcl-retrain-trigger}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: apcl-retrain-trigger, namespace: apcl-monitoring}
+spec:
+  selector: {app: apcl-retrain-trigger}
+  ports:
+    - {name: http, port: 9096, targetPort: http}
+---
+# Only Alertmanager may send it something, and it needs the token as well.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-retrain-trigger, namespace: apcl-monitoring}
+spec:
+  selector:
+    matchLabels: {app: apcl-retrain-trigger}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-alertmanager]
+      to:
+        - operation: {ports: ["9096"]}
+---
+# Kubeflow Pipelines has no login. Besides its own namespace (configs/kubernetes/kfp) only the trigger reaches it, and only its API.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-retrain-trigger, namespace: kubeflow}
+spec:
+  selector:
+    matchLabels: {app: ml-pipeline}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-retrain-trigger]
+      to:
+        - operation: {ports: ["8888"]}

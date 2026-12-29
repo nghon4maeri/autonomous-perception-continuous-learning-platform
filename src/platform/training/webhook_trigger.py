@@ -1,7 +1,8 @@
 """Alertmanager -> KFP retrain webhook trigger (task 3.12).
 
-Runs on the host bound to loopback (same hardening pattern as ``scripts/alert_webhook_receiver.py``)
-and talks to Kubeflow Pipelines v2 over a local ``kubectl port-forward`` (loopback only).
+Runs in the cluster (``--in-cluster``, configs/kubernetes/retraining), where the mesh lets only Alertmanager
+in and only this service reach Kubeflow Pipelines from outside its namespace; or on the host bound to loopback (same
+hardening pattern as ``scripts/alert_webhook_receiver.py``) over a local ``kubectl port-forward``.
 
 Security & policy invariants:
 - Single-instance only (``threading.Lock`` is per process). On a laptop this trigger is NOT a
@@ -9,7 +10,7 @@ Security & policy invariants:
   process; start port-forward on demand with ``--address 127.0.0.1``.
 - ``--auth-token-file`` (mode 0600, >= 32 chars): ``POST`` needs ``Authorization: Bearer <token>``
   (Alertmanager ``http_config.authorization.credentials_file``); ``--live`` refuses to start
-  without it.
+  without it. In the cluster the token comes from ``APCL_RETRAIN_TOKEN`` and is always needed.
 - The trigger is pinned at startup to ONE ``(pipeline_id, pipeline_version_id)`` and a fixed
   parameter dictionary. Alert labels are treated as untrusted data and NEVER override pipeline
   identity or training parameters.
@@ -69,6 +70,7 @@ logger = logging.getLogger(__name__)
 EXPERIMENT = "apcl/track-c/retrain-trigger"
 DRIFT_EXPERIMENT = "apcl/track-c/kitti-drift-demo"
 WEBHOOK_PATH = "/webhook/retrain"
+ALERT_NAME = "APCLInputDrift"  # configs/observability/alerts/apcl-drift.rules.yml
 MAX_BODY = 1 << 20  # 1 MiB
 MAX_KFP_RESPONSE_BYTES = 1 << 20  # 1 MiB
 MAX_ALERTS_PER_PAYLOAD = 50
@@ -79,6 +81,9 @@ REQUEST_TIMEOUT_S = 10.0
 DEFAULT_COOLDOWN_S = 86_400.0
 DEFAULT_MAX_RUNS_PER_DAY = 1
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+CLUSTER_HOSTS = frozenset({"apcl-retrain-trigger.apcl-monitoring.svc.cluster.local"})  # its Service
+CLUSTER_KFP = "http://ml-pipeline.kubeflow.svc.cluster.local:8888"
+TOKEN_ENV = "APCL_RETRAIN_TOKEN"  # noqa: S105 - a name, not a value
 MIN_AUTH_TOKEN_LEN = 32
 # a guard younger than this is never cleared: a timed-out POST may still finish server-side
 RECONCILE_MIN_AGE_S = 300.0  # >> 2 x request timeout; also absorbs small clock steps
@@ -187,7 +192,7 @@ def parse_drift_alert(alert: Any, *, now: float | None = None) -> ParsedDriftAle
     labels = alert.get("labels")
     if not isinstance(labels, dict):
         return None
-    if labels.get("alertname") != "APCLInputDrift":
+    if labels.get("alertname") != ALERT_NAME:
         return None
     if labels.get("service") != "drift-monitor":
         return None
@@ -544,13 +549,13 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class KfpHttpClient:
-    """Minimal loopback-only HTTP client for KFP v2beta1 over ``kubectl port-forward``."""
+    """Minimal HTTP client for KFP v2beta1: over a loopback ``kubectl port-forward``, or at ``CLUSTER_KFP``."""
 
     def __init__(self, base_url: str, *, timeout_s: float = REQUEST_TIMEOUT_S) -> None:
         parsed = urllib.parse.urlparse(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"invalid KFP URL: {base_url!r}")
-        if not _is_loopback_host(parsed.hostname):
+        if base_url != CLUSTER_KFP and not _is_loopback_host(parsed.hostname):
             raise ValueError(
                 f"KFP URL must target a loopback port-forward (127.0.0.1/localhost), got {base_url!r}"
             )
@@ -1028,10 +1033,12 @@ def make_server(
     engine: RetrainTriggerEngine,
     *,
     auth_token: str | None = None,
+    names: frozenset[str] = frozenset(),
 ) -> ThreadingHTTPServer:
     """``auth_token`` set: ``POST`` must carry ``Authorization: Bearer <token>`` (401 otherwise,
-    compared in constant time, checked before the body is read). ``GET /healthz`` stays open."""
-    allowed_hosts = ALLOWED_HOSTS | {host.strip("[]").lower()}
+    compared in constant time, checked before the body is read). ``GET /healthz`` stays open.
+    ``names``: further values of the ``Host`` header that are answered."""
+    allowed_hosts = ALLOWED_HOSTS | names | {host.strip("[]").lower()}
     if auth_token is not None:
         _check_token(auth_token)
     elif not engine.dry_run:
@@ -1056,7 +1063,7 @@ def make_server(
 
         def do_GET(self) -> None:  # noqa: N802
             if not self._host_allowed():
-                self._reply_json(421, {"error": "Host must be a loopback name"})
+                self._reply_json(421, {"error": "unknown Host"})
             elif self.path == "/healthz":
                 self._reply_json(200, {"status": "ok"})
             else:
@@ -1070,7 +1077,7 @@ def make_server(
 
         def do_POST(self) -> None:  # noqa: N802
             if not self._host_allowed():
-                self._reply_json(421, {"error": "Host must be a loopback name"})
+                self._reply_json(421, {"error": "unknown Host"})
                 return
             if not self._authorized():
                 self.close_connection = True
@@ -1164,12 +1171,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="actually submit KFP runs (default is dry_run=True until C8 sensitivity is complete)",
     )
+    p.add_argument(
+        "--in-cluster",
+        action="store_true",
+        help=f"listen on every address, reach KFP by its Service and take the token from ${TOKEN_ENV}",
+    )
     args = p.parse_args(argv)
     args.dry_run = not args.live
 
-    if not _is_loopback_host(args.host):
-        p.error("--host must be a loopback address")
     args.auth_token = None
+    if args.in_cluster:
+        args.host, args.kfp_url = "0.0.0.0", CLUSTER_KFP
+        args.auth_token = os.getenv(TOKEN_ENV, "")
+        try:
+            _check_token(args.auth_token)
+        except ValueError as exc:
+            p.error(f"${TOKEN_ENV}: {exc}")
+    elif not _is_loopback_host(args.host):
+        p.error("--host must be a loopback address")
     if args.auth_token_file is not None:
         try:
             args.auth_token = load_auth_token(args.auth_token_file)
@@ -1240,7 +1259,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     for key, outcome in engine.reconcile().items():
         logger.warning("startup reconciliation: %s -> %s", key, outcome)
-    srv = make_server(args.host, args.port, engine, auth_token=args.auth_token)
+    srv = make_server(
+        args.host, args.port, engine, auth_token=args.auth_token, names=CLUSTER_HOSTS if args.in_cluster else frozenset()
+    )
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     logger.info(

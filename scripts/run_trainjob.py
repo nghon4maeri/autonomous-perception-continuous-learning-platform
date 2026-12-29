@@ -179,15 +179,17 @@ def data_server_args(data_root: Path, folders: list[str], passwd: Path, image: s
     ]  # fmt: skip
 
 
-@contextlib.contextmanager
-def dataset_mount(data_root: Path, out: Path) -> Iterator[None]:
-    """Serve the weights and KITTI folders to the node at MOUNT_POINT. Reachable from the cluster only, no port is published."""
+def serve_dataset(data_root: Path, out: Path) -> None:
+    """Serve the weights and KITTI folders to the node at MOUNT_POINT. Reachable from the cluster only, no port is published.
+    A stop of minikube ends the mounts, not the server; the next call replaces it."""
     folders = served_folders(data_root)
     if mounted():
         raise RuntimeError(
-            f"{MOUNT_POINT} is already mounted in the node. If no other run is active, a killed one left it: "
-            + UNMOUNT_BY_HAND
+            f"{MOUNT_POINT} is already mounted in the node: by scripts/schedule_retraining.py (--stop ends it), by another run, or by a "
+            f"killed one, then: {UNMOUNT_BY_HAND}"
         )
+    if docker("ps", "--all", "--quiet", "--filter", f"name=^{DATA_SERVER}$").strip():
+        docker("rm", "--force", DATA_SERVER)  # nobody has it mounted
     image = docker("build", "--quiet", "-", stdin=DATA_SERVER_FILE.read_text(), timeout=300).strip()
     passwd = out / "passwd"  # diod looks up the user that the node names when it mounts
     passwd.write_text(f"apcl:x:{os.getuid()}:{os.getgid()}::/:/usr/sbin/nologin\n")
@@ -210,20 +212,35 @@ def dataset_mount(data_root: Path, out: Path) -> Iterator[None]:
         as_pod = f"chroot --userspec={POD_USER}:{POD_USER} / find"  # fails when it may not open one of the folders
         if hidden := [sub for sub in folders if not node(f"{as_pod} {MOUNT_POINT}/{sub} -type d >&2 && echo ok")]:
             raise RuntimeError(f"user {POD_USER} of the pods cannot read {', '.join(hidden)} in {data_root}")
+    except BaseException:
+        ignore_signals()
+        stop_dataset(out)
+        raise
+
+
+def stop_dataset(out: Path) -> None:
+    with (out / "data-server.log").open("w") as fh, contextlib.suppress(subprocess.TimeoutExpired):
+        subprocess.run(["docker", "logs", DATA_SERVER], stdout=fh, stderr=subprocess.STDOUT, timeout=CALL_S)
+    node(UNMOUNT)
+    try:
+        docker("stop", "--time=2", DATA_SERVER)
+    except subprocess.SubprocessError as e:
+        print(f"error: {e}\nStop it by hand: docker stop {DATA_SERVER}", file=sys.stderr)
+    if mounted():
+        node(UNMOUNT)  # an unmount that was waiting for the server can end now
+    if left := mounted():
+        print(f"error: still mounted in the node: {', '.join(left)}\n{UNMOUNT_BY_HAND}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def dataset_mount(data_root: Path, out: Path) -> Iterator[None]:
+    """The dataset is there while the block runs."""
+    serve_dataset(data_root, out)
+    try:
         yield
     finally:
         ignore_signals()
-        with (out / "data-server.log").open("w") as fh, contextlib.suppress(subprocess.TimeoutExpired):
-            subprocess.run(["docker", "logs", DATA_SERVER], stdout=fh, stderr=subprocess.STDOUT, timeout=CALL_S)
-        node(UNMOUNT)
-        try:
-            docker("stop", "--time=2", DATA_SERVER)
-        except subprocess.SubprocessError as e:
-            print(f"error: {e}\nStop it by hand: docker stop {DATA_SERVER}", file=sys.stderr)
-        if mounted():
-            node(UNMOUNT)  # an unmount that was waiting for the server can end now
-        if left := mounted():
-            print(f"error: still mounted in the node: {', '.join(left)}\n{UNMOUNT_BY_HAND}", file=sys.stderr)
+        stop_dataset(out)
 
 
 def apply_object(obj: dict[str, Any]) -> None:

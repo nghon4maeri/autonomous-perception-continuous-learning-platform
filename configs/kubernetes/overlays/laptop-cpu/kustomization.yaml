@@ -20,15 +20,16 @@ patches:
   # Kafka 447 MiB.
   - target: {kind: ResourceQuota, name: apcl-serving-quota}
     patch: |
-      - {op: replace, path: /spec/hard/requests.memory, value: 1408Mi}
-      - {op: replace, path: /spec/hard/limits.memory, value: 1408Mi}
+      - {op: replace, path: /spec/hard/requests.memory, value: 1280Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1280Mi}
       - {op: replace, path: /spec/hard/requests.cpu, value: "5"}
       - {op: replace, path: /spec/hard/limits.cpu, value: "5"}
-  # Prometheus, Alertmanager, up to 2 log monitors, the drift monitor.
+  # Prometheus, Alertmanager, up to 2 log monitors, the drift monitor, the trigger of the retraining.
   - target: {kind: ResourceQuota, name: apcl-monitoring-quota}
     patch: |
-      - {op: replace, path: /spec/hard/requests.memory, value: 1152Mi}
-      - {op: replace, path: /spec/hard/limits.memory, value: 1152Mi}
+      - {op: replace, path: /spec/hard/requests.memory, value: 1280Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1280Mi}
+      - {op: replace, path: /spec/hard/pods, value: "6"}
       - {op: replace, path: /spec/hard/requests.cpu, value: "3"}
       - {op: replace, path: /spec/hard/limits.cpu, value: "3"}
   - target: {kind: InferenceService, name: yolo11n}
@@ -40,8 +41,8 @@ patches:
       - op: replace
         path: /spec/predictor/model/resources
         value:
-          requests: {cpu: "1", memory: 384Mi}
-          limits: {cpu: "1", memory: 384Mi}
+          requests: {cpu: "1", memory: 320Mi}
+          limits: {cpu: "1", memory: 320Mi}
       - op: add
         path: /spec/predictor/model/env
         value:

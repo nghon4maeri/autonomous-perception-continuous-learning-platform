@@ -14,6 +14,11 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    # Also to the trigger of the retraining, which decides by itself what to do (configs/kubernetes/retraining).
+    - receiver: retrain-trigger
+      matchers:
+        - alertname="APCLInputDrift"
+      continue: true
     - receiver: slack-critical
       matchers:
         - severity="critical"
@@ -23,6 +28,13 @@ route:
         - severity="warning"
 
 receivers:
+  - name: retrain-trigger
+    webhook_configs:
+      - url: http://apcl-retrain-trigger.apcl-monitoring.svc.cluster.local:9096/webhook/retrain
+        send_resolved: false
+        max_alerts: 50
+        http_config:
+          authorization: {credentials_file: /etc/alertmanager-retrain/token}
   - name: slack-critical
     slack_configs:
       - channel: "#apcl-alerts"

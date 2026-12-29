@@ -1,0 +1,10 @@
+# An alert about drift -> the retraining pipeline. scripts/schedule_retraining.py applies this and makes the token and the settings
+# (which pipeline, with which arguments); the pipeline itself is src/platform/training/kubeflow_pipeline.py.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - trigger.yaml

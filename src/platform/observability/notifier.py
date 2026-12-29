@@ -47,6 +47,11 @@ _MAX_ANSWER = 1 << 20
 _MAX_RETRY_AFTER_S = 10.0
 
 
+def _plain(value: Any) -> str:
+    """Text that Slack shows as it is. It may come from a log: as markup it could call the whole channel or hide a link."""
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("`", "'")
+
+
 def format_message(
     title: str, *, severity: str = "info", details: Mapping[str, Any] | None = None,
     link: str | None = None,
@@ -54,8 +59,8 @@ def format_message(
     """Slack mrkdwn text: icon + bold title, one ``key: value`` line per detail, optional link."""
     if severity not in _ICONS:
         raise ValueError(f"severity must be one of {sorted(_ICONS)}, got {severity!r}")
-    lines = [f"{_ICONS[severity]} *{title}*"]
-    lines += [f"• {k}: `{v}`" for k, v in (details or {}).items()]
+    lines = [f"{_ICONS[severity]} *{_plain(title)}*"]
+    lines += [f"• {_plain(k)}: `{_plain(v)}`" for k, v in (details or {}).items()]
     if link:
         lines.append(f"<{link}|details>")
     return "\n".join(lines)

@@ -11,6 +11,8 @@
 !src/platform/serving/auth.py
 !src/platform/storage/*.py
 !src/platform/tracking/*.py
+!src/platform/training/__init__.py
+!src/platform/training/webhook_trigger.py
 !datasets/adapters/*.py
 !configs/monitoring/*.yaml
 !schemas/kafka/*.json

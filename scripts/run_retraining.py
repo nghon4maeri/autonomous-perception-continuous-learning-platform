@@ -8,9 +8,10 @@
         --reference-run <run prefix> --current-run <run prefix> \\
         --baseline-runs <MLflow run seed 42> <MLflow run seed 43> --teacher-run <MLflow run of the teacher>
 
-Needs KFP and the GPU queue (scripts/k8s_install_kfp.sh, scripts/k8s_install_training.sh), a free GPU, and the object
-store reachable from the cluster. The dataset is served to the node only while this script runs, so a pipeline that is
-started in another way stops at its first step. Low memory or Ctrl-C ends the pipeline and deletes its TrainJobs.
+Needs KFP and the GPU queue (scripts/k8s_install_kfp.sh, scripts/k8s_install_training.sh), a free GPU, the object store
+reachable from the cluster, and in APCL_SLACK_WEBHOOK_URL_FILE the address of the Slack channel that gets the result. The dataset is
+served to the node only while this script runs; scripts/schedule_retraining.py starts pipelines without it. Low memory or Ctrl-C ends
+the pipeline and deletes its TrainJobs.
 
 Logs and samples go to runs/retraining/<name>/. Exit 0 if the pipeline reached a decision, also when it is "rejected".
 """
@@ -86,21 +87,51 @@ def kfp_api() -> Iterator[str]:
         proc.wait()
 
 
+def arguments(args: argparse.Namespace) -> dict[str, Any]:
+    """The parameters of the pipeline, without the name of the run."""
+    return {
+        "dt": args.dt, "reference_dt": args.reference_dt, "reference_run": args.reference_run, "current_run": args.current_run,
+        "baseline_runs": ",".join(args.baseline_runs), "model": args.model, "experiment": args.experiment,
+        "epochs": args.epochs, "deadline_s": args.deadline_s,
+    }  # fmt: skip
+
+
+def passwords() -> dict[str, str]:
+    """What the pipeline logs in with. Raises RuntimeError when something is missing."""
+    found = {n: os.environ.get(n, "") for n in ("APCL_MLFLOW_TRAINER_PASSWORD", "APCL_S3_TRAINER_SECRET_KEY")}
+    with contextlib.suppress(KeyError, OSError):
+        found["slack"] = Path(os.environ["APCL_SLACK_WEBHOOK_URL_FILE"]).read_text().strip()
+    if missing := [n for n in (*found, "slack") if not found.get(n)]:
+        names = ", ".join(dict.fromkeys("APCL_SLACK_WEBHOOK_URL_FILE" if n == "slack" else n for n in missing))
+        raise RuntimeError(f"{names} is not set or empty (load .env)")
+    return found
+
+
+def prepare_cluster(secrets: dict[str, str], matches: Path) -> None:
+    """What the pipeline needs in the cluster: its volume and rights, its passwords, and the list of equal pictures."""
+    kubectl("apply", "--server-side", "-k", str(OVERLAY))
+    login = {"username": "apcl-trainer", "password": secrets["APCL_MLFLOW_TRAINER_PASSWORD"]}
+    apply_secret(TRAINING_NAMESPACE, "mlflow-trainer", login)
+    apply_secret(KFP_NAMESPACE, "mlflow-trainer", login)
+    apply_secret(KFP_NAMESPACE, "s3-trainer", {"secret_key": secrets["APCL_S3_TRAINER_SECRET_KEY"]})
+    apply_secret(KFP_NAMESPACE, "slack-webhook", {"url": secrets["slack"]})
+    apply_object({
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "kitti-drive-overlap", "namespace": KFP_NAMESPACE},
+        "data": {"matches.json": matches.read_text()},
+    })  # fmt: skip
+
+
 def submit(args: argparse.Namespace, name: str) -> str:
     """Create the KFP run. -> its id"""
     from kfp import Client  # only here: the SDK is not in the project environment
 
     from src.platform.training.kubeflow_pipeline import PIPELINE, build
 
-    arguments = {
-        "pipeline": name, "dt": args.dt, "reference_run": args.reference_run, "current_run": args.current_run,
-        "baseline_runs": ",".join(args.baseline_runs), "model": args.model, "experiment": args.experiment,
-        "epochs": args.epochs, "deadline_s": args.deadline_s,
-    }  # fmt: skip
     with kfp_api() as host:
         run = Client(host=host).create_run_from_pipeline_func(
-            build(args.image, args.seeds, args.teacher_run), arguments=arguments, run_name=name, experiment_name=PIPELINE,
-            enable_caching=False,
+            build(args.image, args.seeds, args.teacher_run), arguments=arguments(args) | {"pipeline": name}, run_name=name,
+            experiment_name=PIPELINE, enable_caching=False,
         )
     return run.run_id
 
@@ -191,10 +222,10 @@ def results(log: str) -> list[dict[str, Any]]:
     return [json.loads(ln.split(RESULT, 1)[1]) for ln in log.splitlines() if RESULT + "{" in ln]
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def add_pipeline_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--image", required=True, help="tag printed by scripts/build_train_image.sh")
-    ap.add_argument("--dt", required=True, help="day of the logs, YYYY-MM-DD")
+    ap.add_argument("--dt", required=True, help="day of the logs (UTC): YYYY-MM-DD, today or yesterday")
+    ap.add_argument("--reference-dt", default="", help="day of the normal window (default: --dt)")
     ap.add_argument("--reference-run", required=True, help="request id prefix of the normal window")
     ap.add_argument("--current-run", required=True, help="request id prefix of the window to search")
     labels = ap.add_mutually_exclusive_group(required=True)  # frames that a person has labelled: scripts/run_trainjob.py
@@ -208,12 +239,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--experiment", default=EXPERIMENT, help="MLflow experiment of the trainings")
     ap.add_argument("--matches", type=Path, default=MATCHES, help="result of scripts/kitti_drive_overlap.py")
     ap.add_argument("--deadline-s", type=int, default=5400, help="limit of one training")
-    ap.add_argument("--min-available-mib", type=int, default=1024)
-    args = ap.parse_args(argv)
+
+
+def check_pipeline_args(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.teacher_run is not None and not args.teacher_run.strip():  # e.g. an unset shell variable
         ap.error("--teacher-run is empty")
     if len(set(args.seeds)) != len(args.seeds) or len(args.baseline_runs) != len(args.seeds):
         ap.error("one baseline run per seed is needed, and every seed once")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    add_pipeline_args(ap)
+    ap.add_argument("--min-available-mib", type=int, default=1024)
+    args = ap.parse_args(argv)
+    check_pipeline_args(ap, args)
     return args
 
 
@@ -221,10 +261,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     exit_on_signals()
     data_root = Path(os.environ.get("APCL_DATA_ROOT") or Path.home() / "datasets").expanduser()
-    password, s3_key = (os.environ.get(n) for n in ("APCL_MLFLOW_TRAINER_PASSWORD", "APCL_S3_TRAINER_SECRET_KEY"))
-    if not password or not s3_key:
-        print("error: APCL_MLFLOW_TRAINER_PASSWORD or APCL_S3_TRAINER_SECRET_KEY is not set (load .env)",
-              file=sys.stderr)
+    try:
+        secrets = passwords()
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
     if not node(f"docker image inspect -f ok '{args.image}'"):
         print(f"error: no image {args.image} in minikube (scripts/build_train_image.sh)", file=sys.stderr)
@@ -241,16 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     out = REPO_ROOT / "runs" / "retraining" / name
     out.mkdir(parents=True)
 
-    kubectl("apply", "--server-side", "-k", str(OVERLAY))
-    login = {"username": "apcl-trainer", "password": password}
-    apply_secret(TRAINING_NAMESPACE, "mlflow-trainer", login)
-    apply_secret(KFP_NAMESPACE, "mlflow-trainer", login)
-    apply_secret(KFP_NAMESPACE, "s3-trainer", {"secret_key": s3_key})
-    apply_object({
-        "apiVersion": "v1", "kind": "ConfigMap",
-        "metadata": {"name": "kitti-drive-overlap", "namespace": KFP_NAMESPACE},
-        "data": {"matches.json": args.matches.read_text()},
-    })  # fmt: skip
+    prepare_cluster(secrets, args.matches)
     with dataset_mount(data_root, out):
         try:
             run_id = submit(args, name)

@@ -55,12 +55,30 @@ def _containers(spec):
     return {name: e["container"] for name, e in spec["deploymentSpec"]["executors"].items()}
 
 
+def _tasks(spec, group="comp-condition-2"):
+    """The steps behind a selection with new pictures; ``comp-exit-handler-1``: what the message at the end waits for."""
+    return spec["components"][group]["dag"]["tasks"]
+
+
+def test_a_message_follows_in_every_case_and_trainings_only_with_new_pictures(compiled):
+    spec, platform = compiled
+    top, inner = spec["root"]["dag"]["tasks"], _tasks(spec, "comp-exit-handler-1")
+    assert set(top) == {"exit-handler-1", "notify"} and set(inner) == {"select", "condition-2"}
+    assert top["notify"]["dependentTasks"] == ["exit-handler-1"]
+    assert top["notify"]["triggerPolicy"]["strategy"] == "ALL_UPSTREAM_TASKS_COMPLETED"  # also after a failure
+    assert inner["condition-2"]["dependentTasks"] == ["select"]
+    condition = inner["condition-2"]["triggerPolicy"]["condition"]
+    assert "select-run_id" in condition and f"!= '{rs.NOTHING}'" in condition
+    args = rs.parse_args(_words(_containers(spec)["exec-notify"]))
+    assert (args.experiment, args.kfp_url) == ("apcl/track-c/kitti-retraining", "http://ml-pipeline.kubeflow.svc.cluster.local:8888")
+
+
 def test_steps_run_one_after_the_other(compiled):
-    tasks = compiled[0]["root"]["dag"]["tasks"]
-    source = "label" if "label" in tasks else "select"
-    expected = {"select": [], "train": [source], "train-2": sorted([source, "train"]), "gate": ["train", "train-2"]}
-    if source == "label":
-        expected["label"] = ["select"]
+    tasks = _tasks(compiled[0])
+    source = ["label"] if "label" in tasks else []  # the group itself waits for the selection
+    expected = {"train": source, "train-2": sorted([*source, "train"]), "gate": ["train", "train-2"]}
+    if source:
+        expected["label"] = []
     assert {n: sorted(t.get("dependentTasks", [])) for n, t in tasks.items()} == expected
     seeds = [tasks[t]["inputs"]["parameters"]["seed"]["runtimeValue"]["constant"] for t in ("train", "train-2")]
     assert seeds == [42, 43]
@@ -73,18 +91,23 @@ def test_steps_run_one_after_the_other(compiled):
 def test_the_trainings_get_the_labelled_manifest(both, which, chain):
     spec = both[which][0]
     for task, prefix, producer in chain:
-        given = spec["root"]["dag"]["tasks"][task]["inputs"]["parameters"]
+        given = _tasks(spec)[task]["inputs"]["parameters"]
         for param, output in ((f"{prefix}_run", "run_id"), (f"{prefix}_sha256", "sha256")):
-            assert given[param]["taskOutputParameter"] == {"outputParameterKey": output, "producerTask": producer}
+            if producer == "select":  # it comes from outside the group
+                name = given[param]["componentInputParameter"]
+                source = _tasks(spec, "comp-exit-handler-1")["condition-2"]["inputs"]["parameters"][name]
+            else:
+                source = given[param]
+            assert source["taskOutputParameter"] == {"outputParameterKey": output, "producerTask": producer}
     select = rs.parse_args(_words(_containers(spec)["exec-select"]))
     assert select.label_source == ("auto" if which else "dataset_gt")
     if which:
-        given = spec["root"]["dag"]["tasks"]["label"]["inputs"]["parameters"]
+        given = _tasks(spec)["label"]["inputs"]["parameters"]
         assert given["teacher"]["runtimeValue"]["constant"] == "t1"
 
 
 def test_the_gate_gets_both_candidates_separated_by_a_comma(compiled):
-    given = compiled[0]["root"]["dag"]["tasks"]["gate"]["inputs"]["parameters"]
+    given = _tasks(compiled[0])["gate"]["inputs"]["parameters"]
     text = given["candidate_runs"]["runtimeValue"]["constant"]
     sources = []
     for part in text.split(","):
@@ -94,13 +117,25 @@ def test_the_gate_gets_both_candidates_separated_by_a_comma(compiled):
 
 
 def test_no_step_is_taken_from_the_cache(compiled):
-    assert all(not t["cachingOptions"].get("enableCache") for t in compiled[0]["root"]["dag"]["tasks"].values())
+    spec = compiled[0]
+    steps = {**spec["root"]["dag"]["tasks"], **_tasks(spec, "comp-exit-handler-1"), **_tasks(spec)}
+    assert all(not t.get("cachingOptions", {}).get("enableCache") for t in steps.values())
 
 
 def test_the_step_script_accepts_the_arguments(compiled):
     for name, c in _containers(compiled[0]).items():
         assert c["image"] == "apcl/train:abc" and c["command"] == ["python", "scripts/retraining_step.py"]
         assert rs.parse_args(_words(c)).step == name.removeprefix("exec-").removesuffix("-2")
+
+
+def test_every_step_knows_the_run_it_belongs_to(compiled):
+    """KFP fills in the id of the run where it is the value of a parameter. In the arguments of a container it stays as it is."""
+    spec = compiled[0]
+    steps = {**spec["root"]["dag"]["tasks"], **_tasks(spec, "comp-exit-handler-1"), **_tasks(spec)}
+    for name, c in _containers(spec).items():
+        assert not any("{{$.pipeline" in a for a in c["args"]), name
+        given = steps[name.removeprefix("exec-")]["inputs"]["parameters"]["run_uid"]
+        assert given["runtimeValue"]["constant"] == "{{$.pipeline_job_uuid}}", name
 
 
 def test_every_step_is_limited_and_not_root(compiled):
@@ -112,9 +147,10 @@ def test_every_step_is_limited_and_not_root(compiled):
         assert platform[name]["imagePullPolicy"] == "Never"
 
 
-def test_only_the_selection_gets_the_object_store_key(compiled):
+def test_only_the_step_that_needs_a_secret_gets_it(compiled):
     secrets = {n: {s["secretName"] for s in p["secretAsEnv"]} for n, p in compiled[1].items()}
     assert secrets.pop("exec-select") == {"mlflow-trainer", "s3-trainer"}
+    assert secrets.pop("exec-notify") == {"mlflow-trainer", "slack-webhook"}
     assert set(map(frozenset, secrets.values())) == {frozenset({"mlflow-trainer"})}
 
 
@@ -133,10 +169,10 @@ def test_volume_and_claim_of_the_pipeline_belong_together(compiled):
     assert mounted == {claim["metadata"]["name"]}
 
 
-def test_pipeline_may_only_start_and_read_trainjobs():
+def test_pipeline_may_only_start_read_and_end_trainjobs():
     objects = _objects("trainjob-access.yaml")
     assert objects["Role"]["rules"] == [
-        {"apiGroups": ["trainer.kubeflow.org"], "resources": ["trainjobs"], "verbs": ["create", "get"]}
+        {"apiGroups": ["trainer.kubeflow.org"], "resources": ["trainjobs"], "verbs": ["create", "get", "delete"]}
     ]
     assert objects["RoleBinding"]["subjects"] == [
         {"kind": "ServiceAccount", "name": "pipeline-runner", "namespace": "kubeflow"}

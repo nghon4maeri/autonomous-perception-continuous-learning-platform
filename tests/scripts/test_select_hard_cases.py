@@ -1,6 +1,8 @@
 """scripts/select_hard_cases.py with synthetic logs and drives (no S3, no real data)."""
 
 import hashlib
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import mlflow
@@ -39,12 +41,13 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _select(env, logs, *extra):
+def _select(env, logs, *extra, reference=None):
     args = sel.parse_args([
         "--dt", "2026-12-24", "--reference-run", "ref", "--current-run", "cur", "--matches", str(env / "matches.json"), "--tracking-root", "/tracking",
         "--label-source", "dataset_gt", *extra,
     ])
-    return sel.select(args, pd.DataFrame(logs), env / "kitti")
+    logs = pd.DataFrame(logs)
+    return sel.select(args, logs, logs if reference is None else pd.DataFrame(reference), env / "kitti")
 
 
 def _last_run():
@@ -82,13 +85,46 @@ def test_ground_truth_needs_the_explicit_option(env):
 
 
 def test_normal_traffic_gives_no_manifest(env):
-    with pytest.raises(ValueError, match="no flywheel frames"):
+    with pytest.raises(flywheel.NothingNew, match="hard episode"):
         _select(env, _rows("ref", 100.0) + _rows("cur", 100.0), "--allow-dataset-gt")
+    assert "hard episode" in _last_run().data.tags["rejected"]  # the message at the end of the pipeline reads it
 
 
 def test_unknown_run_is_an_error(env):
-    with pytest.raises(ValueError, match="no logs"):
+    with pytest.raises(flywheel.NothingNew, match="no logs"):  # a quiet day
         _select(env, _rows("ref", 100.0))
+    with pytest.raises(ValueError, match="no reference") as e:  # wrong settings, on every day
+        _select(env, _rows("cur", 50.0))
+    assert not isinstance(e.value, flywheel.NothingNew)
+
+
+def test_the_stream_is_compared_with_a_reference_of_another_day(env):
+    stream = [r | {"request_id": f"stream-{uuid.uuid4().hex}"} for r in _rows("x", 50.0)]
+    argv = ("--allow-dataset-gt", "--current-run", "stream-", "--reference-dt", "2026-12-20", "--pipeline", "p1")
+    _select(env, stream, *argv, reference=_rows("ref", 100.0))
+    run = _last_run()
+    assert run.data.metrics["frames_selected"] == 2 and run.data.metrics["reference_brightness"] == 100.0
+    assert (run.data.params["dt"], run.data.params["reference_dt"]) == ("2026-12-24", "2026-12-20")
+    assert run.data.tags["pipeline"] == "p1"
+
+
+def test_a_stream_may_carry_drives_that_the_training_must_not_see(env):
+    rows = _rows("ref", 100.0) + _rows("cur", 50.0) + _rows("cur", 50.0, seq="0001") + _rows("cur", 50.0, seq="somewhere")
+    rows += [r | {"frame_id": "../x"} for r in _rows("cur", 50.0, n=1)]
+    run_id, sha = _select(env, rows, "--allow-dataset-gt", "--skip-other-drives")  # 0001 is a val drive
+    run = mlflow.get_run(run_id)
+    assert run.data.metrics["rows_of_other_drives"] == 21 and run.data.metrics["frames_scored"] == 10
+    assert set(checked[-1][0]["sequence_id"]) == {"0000"}
+    with pytest.raises(flywheel.NothingNew, match="training drive"):
+        _select(env, _rows("ref", 100.0) + _rows("cur", 50.0, seq="0001"), "--allow-dataset-gt", "--skip-other-drives")
+
+
+def test_relative_days_are_days_in_utc():
+    today = datetime.now(UTC).date()
+    assert sel.day_of("yesterday") in {(today - timedelta(days=d)).isoformat() for d in (0, 1)}  # midnight may pass meanwhile
+    assert sel.day_of("2026-12-24") == "2026-12-24"
+    with pytest.raises(ValueError):
+        sel.day_of("tomorrow")
 
 
 def test_signals_of_the_day_reach_the_selection(env, monkeypatch):

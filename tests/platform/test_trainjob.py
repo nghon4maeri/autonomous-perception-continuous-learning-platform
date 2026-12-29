@@ -355,7 +355,7 @@ def test_data_server_is_stopped_when_the_mount_fails(monkeypatch, tmp_path, data
     monkeypatch.setattr(run_trainjob.time, "sleep", lambda _: None)
     with pytest.raises(RuntimeError, match="cannot mount"), run_trainjob.dataset_mount(data_root, tmp_path):
         pass
-    assert calls == ["build", "run", "inspect", "stop"]
+    assert calls == ["ps", "rm", "build", "run", "inspect", "stop"]  # one that a stop of minikube left behind goes first
 
 
 def test_failed_delete_kills_the_container_and_is_reported(monkeypatch, capsys):

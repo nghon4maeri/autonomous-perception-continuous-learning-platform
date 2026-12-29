@@ -38,7 +38,9 @@ MANIFEST_VERSION = 1
 HIDDEN_VERSION = 2  # has places to paint over: code that does not know them must refuse the manifest
 MANIFEST_ARTIFACT = "flywheel_manifest.json"  # names in the MLflow run of the selection
 MATCHES_ARTIFACT = "kitti_tracking_object_overlap.json"
-MAX_BRIGHTNESS_SPREAD = 0.02  # measured on 100 frames: 0.0004 for the right frames, 0.185 for other sequences
+# Between neighbours, 90% of them. Measured with 10, 30 and 100 pictures in a row of the 21 drives: at most 0.0011 for the right
+# pictures (brightness x0.85, x0.5, x0.3), at least 0.0029 for those of another drive (420 pairs each).
+MAX_BRIGHTNESS_CHANGE = 0.002
 LABEL_SOURCES = ("auto", "human", "teacher", "dataset_gt")
 TRAINABLE = ("human", "teacher", "dataset_gt")
 OWN_BOXES = ("human", "teacher")  # their manifest carries the boxes, drawn by a person or by a teacher model
@@ -108,36 +110,58 @@ def check_frames(refs: Collection[FrameRef], guard: GuardData) -> tuple[list[str
     return sorted(report.drives), {ref for ref, obj in twins.items() if obj in guard.train_ids}
 
 
-def check_replayed_frames(logs: pd.DataFrame, tracking_root: Path, sample: int = 100) -> None:
+def of_training_drives(logs: pd.DataFrame, guard: GuardData) -> pd.DataFrame:
+    """The rows of drives that a training may use. A stream also carries val drives, and drives that no label exists for."""
+    protected = protected_drives(guard.object_drives, sorted(guard.val_ids))
+    allowed = {seq for seq, drive in guard.tracking_drives.items() if drive not in protected}
+    return logs[logs["sequence_id"].isin(allowed) & logs["frame_id"].astype(str).str.fullmatch(r"[0-9]{6}")]
+
+
+class NothingNew(ValueError):
+    """The logs are fine, but hold no frame that a training could learn from. No fault: the next day may have some."""
+
+
+def check_replayed_frames(logs: pd.DataFrame, tracking_root: Path, sample: int = 30) -> None:
     """The logs name a sequence and a frame, but not the benchmark split they were replayed from.
 
     The testing split uses the same numbers for other pictures. When the logs belong to the training pictures, a replay
-    has changed the brightness of all of them by about the same factor; for other pictures the factor jumps around.
+    has changed the brightness of neighbours by the same factor; with other pictures the factor always moves a little.
+    Every drive is checked with ``sample`` pictures. The light may change during the day: that makes a few jumps, which the
+    limit on 90% of the changes allows. A drive with fewer than 3 pictures is too short for a hard episode and is not checked.
     """
+    logs = usable(logs)  # a failed request has no brightness, a repeated pass has no file of its own
+    if logs.empty:
+        raise ValueError("no successful request in the logs")
+    checked = 0
+    for sequence_id, drive in logs.groupby("sequence_id"):
+        if len(drive) < 3:
+            continue
+        rows = drive.sort_values("timestamp" if "timestamp" in drive else "frame_id")
+        rows = rows.iloc[np.unique(np.linspace(0, len(rows) - 1, sample).astype(int))]
+        ratios = np.array([r.brightness / _brightness(tracking_root, str(r.sequence_id), r.frame_id) for r in rows.itertuples()])
+        change = float(np.quantile(np.abs(np.diff(ratios)) / ratios[:-1], 0.9))
+        if not change <= MAX_BRIGHTNESS_CHANGE:
+            raise ValueError(f"the logs of {sequence_id} do not belong to the KITTI tracking training images "
+                             f"(brightness changes by {change:.4f})")
+        checked += 1
+    if not checked:
+        raise ValueError("too few logs to tell whether they belong to the KITTI tracking training images")
+
+
+def _brightness(tracking_root: Path, sequence_id: str, frame_id: str) -> float:
     import cv2
 
     from src.common.image import image_stats
 
-    logs = usable(logs)  # a failed request has no brightness, a repeated pass has no file of its own
-    if logs.empty:
-        raise ValueError("no successful request in the logs")
-    rows = logs.sort_values(["sequence_id", "frame_id"]).iloc[np.linspace(0, len(logs) - 1, sample).astype(int)]
-    ratios = []
-    for r in rows.itertuples():
-        path = tracking_root / "training" / "image_02" / str(r.sequence_id) / f"{r.frame_id}.png"
-        try:
-            data = path.read_bytes()  # cv2.imread would not tell a missing file from an unreadable one
-        except FileNotFoundError:
-            raise ValueError(
-                f"logged frame {r.sequence_id}/{r.frame_id} is not a KITTI tracking training image"
-            ) from None
-        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        if image is None:
-            raise ValueError(f"{path} is not a picture")
-        ratios.append(r.brightness / image_stats(image)["brightness"])
-    spread = float(np.std(ratios) / np.mean(ratios))
-    if not spread <= MAX_BRIGHTNESS_SPREAD:
-        raise ValueError(f"the logs do not belong to the KITTI tracking training images (brightness spread {spread:.3f})")
+    path = tracking_root / "training" / "image_02" / sequence_id / f"{frame_id}.png"
+    try:
+        data = path.read_bytes()  # cv2.imread would not tell a missing file from an unreadable one
+    except FileNotFoundError:
+        raise ValueError(f"logged frame {sequence_id}/{frame_id} is not a KITTI tracking training image") from None
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError(f"{path} is not a picture")
+    return image_stats(image)["brightness"]
 
 
 def build_manifest(
@@ -151,7 +175,7 @@ def build_manifest(
     drives, known = check_frames(refs, guard)
     kept = {ref: f for ref, f in refs.items() if ref not in known}  # a known picture would count twice
     if not kept:
-        raise ValueError("every selected frame is in the training set already")
+        raise NothingNew("every selected frame is in the training set already")
     return {
         "version": MANIFEST_VERSION,
         "label_source": label_source,

@@ -123,6 +123,8 @@ def host(monkeypatch, tmp_path, quiet):
     stopped, applied = [], []
     monkeypatch.setenv("APCL_MLFLOW_TRAINER_PASSWORD", "mlflow-pw")
     monkeypatch.setenv("APCL_S3_TRAINER_SECRET_KEY", "s3-key")
+    (tmp_path / "slack").write_text("slack-url\n")
+    monkeypatch.setenv("APCL_SLACK_WEBHOOK_URL_FILE", str(tmp_path / "slack"))
     monkeypatch.setattr(rr, "REPO_ROOT", tmp_path)
     for name, value in {
         "exit_on_signals": lambda: None, "node": lambda cmd: "ok", "gpu_pods": lambda pods: [], "oom_kills": lambda: 0,
@@ -143,12 +145,20 @@ def test_a_rejected_candidate_is_a_successful_run(host, tmp_path, capsys):
     argv, stopped, applied = host
     assert rr.main(argv) == 0
     out = capsys.readouterr().out
-    assert '"decision": "rejected"' in out and "mlflow-pw" not in out and "s3-key" not in out
+    assert '"decision": "rejected"' in out and not any(s in out for s in ("mlflow-pw", "s3-key", "slack-url"))
     ((name, jobs),) = stopped
     assert jobs == [f"{name}-s42", f"{name}-s43"]
     assert (tmp_path / "runs/retraining" / name / f"{name}-s43.log").read_text() == "epochs"
-    assert ("kubeflow", "s3-trainer", ["secret_key"]) in applied
+    assert ("kubeflow", "s3-trainer", ["secret_key"]) in applied and ("kubeflow", "slack-webhook", ["url"]) in applied
     assert not [a for a in applied if a[0] == "apcl-training" and a[1] != "mlflow-trainer"]
+
+
+@pytest.mark.parametrize("name", ["APCL_MLFLOW_TRAINER_PASSWORD", "APCL_S3_TRAINER_SECRET_KEY", "APCL_SLACK_WEBHOOK_URL_FILE"])
+def test_nothing_starts_without_a_password(host, monkeypatch, capsys, name):
+    argv, _, applied = host
+    monkeypatch.setenv(name, "")
+    assert rr.main(argv) == 2 and not applied
+    assert name in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit, RuntimeError])
@@ -210,5 +220,5 @@ def test_labels_come_from_a_teacher_or_from_the_dataset_never_both_or_neither():
 def test_names_match_the_pipeline_definition():
     """run_retraining.py creates the objects before the KFP SDK is loaded, so it spells the names out."""
     text = (rr.REPO_ROOT / "src/platform/training/kubeflow_pipeline.py").read_text()
-    for name in ("kitti-drive-overlap", "matches.json", "mlflow-trainer", "s3-trainer"):
+    for name in ("kitti-drive-overlap", "matches.json", "mlflow-trainer", "s3-trainer", "slack-webhook"):
         assert f'"{name}"' in text

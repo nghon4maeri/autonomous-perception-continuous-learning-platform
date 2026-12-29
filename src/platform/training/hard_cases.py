@@ -173,7 +173,9 @@ def select_frames(scored: pd.DataFrame, cfg: HardCaseConfig) -> list[HardFrame]:
     """
     best: dict[tuple[str, str], HardFrame] = {}
     hard = scored[scored["score"] >= cfg.score_threshold]
-    hard = hard.assign(_run=hard["request_id"].str.split("/").str[0], _n=hard["frame_id"].astype(int))
+    # A replay through the gateway names its run. The camera stream gives every picture an id of its own (stream-<uuid>): one run.
+    run = hard["request_id"].str.split("/").str[0].str.replace(r"^stream-[0-9a-f]{32}$", "stream", regex=True)
+    hard = hard.assign(_run=run, _n=hard["frame_id"].astype(int))
     hard = hard.sort_values("score").drop_duplicates(["_run", "sequence_id", "_n"], keep="last")
     for _, rows in hard.sort_values("_n").groupby(["_run", "sequence_id"], sort=True):
         episode = (rows["_n"].diff() != 1).cumsum()

@@ -54,12 +54,15 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/alertmanager, readOnly: true}
             - {name: slack, mountPath: /etc/alertmanager-slack, readOnly: true}
+            - {name: retrain, mountPath: /etc/alertmanager-retrain, readOnly: true}
             - {name: data, mountPath: /alertmanager}
       volumes:
         - name: config
           configMap: {name: apcl-alertmanager-config}
         - name: slack
           secret: {secretName: alertmanager-slack, optional: true, defaultMode: 0440}
+        - name: retrain  # made by scripts/schedule_retraining.py
+          secret: {secretName: apcl-retrain-token, optional: true, defaultMode: 0440}
         - name: data
           emptyDir: {sizeLimit: 32Mi}  # after a new start an alert that still lasts is sent once more
 ---

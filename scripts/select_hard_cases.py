@@ -7,7 +7,8 @@
 
 Run scripts/collect_sensor_signals.py for the day first: without it only the brightness, the sharpness and the VLM count.
 
-A run prefix is the start of the request ids of one replay. The last output line is JSON with the MLflow run id and the
+A run prefix is the start of the request ids of one replay; ``stream-`` is everything that the camera stream answered. A scheduled
+run uses ``--dt yesterday``, and ``--reference-dt`` for a reference that was logged on another day. The last output line is JSON with the MLflow run id and the
 sha256 of the manifest, the two values that ``train_detection.py --flywheel-run --flywheel-sha256`` needs.
 
 Exit codes: 0 ok, 1 nothing usable or a leakage check failed (the MLflow run says why).
@@ -19,6 +20,7 @@ import argparse
 import hashlib
 import json
 import sys
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +48,7 @@ from src.platform.training.hard_cases import (  # noqa: E402
     reference_of,
     score_logs,
     select_frames,
+    usable,
 )
 
 EXPERIMENT = "apcl/track-c/kitti-retraining"
@@ -53,19 +56,25 @@ CONFIG = REPO_ROOT / "configs" / "training" / "hard_case.yaml"
 PROFILE = "local-gpu"  # the full official split
 
 
-def window(logs: pd.DataFrame, run_prefix: str) -> pd.DataFrame:
-    rows = logs[logs["request_id"].str.startswith(run_prefix)]
+def window(logs: pd.DataFrame, run_prefix: str, day: str) -> pd.DataFrame:
+    rows = logs[logs["request_id"].astype(str).str.startswith(run_prefix)]
     if rows.empty:
-        raise ValueError(f"no logs for run {run_prefix!r}")
+        raise flywheel.NothingNew(f"no logs for run {run_prefix!r} on {day}")
     return rows
 
 
-def select(args: argparse.Namespace, logs: pd.DataFrame, kitti_root: Path) -> tuple[str, str]:
-    """-> (MLflow run id, sha256 of the manifest)"""
+def day_of(text: str) -> str:
+    """``today`` and ``yesterday`` are days in UTC, like the folders of the logs."""
+    days_ago = {"today": 0, "yesterday": 1}.get(text)
+    return (date.fromisoformat(text) if days_ago is None else datetime.now(UTC).date() - timedelta(days=days_ago)).isoformat()
+
+
+def select(args: argparse.Namespace, logs: pd.DataFrame, reference_logs: pd.DataFrame, kitti_root: Path) -> tuple[str, str]:
+    """-> (MLflow run id, sha256 of the manifest). Why a selection was refused stands in the tag ``rejected`` of its run."""
     cfg = HardCaseConfig.load(args.config)
     mlflow.set_tracking_uri(resolve_tracking_uri())
     train, val = (KITTIDetectionAdapter(root=kitti_root, split=s, profile=PROFILE) for s in ("train", "val"))
-    tags = {"step": "select", "label_source": args.label_source}
+    tags = {"step": "select", "label_source": args.label_source} | ({"pipeline": args.pipeline} if args.pipeline else {})
     with start_apcl_run(
         args.experiment, f"select-{args.current_run}", track="C", dataset="kitti_tracking", split="train",
         source="real", tags=tags,
@@ -77,31 +86,44 @@ def select(args: argparse.Namespace, logs: pd.DataFrame, kitti_root: Path) -> tu
         mlflow.log_params({
             "protected_split_hash": val.compute_split_hash(),
             "dt": args.dt,
+            "reference_dt": args.reference_dt or args.dt,
             "reference_run": args.reference_run,
             "current_run": args.current_run,
         })
         mlflow.log_artifact(str(args.config))
-        reference = reference_of(window(logs, args.reference_run))
-        current = window(logs, args.current_run)
-        scored = score_logs(current, reference, cfg)
-        frames = select_frames(scored, cfg)
-        mlflow.log_metrics({
-            "reference_brightness": reference.brightness,
-            "reference_blur_score": reference.blur_score,
-            "frames_scored": int(scored["score"].notna().sum()),
-            "frames_without_signal": int(scored["score"].isna().sum()),
-            "frames_over_threshold": int((scored["score"] >= cfg.score_threshold).sum()),
-            "frames_selected": len(frames),
-            **{f"frames_with_{name}": int(scored[f"signal_{name}"].notna().sum()) for name in SIGNALS},
-        })
         try:
+            try:
+                reference = reference_of(window(reference_logs, args.reference_run, args.reference_dt or args.dt))
+            except flywheel.NothingNew as e:
+                raise ValueError(f"no reference: {e}") from None  # a fault of the settings, on every day
+            guard = flywheel.GuardData.load(kitti_root, args.matches)
+            everything = window(logs, args.current_run, args.dt)
+            current = flywheel.of_training_drives(everything, guard) if args.skip_other_drives else everything
+            mlflow.log_metric("rows_of_other_drives", len(everything) - len(current))
+            if current.empty:
+                raise flywheel.NothingNew(f"none of {len(everything)} pictures of {args.dt} comes from a training drive")
+            if usable(current).empty:
+                raise ValueError(f"no successful request among the {len(current)} pictures of {args.dt}")
+            scored = score_logs(current, reference, cfg)
+            frames = select_frames(scored, cfg)
+            mlflow.log_metrics({
+                "reference_brightness": reference.brightness,
+                "reference_blur_score": reference.blur_score,
+                "frames_scored": int(scored["score"].notna().sum()),
+                "frames_without_signal": int(scored["score"].isna().sum()),
+                "frames_over_threshold": int((scored["score"] >= cfg.score_threshold).sum()),
+                "frames_selected": len(frames),
+                **{f"frames_with_{name}": int(scored[f"signal_{name}"].notna().sum()) for name in SIGNALS},
+            })
+            if not frames:
+                raise flywheel.NothingNew(f"none of {len(current)} pictures of {args.dt} belongs to a hard episode")
             flywheel.check_replayed_frames(current, resolve_dataset_root("kitti_tracking", args.tracking_root))
             manifest = flywheel.build_manifest(
-                frames, flywheel.GuardData.load(kitti_root, args.matches),
+                frames, guard,
                 label_source=args.label_source, allow_dataset_gt=args.allow_dataset_gt,
             )
         except (DriveLeakageError, ValueError, OSError) as e:
-            mlflow.set_tag("rejected", str(e)[:500])
+            mlflow.set_tags({"rejected": str(e)[:500]} | ({"nothing_new": "true"} if isinstance(e, flywheel.NothingNew) else {}))
             raise
         data = flywheel.manifest_bytes(manifest)
         sha256 = hashlib.sha256(data).hexdigest()
@@ -116,7 +138,8 @@ def select(args: argparse.Namespace, logs: pd.DataFrame, kitti_root: Path) -> tu
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dt", required=True, help="day of the logs, YYYY-MM-DD")
+    ap.add_argument("--dt", required=True, type=day_of, help="day of the logs (UTC): YYYY-MM-DD, today or yesterday")
+    ap.add_argument("--reference-dt", type=day_of, help="day of the normal window (default: --dt)")
     ap.add_argument("--reference-run", required=True, help="request id prefix of the normal window")
     ap.add_argument("--current-run", required=True, help="request id prefix of the window to search")
     ap.add_argument("--matches", required=True, type=Path, help="result of scripts/kitti_drive_overlap.py")
@@ -128,6 +151,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--kitti-root", default=None)
     ap.add_argument("--tracking-root", default=None)
     ap.add_argument("--seed", type=int, default=42, help="logged only; the selection has no random part")
+    ap.add_argument("--skip-other-drives", action="store_true",
+                    help="leave out val drives and unknown ones, as a camera stream has them; without it they are an error")
+    ap.add_argument("--pipeline", help="name of the pipeline run; an MLflow tag")
     return ap.parse_args(argv)
 
 
@@ -136,7 +162,8 @@ def run(args: argparse.Namespace) -> tuple[str, str]:
     kitti_root = resolve_dataset_root("kitti", args.kitti_root)
     store = S3ObjectStore(BUCKETS["silver"], get_client("trainer"))
     logs = sensor_signals.attach(read_logs(store, f"{PREFIX}/dt={args.dt}"), sensor_signals.load(store, args.dt))
-    return select(args, logs, kitti_root)
+    other_day = args.reference_dt and args.reference_dt != args.dt
+    return select(args, logs, read_logs(store, f"{PREFIX}/dt={args.reference_dt}") if other_day else logs, kitti_root)
 
 
 def main(argv: list[str] | None = None) -> int:

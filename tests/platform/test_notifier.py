@@ -115,6 +115,12 @@ def test_rejects_non_slack_https_url(bad):
         SlackNotifier(bad)
 
 
+def test_text_from_a_log_is_no_markup():
+    text = format_message("a <!channel> & b", details={"reason": "frame `<https://evil|logs>`"}, link="https://ok")
+    assert "<!channel>" not in text and "<https://evil" not in text and text.count("`") == 2
+    assert "&lt;!channel&gt; &amp; b" in text and "<https://ok|details>" in text
+
+
 def test_format_message_severity_and_unknown_rejected():
     text = format_message("Pipeline failed", severity="critical", details={"run": "abc"})
     assert text.startswith(":red_circle:") and "Pipeline failed" in text and "run" in text
