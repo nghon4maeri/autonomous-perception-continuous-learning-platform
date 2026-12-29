@@ -1,22 +1,45 @@
-# Render + schema-validate the Kustomize manifests (task 3.7). No cluster: server-side
-# dry-run is run by hand against minikube.
+# Render + schema-validate the Kustomize manifests, and check + unit-test the alert rules that they carry. No cluster: the
+# server-side dry-run is run by hand against minikube.
 name: k8s-manifests
 on:
-  pull_request:
-    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", "scripts/k8s_install_kfp.sh", "scripts/k8s_install_training.sh", "scripts/k8s_install_gitops.sh", ".github/workflows/k8s-manifests.yml"]
   push:
-    branches: [main]
-    paths: ["configs/kubernetes/**", "scripts/validate_k8s.sh", "scripts/k8s_install_kfp.sh", "scripts/k8s_install_training.sh", "scripts/k8s_install_gitops.sh", ".github/workflows/k8s-manifests.yml"]
+    branches: [main, feat/research-dev-engineer]
+    paths: &inputs
+      - configs/kubernetes/**
+      - configs/observability/**
+      - scripts/validate_k8s.sh
+      - scripts/validate_alerts.sh
+      - scripts/k8s_install_kfp.sh
+      - scripts/k8s_install_training.sh
+      - scripts/k8s_install_gitops.sh
+      - .github/workflows/k8s-manifests.yml
+  pull_request:
+    paths: *inputs
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   kustomize-kubeconform:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: kubectl kustomize + kubeconform (strict, k8s 1.34.0)
         env:
           KUBECONFORM_DNS: ""   # runner DNS works; the 8.8.8.8 default is a laptop workaround
         run: |
           kubectl version --client
           scripts/validate_k8s.sh
+
+  alert-rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/validate_alerts.sh
