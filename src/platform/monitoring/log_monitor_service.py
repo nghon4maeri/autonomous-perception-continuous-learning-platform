@@ -392,7 +392,7 @@ class LogMonitor:
             if row["anomalies"]:
                 logger.debug("flags %s for %s", row["anomalies"], row["request_id"])
             if self.alerter is not None:
-                self.alerter.observe(row["timestamp"], row["anomalies"])
+                self.alerter.observe(row["timestamp"], row["anomalies"], row["object_uri"])
             groups[(row["dt"], rec.partition)].append((rec, row))
 
         for (dt, partition), items in sorted(groups.items()):
@@ -532,6 +532,16 @@ def resolve_latency_spike(
     return k, floor
 
 
+def _alert_pictures() -> Callable[[str, Sequence[str]], bytes | None] | None:
+    try:
+        from src.platform.observability.alert_images import AlertImages
+
+        return AlertImages.from_env().for_sample
+    except Exception as exc:  # e.g. no secret for the pictures: alerts then go out as text
+        logger.warning("rate alerts go out without pictures: %s", exc)
+        return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="apcl.inference.logs -> Parquet (Silver) + anomalies")
     p.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
@@ -611,10 +621,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     consumer.subscribe([TOPICS["logs"]])
     from src.platform.monitoring.rate_alert import RateAlertConfig, RateAlerter
-    from src.platform.observability.notifier import SlackNotifier
+    from src.platform.observability.notifier import SlackImageNotifier
 
-    notifier = SlackNotifier.from_env()  # disabled (logs only) when no webhook is configured
-    if not notifier.enabled:
+    notifier = SlackImageNotifier.from_env()  # disabled (logs only) when no webhook is configured
+    if not notifier.fallback.enabled:
         logger.warning("Slack webhook not configured: rate alerts are logged only")
     alerter = RateAlerter(
         notifier,
@@ -623,6 +633,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_rate=args.alert_rate,
             min_requests=args.alert_min_requests,
         ),
+        pictures=_alert_pictures() if notifier.images_enabled else None,
     )
     anomaly = AnomalyDetector(
         AnomalyConfig(

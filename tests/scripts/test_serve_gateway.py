@@ -157,3 +157,65 @@ def test_one_place_for_the_model_must_be_named():
         _load().build_app(model="m", model_version="v")
     with pytest.raises(SystemExit):
         _load().main(["--onnx", "m.onnx", "--isvc-url", "http://a/v2/models/m/infer"])
+
+
+def test_kept_pictures_get_names_of_their_own():
+    stored = {}
+
+    class S3:
+        def put_object(self, Bucket, Key, Body):
+            stored[f"s3://{Bucket}/{Key}"] = Body
+
+    store = _load().raw_image_store(S3())
+    uris = [store(b"\xff\xd8\xff", "../../client/name") for _ in range(2)]
+    assert set(uris) == set(stored) and len(stored) == 2
+    assert all(u.startswith("s3://apcl-raw/gateway/live/") and "client" not in u for u in uris)
+
+
+def test_what_clients_send_cannot_fill_the_store():
+    mod, now, stored = _load(), [0.0], []
+
+    class S3:
+        away = False
+
+        def put_object(self, **kw):
+            if self.away:
+                raise ConnectionError("S3 away")
+            stored.append(kw)
+
+    s3 = S3()
+    store = mod.raw_image_store(s3, clock=lambda: now[0])
+    picture = b"\xff\xd8\xff"
+    for bad in (b"junk", picture + bytes(mod.MAX_KEPT_BYTES)):
+        with pytest.raises(ValueError):
+            store(bad, "r")
+    for _ in range(mod.MAX_KEPT_PER_MINUTE):
+        store(picture, "r")
+    with pytest.raises(RuntimeError):
+        store(picture, "r")
+    now[0], s3.away = 61.0, True
+    with pytest.raises(ConnectionError):
+        store(picture, "r")
+    s3.away = False
+    with pytest.raises(RuntimeError):  # the logs do not wait for a store that is away
+        store(picture, "r")
+    now[0] = 130.0
+    assert store(picture, "r") and len(stored) == mod.MAX_KEPT_PER_MINUTE + 1
+
+
+def test_kept_pictures_have_a_limit_per_day(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    class S3:
+        def put_object(self, **kw):
+            pass
+
+    mod, now = _load(), [datetime(2026, 12, 29, tzinfo=UTC)]
+    monkeypatch.setattr(mod, "MAX_KEPT_PER_DAY", 10)
+    store = mod.raw_image_store(S3(), now_utc=lambda: now[0])
+    picture = b"\xff\xd8\xff" + bytes(5)
+    assert "/2026-12-29/" in store(picture, "r")
+    with pytest.raises(RuntimeError):
+        store(picture, "r")
+    now[0] += timedelta(days=1)
+    assert "/2026-12-30/" in store(picture, "r")

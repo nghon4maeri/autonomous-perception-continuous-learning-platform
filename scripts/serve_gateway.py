@@ -25,6 +25,11 @@ import ipaddress
 import logging
 import os
 import sys
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +41,7 @@ from src.platform.ingestion.kafka_login import password_name  # noqa: E402
 from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
 from src.platform.observability.metrics import InferenceMetrics  # noqa: E402
 from src.platform.serving.auth import RateLimiter, load_token  # noqa: E402
-from src.platform.serving.gateway import MAX_IMAGE_BYTES, LogQueue, create_app  # noqa: E402
+from src.platform.serving.gateway import MAX_IMAGE_BYTES, ImageStore, LogQueue, create_app  # noqa: E402
 
 logger = logging.getLogger("serve_gateway")
 
@@ -77,6 +82,7 @@ def build_app(
     bootstrap: str = "localhost:9092", kafka_client: Any = None, queue_size: int = 10_000,
     start_worker: bool = True, token: str | None = None,
     rate_limiter: RateLimiter | None = None, threads: int | None = None,
+    image_store: ImageStore | None = None, sample_rate: float = 0.0,
 ):
     if (onnx is None) == (isvc_url is None):
         raise ValueError("give either onnx or isvc_url")
@@ -90,8 +96,55 @@ def build_app(
     app = create_app(
         predict, log_queue=log_queue, metrics=metrics, model=model, model_version=model_version,
         start_worker=start_worker, token=token, rate_limiter=rate_limiter, parallel=parallel,
+        image_store=image_store, sample_rate=sample_rate,
     )
     return app, backend
+
+
+MAX_KEPT_BYTES = 5 * 1024 * 1024
+MAX_KEPT_PER_MINUTE = 60
+MAX_KEPT_PER_DAY = 1024**3  # bytes
+STORE_PAUSE_S = 60.0
+
+
+def _now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def raw_image_store(
+    client: Any, clock: Callable[[], float] = time.monotonic, now_utc: Callable[[], datetime] = _now_utc
+) -> ImageStore:
+    """Keeps pictures in the Bronze bucket. The name holds nothing that a client sent, and is never used twice.
+
+    Bronze keeps everything, and the pictures of failed requests are whatever a client sent: hence only PNG and JPEG up to
+    ``MAX_KEPT_BYTES``, ``MAX_KEPT_PER_MINUTE`` and ``MAX_KEPT_PER_DAY``. The logs wait behind the uploads, so after an error there is a pause."""
+    bucket = "apcl-raw"
+    kept: deque[float] = deque()
+    paused_until = float("-inf")
+    day, day_bytes = now_utc().date(), 0
+
+    def store(data: bytes, _request_id: str) -> str:
+        nonlocal paused_until, day, day_bytes
+        now, today = clock(), now_utc().date()
+        if today != day:
+            day, day_bytes = today, 0
+        while kept and kept[0] <= now - 60:
+            kept.popleft()
+        if not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or len(data) > MAX_KEPT_BYTES:
+            raise ValueError("not kept: no PNG or JPEG, or too large")
+        if now < paused_until or len(kept) >= MAX_KEPT_PER_MINUTE or day_bytes + len(data) > MAX_KEPT_PER_DAY:
+            raise RuntimeError("not kept: enough for now, or the object store is away")
+        kept.append(now)
+        day_bytes += len(data)
+        key = f"gateway/live/{today}/{uuid.uuid4().hex}"
+        try:
+            client.put_object(Bucket=bucket, Key=key, Body=data)
+        except Exception:
+            paused_until = clock() + STORE_PAUSE_S
+            raise
+        return f"s3://{bucket}/{key}"
+
+    return store
 
 
 def _is_loopback(host: str) -> bool:
@@ -124,11 +177,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="requests per second per client; 0 = no limit (default 100)")
     p.add_argument("--rate-burst", type=int,
                    default=os.getenv("APCL_GATEWAY_RATE_BURST", "200"))
+    p.add_argument("--sample-rate", type=float, default=0.0,
+                   help="share of the images (0..1) to keep in the object store, e.g. 0.01 for pictures in\n"
+                        "alerts. Above 0 the images of failed requests are kept too (default 0: none)")
     p.add_argument("--forwarded-allow-ips",
                    help="addresses of the reverse proxies whose X-Forwarded-For is believed")
     args = p.parse_args(argv)
     if args.parallel < 1:
         p.error("--parallel must be at least 1")
+    if not 0 <= args.sample_rate <= 1:
+        p.error("--sample-rate must be between 0 and 1")
     if args.threads is not None and args.threads < 1:
         p.error("--threads must be at least 1")
     try:
@@ -148,10 +206,19 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
+    image_store = None
+    if args.sample_rate > 0:
+        from src.platform.storage.minio_client import get_client
+
+        try:
+            image_store = raw_image_store(get_client("ingest", timeout_s=5))
+        except RuntimeError as exc:
+            print(f"error: --sample-rate: {exc}", file=sys.stderr)
+            return 2
     app, backend = build_app(
         onnx=args.onnx, isvc_url=args.isvc_url, parallel=args.parallel if args.isvc_url else 1, model=args.model, model_version=args.model_version, imgsz=args.imgsz,
         bootstrap=args.bootstrap, queue_size=args.queue_size, token=token, rate_limiter=limiter,
-        threads=args.threads,
+        threads=args.threads, image_store=image_store, sample_rate=args.sample_rate,
     )
     if args.onnx:
         backend._ensure_session()  # load + class-count check before accepting traffic

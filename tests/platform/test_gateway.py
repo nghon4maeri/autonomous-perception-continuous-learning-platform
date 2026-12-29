@@ -203,6 +203,16 @@ def test_sampling_off_by_default_even_with_store():
     assert client.messages(LOGS)[0][1]["object_uri"] is None
 
 
+def test_only_a_few_pictures_wait_for_the_store():
+    tc, q, _m, client = _setup(image_store=lambda data, rid: "s3://apcl-raw/x", sample_rate=1.0)
+    for _ in range(2):  # the places are free again after the uploads
+        for _ in range(6):
+            tc.post("/v1/detect", content=_png())
+        q.drain()
+    kept = [m["object_uri"] is not None for _, m in client.messages(LOGS)]
+    assert kept == ([True] * 4 + [False] * 2) * 2
+
+
 def test_store_failure_does_not_fail_request():
     def store(data, rid):
         raise OSError("minio down")

@@ -1,0 +1,35 @@
+# Alertmanager for the local observability compose with Slack messages that carry a picture: the alerts go to
+# scripts/alert_slack_bridge.py (127.0.0.1:9096), which holds the Slack credentials and must run. They also go to the
+# local webhook receiver, like in alertmanager.slack.yml. Used by configs/docker/observability-compose.slack-images.yml.
+# While the bridge is away Alertmanager tries again until the next group_interval, and then again.
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: local-webhook
+  group_by: [alertname, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: local-webhook
+      continue: true
+    - receiver: slack-images
+      matchers:
+        - severity="critical"
+      repeat_interval: 1h
+    - receiver: slack-images
+      matchers:
+        - severity="warning"
+
+receivers:
+  - name: local-webhook
+    webhook_configs:
+      - url: http://127.0.0.1:9095/alertmanager
+        send_resolved: true
+  - name: slack-images
+    webhook_configs:
+      - url: http://127.0.0.1:9096/alertmanager
+        send_resolved: true
+        # With --auth-token-file: mount a copy of the token that user 65534 can read, and
+        # http_config: {authorization: {credentials_file: /run/secrets/slack_bridge_token}}

@@ -45,20 +45,23 @@ def _credentials(role: str) -> tuple[str, str]:
 
 
 @cache
-def get_client(role: str) -> "boto3.client":
-    """Return a cached S3 client that signs as ``role``.
+def get_client(role: str, *, timeout_s: float | None = None) -> "boto3.client":
+    """Return a cached S3 client that signs as ``role``. ``timeout_s``: one try, with this limit for the connection and each read.
 
     ``role`` is one of ``S3_ROLES``, or ``"admin"`` (every bucket; only for creating buckets).
     Credentials come only from the environment (.env.example). A missing secret raises: there is
     no fallback to the admin key.
     """
     access_key, secret_key = _credentials(role)
+    limits = _LIMITS.get(role, {})
+    if timeout_s is not None:
+        limits = {"connect_timeout": timeout_s, "read_timeout": timeout_s, "retries": {"total_max_attempts": 1}}
     return boto3.client(
         "s3",
         endpoint_url=_ENDPOINT,
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
-        config=Config(signature_version="s3v4", **_LIMITS.get(role, {})),
+        config=Config(signature_version="s3v4", **limits),
         region_name="us-east-1",
     )
 

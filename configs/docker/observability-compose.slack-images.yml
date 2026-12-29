@@ -1,0 +1,7 @@
+# Override for configs/docker/observability-compose.yml: alerts go to Slack with a picture, through
+# scripts/alert_slack_bridge.py on this machine (start it first). Alertmanager itself gets no Slack credentials.
+# Use it instead of observability-compose.slack.yml, not together with it.
+services:
+  alertmanager:
+    volumes:
+      - ../observability/alertmanager.slack-images.yml:/etc/alertmanager/alertmanager.yml:ro

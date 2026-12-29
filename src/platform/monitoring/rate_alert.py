@@ -18,12 +18,17 @@ Defaults and why:
 
 Time is the request ``timestamp`` (gateway receive time), so the rule replays deterministically
 on stored logs and in tests.
+
+With ``pictures`` an alert also shows the newest flagged picture whose address was given to ``observe``. Finding and
+uploading it takes seconds, so that alert goes out in a thread and never holds up the ingestion.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import deque
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -52,8 +57,19 @@ class RateAlertConfig:
 
 
 class RateAlerter:
-    def __init__(self, notifier: Notifier | None, config: RateAlertConfig | None = None) -> None:
+    def __init__(
+        self,
+        notifier: Notifier | None,
+        config: RateAlertConfig | None = None,
+        *,
+        pictures: Callable[[str, Sequence[str]], bytes | None] | None = None,
+    ) -> None:
+        """``pictures``: (address, lines to write on it) -> JPEG or None. ``notifier.send`` must then take ``image``."""
         self.notifier = notifier
+        self.pictures = pictures
+        self._sample: tuple[float, str] | None = None  # newest flagged request with a picture
+        # One thread keeps the order; it is waited for when the program ends.
+        self._sender = ThreadPoolExecutor(1, thread_name_prefix="rate-alert") if pictures else None
         self.config = config or RateAlertConfig()
         self._events: deque[tuple[float, bool]] = deque()
         self._flagged = 0
@@ -63,8 +79,12 @@ class RateAlerter:
         self.alerts_sent = 0
         self.resolved_sent = 0
 
-    def observe(self, ts: float, flags: list[str] | tuple[str, ...]) -> None:
+    def observe(
+        self, ts: float, flags: list[str] | tuple[str, ...], sample_uri: str | None = None
+    ) -> None:
         flagged = self.config.flag in flags
+        if flagged and sample_uri and (self._sample is None or ts >= self._sample[0]):
+            self._sample = (ts, sample_uri)
         self._events.append((ts, flagged))
         self._flagged += flagged
         self._last_ts = ts if self._last_ts is None else max(self._last_ts, ts)
@@ -114,7 +134,24 @@ class RateAlerter:
     def _send(self, title: str, severity: str, details: dict[str, Any]) -> None:
         if self.notifier is None:
             return
+        if self._sender is None:
+            self._deliver(title, severity, details)
+            return
+        uri = None
+        if severity != "info" and self._sample is not None and self._last_ts is not None:
+            ts, sampled = self._sample
+            uri = sampled if ts > self._last_ts - self.config.window_s else None
+        self._sender.submit(self._deliver, title, severity, details, uri)
+
+    def _deliver(self, title: str, severity: str, details: dict[str, Any], sample_uri: str | None = None) -> None:
+        assert self.notifier is not None
+        extra: dict[str, Any] = {}
+        if sample_uri is not None and self.pictures is not None:
+            try:
+                extra["image"] = self.pictures(sample_uri, [title, f"{details['flagged']} of {details['requests']} requests"])
+            except Exception:
+                logger.warning("no picture for the rate alert", exc_info=True)
         try:
-            self.notifier.send(title, severity=severity, details=details)
+            self.notifier.send(title, severity=severity, details=details, **extra)
         except Exception:  # an alert channel failure must never stop log ingestion
             logger.exception("notifier failed")

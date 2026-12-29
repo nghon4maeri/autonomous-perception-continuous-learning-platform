@@ -378,3 +378,43 @@ def test_cli_reports_malformed_yaml_as_usage_error(tmp_path, capsys):
         main(["--latency-config", str(cfg), "--store", f"local:{tmp_path}"])
     assert exc.value.code == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_alert_with_a_picture_does_not_hold_up_the_ingestion():
+    import threading
+
+    slow, sent = threading.Event(), []
+
+    class Slack:
+        def send(self, title, *, severity="info", details=None, link=None, image=None):
+            sent.append((severity, image))
+            return True
+
+    def picture(uri, lines):
+        slow.wait(5)
+        return uri.encode()
+
+    a = RateAlerter(Slack(), RateAlertConfig(window_s=60, min_requests=10), pictures=picture)
+    for i in range(20):
+        a.observe(DAY + i, ["latency_spike"], f"s3://apcl-raw/{i}")
+    a.observe(DAY + 5, ["latency_spike"], "s3://apcl-raw/late")  # an older request that comes later
+    a.observe(DAY + 21, [], "s3://apcl-raw/not-flagged")
+    assert a.check() == "alert" and sent == []  # still looking for the picture
+    _feed(a, DAY + 100, 50)
+    assert a.check() == "resolved"
+    slow.set()
+    a._sender.shutdown(wait=True)
+    assert sent == [("warning", b"s3://apcl-raw/19"), ("info", None)]
+
+
+def test_alert_goes_out_when_its_picture_fails():
+    n = FakeNotifier()
+
+    def broken(uri, lines):
+        raise RuntimeError("S3 away")
+
+    a = RateAlerter(n, RateAlertConfig(min_requests=1), pictures=broken)
+    a.observe(DAY, ["latency_spike"], "s3://apcl-raw/x")
+    assert a.check() == "alert"
+    a._sender.shutdown(wait=True)
+    assert len(n.sent) == 1

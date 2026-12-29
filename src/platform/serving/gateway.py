@@ -78,6 +78,7 @@ ImageStore = Callable[[bytes, str], str]  # (image bytes, request_id) -> s3:// o
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_WAITING = 32
+MAX_UPLOADS = 4  # pictures that wait for the object store; with more, a log goes out without its picture
 MAX_HELD_BYTES = 64 * 1024 * 1024  # of all images here together, without what the server buffers per WebSocket
 UPLOAD_S = 30
 DEFAULT_SEQUENCE_ID = "gateway"
@@ -280,6 +281,8 @@ def create_app(
     app = FastAPI(title="APCL gateway", lifespan=lifespan)
     app.add_middleware(Guard, token=token, limiter=rate_limiter)
 
+    uploads = threading.Semaphore(MAX_UPLOADS)
+
     def _uploader(data: bytes, rid: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
         def finalize(payload: dict[str, Any]) -> dict[str, Any]:
             try:
@@ -287,6 +290,8 @@ def create_app(
             except Exception as exc:
                 logger.warning("image upload failed for %s: %s", rid, exc)
                 return payload
+            finally:
+                uploads.release()
             return {**payload, "object_uri": uri}
 
         return finalize
@@ -336,9 +341,10 @@ def create_app(
             sequence_id=seq, frame_id=fid,
         )
         finalize = None
-        if image_store is not None and data and (not ok or _sampled(rid, sample_rate)):
+        if image_store is not None and data and (not ok or _sampled(rid, sample_rate)) and uploads.acquire(blocking=False):
             finalize = _uploader(data, rid)
-        log_queue.put(("logs", log, finalize))
+        if log_queue.put(("logs", log, finalize)) is False and finalize is not None:
+            uploads.release()
 
         if not ok:
             return code, {"request_id": rid, "error": error}
