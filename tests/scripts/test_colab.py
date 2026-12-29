@@ -3,6 +3,7 @@
 import functools
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -132,6 +133,7 @@ def test_end_of_the_job_is_marked_also_after_an_error(tmp_path, monkeypatch, fai
     assert json.loads((tmp_path / "working" / entry.STARTED).read_text()) == []
 
 
+HOLD = job.hold  # the fixture replaces it
 FIRST, SECOND = ["scripts/frame_selection.py", "a"], ["scripts/frame_selection.py", "b"]
 
 
@@ -205,6 +207,7 @@ def built(tmp_path, monkeypatch):
     monkeypatch.setattr(job, "folder_of", lambda name: tmp_path / name)
     monkeypatch.setattr(job, "WAIT_S", 0)
     monkeypatch.setattr(job, "PAUSE_S", 0)
+    monkeypatch.setattr(job, "hold", lambda session, held: held or subprocess.Popen(["true"]))
     monkeypatch.setattr(job.signal, "signal", lambda *_: None)
 
     def build(colab, queues=((FIRST,),), hashes=()):
@@ -340,6 +343,26 @@ def test_lost_connection_does_not_end_the_job(built):
     assert job.main(["--name", "people"]) == 0 and colab.calls == WHOLE and colab.looks == -1
 
 
+def test_connection_is_held_until_the_job_ends(built, monkeypatch, tmp_path):
+    """The fake colab waits like the real one behind a busy kernel; the first one loses its connection."""
+    fake = tmp_path / "bin/colab"
+    fake.parent.mkdir()
+    fake.write_text(f"""#!/bin/sh
+echo "$@ $(cat)" >> {tmp_path}/held
+[ "$(wc -l < {tmp_path}/held)" = 1 ] || exec sleep 60
+""")
+    fake.chmod(0o755)
+    colab = Colab(looks=6, fails=["exec"])
+    original, processes = HOLD, []
+    built(colab)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    monkeypatch.setattr(job, "WAIT_S", 0.3)
+    monkeypatch.setattr(job, "hold", lambda *a: (processes.append(original(*a)), processes[-1])[1])
+    assert job.main(["--name", "people"]) == 0 and colab.calls == WHOLE
+    assert (tmp_path / "held").read_text() == "exec -s apcl-people --timeout 0 pass\n" * 2
+    assert len(set(map(id, processes))) == 2 and all(p.poll() is not None for p in processes)
+
+
 def test_network_that_fails_while_waiting_does_not_end_the_waiting(built):
     colab = Colab(looks=6, fails=["exec"], outage=(3, 4, 5, 6))
     built(colab)
@@ -413,6 +436,22 @@ def test_copy_to_mlflow_is_repeated_without_a_session(built, monkeypatch):
     assert job.main(["--name", "people"]) == 1 and not colab.lives
     monkeypatch.setattr(job, "bring_home", copy)
     assert job.main(["--name", "people", "--collect"]) == 0 and colab.calls == WHOLE
+
+
+def test_collect_goes_on_when_the_session_is_gone(built, tmp_path):
+    colab = Colab()
+    folder = built(colab)
+    Checkpoints(tmp_path / "there", "k").save(5, [Path(__file__)])
+    (folder / "output/checkpoints/gpu0-0").mkdir(parents=True)
+    (folder / f"output/checkpoints/gpu0-0/{ARCHIVE}").write_bytes((tmp_path / "there" / ARCHIVE).read_bytes())
+    assert job.main(["--name", "people", "--collect"]) == 0 and colab.calls == WHOLE
+
+
+def test_collect_starts_nothing_when_no_epoch_is_here(built, capsys):
+    colab = Colab()
+    built(colab)
+    assert job.main(["--name", "people", "--collect"]) == 1 and not colab.calls
+    assert "is gone" in capsys.readouterr().err
 
 
 def test_new_job_whose_machine_is_lost_does_not_take_old_files(built, capsys):

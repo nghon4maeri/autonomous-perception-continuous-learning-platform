@@ -9,12 +9,12 @@ Needs the Colab CLI (google-colab-cli), logged in. One session has one GPU, so a
 compute units until it is stopped. That happens when the job has ended and its files are here, when it left none, or after
 --max-hours. That limit must leave time for the downloads and the setup before a training and for its evaluation after it:
 results come home only when a command has ended. A lost
-connection does not end the job: this program goes on waiting. If this program itself is ended, the session stays, and
-``--collect`` waits for it again. ``--collect`` also repeats a failed copy to MLflow.
+connection does not end the job: this program connects again and goes on waiting. If this program itself is ended, the session
+stays, and ``--collect`` waits for it again. ``--collect`` also repeats a failed copy to MLflow.
 
 The last epoch of every training is fetched while it runs (output/checkpoints). If Colab takes the machine away, a new session
-goes on from there, at most --restarts times and only if the lost one had finished an epoch. The same command also goes on after
---max-hours or after this computer was off. To stop a job for good, end this program first and then the session: a session that
+goes on from there, at most --restarts times and only if the lost one had finished an epoch. The same command, with --collect or
+without, also goes on after --max-hours or after this computer was off. To stop a job for good, end this program first and then the session: a session that
 is gone while this program runs is replaced after some minutes. --fresh starts again from the first epoch. Jobs that were built before
 src/common/checkpoints.py existed have no checkpoints.
 """
@@ -204,7 +204,29 @@ def keep_logs(name: str) -> None:
             print(f"no log of command {i}: {e}", file=sys.stderr)
 
 
+def hold(session: str, held: subprocess.Popen | None) -> subprocess.Popen:
+    """Keep a connection to the kernel, a new one when ``held`` has ended. All three sessions whose connection was lost for good were
+    taken away within an hour, all four that kept theirs ran to the end. The empty code waits behind the job and changes nothing."""
+    if held and held.poll() is None:
+        return held
+    held = subprocess.Popen(["colab", "exec", "-s", session, "--timeout", "0"], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with contextlib.suppress(OSError), held.stdin:  # it may have ended already
+        held.stdin.write(b"pass")
+    return held
+
+
 def finish(name: str, limit: float) -> None:
+    held: list[subprocess.Popen] = []
+    try:
+        wait_and_fetch(name, limit, held)
+    finally:
+        for process in held:
+            process.terminate()
+            process.wait()
+
+
+def wait_and_fetch(name: str, limit: float, held: list[subprocess.Popen]) -> None:
     """Wait for the end of the job, bring its files home, stop the session."""
     session, out = f"apcl-{name}", folder_of(name) / "output"
     out.mkdir(parents=True, exist_ok=True)
@@ -220,6 +242,8 @@ def finish(name: str, limit: float) -> None:
         if misses >= TRIES:
             colab("stop", "-s", session)
             raise LookupError(f"the job never started; the session {session} is stopped")
+        if started:
+            held[:] = [hold(session, held[0] if held else None)]
         keep_checkpoints(name)
         if time.monotonic() > limit:  # its program may be dead without a marker, and the session costs all the same
             files = save(session, out)
@@ -241,11 +265,15 @@ def finish(name: str, limit: float) -> None:
         raise LookupError(f"the job left no {' and no '.join(missing)}; its output above says why. The session is stopped")
 
 
-def run_to_the_end(name: str, gpu: str, limit: float, restarts: int) -> None:
-    """A new session when Colab takes one away, as long as each of them gets further than the one before."""
+def run_to_the_end(name: str, gpu: str, limit: float, restarts: int, collect: bool = False) -> None:
+    """A new session when Colab takes one away, as long as each of them gets further than the one before.
+
+    ``collect``: the first one was started before, by a program that has ended. Its epochs count as progress."""
     for left in reversed(range(restarts + 1)):
-        before = sum(progress(name).values())
-        run(name, gpu, limit)
+        before = 0 if collect else sum(progress(name).values())
+        if not collect:
+            run(name, gpu, limit)
+        collect = False
         try:
             return finish(name, limit)
         except SessionGone as e:
@@ -279,7 +307,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--name", required=True, help="name of the job that kaggle_job.py built")
     ap.add_argument("--gpu", choices=GPUS, default="T4", help="the others cost more compute units per hour")
-    ap.add_argument("--collect", action="store_true", help="wait for a job that was started before, fetch its results and stop it")
+    ap.add_argument("--collect", action="store_true",
+                    help="wait for a job that was started before, fetch its results and stop it; go on in a new session if it is gone")
     ap.add_argument("--max-hours", type=float, default=10, help="stop the session after this time even if the job has not ended")
     ap.add_argument("--restarts", type=int, default=2, help="new sessions at most, when Colab takes the machine away")
     ap.add_argument("--fresh", action="store_true", help="put the checkpoints of an earlier try aside and start with the first epoch")
@@ -287,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.fresh and args.collect:
         ap.error("--collect takes the job as it is, --fresh starts a new one")
     hint = (f"If colab sessions shows apcl-{args.name}, it still costs compute units: go on with --collect, or stop it with "
-            f"colab stop -s apcl-{args.name}. If it is gone: the same command without --collect goes on from the last safe epoch")
+            f"colab stop -s apcl-{args.name}. If it is gone: the same command goes on from the last safe epoch")
     saved = folder_of(args.name) / "output" / "checkpoints"
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: sys.exit(f"ended from outside. {hint}"))
@@ -299,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
             run_to_the_end(args.name, args.gpu, limit, args.restarts)
         # Without a session --collect can still copy the files of an earlier try. A new job never falls back to old files.
         elif exists(f"apcl-{args.name}") or not (folder_of(args.name) / "output" / "result.json").exists():
-            finish(args.name, limit)
+            run_to_the_end(args.name, args.gpu, limit, args.restarts, collect=True)
         runs, failed = bring_home(args.name, f"colab/apcl-{args.name}")
         failed += not_run(args.name)
     except (OSError, RuntimeError, ValueError, LookupError, tarfile.TarError, MlflowException, KeyboardInterrupt) as e:
