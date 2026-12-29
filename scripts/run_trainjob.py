@@ -156,6 +156,10 @@ def mounted() -> list[str]:
     return [t for t in targets if t == MOUNT_POINT or t.startswith(f"{MOUNT_POINT}/")]
 
 
+def server_exists() -> bool:
+    return bool(docker("ps", "--all", "--quiet", "--filter", f"name=^{DATA_SERVER}$").strip())
+
+
 def served_folders(data_root: Path) -> list[str]:
     if missing := [sub for sub in (*SERVED, "kitti/object/ImageSets") if not (data_root / sub).is_dir()]:
         raise RuntimeError(f"no {', '.join(missing)} in {data_root}")
@@ -188,7 +192,7 @@ def serve_dataset(data_root: Path, out: Path) -> None:
             f"{MOUNT_POINT} is already mounted in the node: by scripts/schedule_retraining.py (--stop ends it), by another run, or by a "
             f"killed one, then: {UNMOUNT_BY_HAND}"
         )
-    if docker("ps", "--all", "--quiet", "--filter", f"name=^{DATA_SERVER}$").strip():
+    if server_exists():
         docker("rm", "--force", DATA_SERVER)  # nobody has it mounted
     image = docker("build", "--quiet", "-", stdin=DATA_SERVER_FILE.read_text(), timeout=300).strip()
     passwd = out / "passwd"  # diod looks up the user that the node names when it mounts

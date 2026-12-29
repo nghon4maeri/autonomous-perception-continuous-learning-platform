@@ -49,6 +49,7 @@ from scripts.run_trainjob import (  # noqa: E402
     mounted,
     node,
     serve_dataset,
+    server_exists,
     stop_dataset,
 )
 from src.platform.training.trainjob import outcome  # noqa: E402
@@ -132,8 +133,9 @@ def stop(client_of: Any) -> int:
             return 1
     else:
         print("minikube does not run: the schedule stays as it is")
-    OUT.mkdir(parents=True, exist_ok=True)
-    stop_dataset(OUT)  # also a server that a stop of minikube has left without its mounts
+    if mounted() or server_exists():  # a stop of minikube leaves the server without its mounts
+        OUT.mkdir(parents=True, exist_ok=True)
+        stop_dataset(OUT)
     return 0
 
 

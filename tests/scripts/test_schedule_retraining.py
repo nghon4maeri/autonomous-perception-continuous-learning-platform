@@ -42,7 +42,7 @@ def cluster(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "kfp", SimpleNamespace(Client=Client))
     for name, value in {
         "kfp_api": lambda: contextlib.nullcontext("http://kfp"), "passwords": lambda: {}, "node": lambda cmd: "ok",
-        "prepare_cluster": lambda *a: None, "publish": lambda client, args: ("p1", "v1"), "mounted": lambda: list(served),
+        "prepare_cluster": lambda *a: None, "publish": lambda client, args: ("p1", "v1"), "mounted": lambda: list(served), "server_exists": lambda: bool(served),
         "serve_dataset": lambda *a: served.append("x"), "stop_dataset": lambda out: served.clear(),
         "apply_object": applied.append, "kubectl": lambda *a: "", "OUT": tmp_path,
         "apply_secret": lambda ns, name, data: made.update({name: data}),
@@ -105,7 +105,10 @@ def test_stop_keeps_the_dataset_for_a_job_that_needs_it(cluster, monkeypatch, ca
 def test_stop_ends_the_server_also_without_a_cluster(cluster, monkeypatch):
     served.append("x")
     monkeypatch.setattr(sr, "node", lambda cmd: "")
+    monkeypatch.setattr(sr, "mounted", lambda: [])
     assert sr.main(["--stop"]) == 0 and not served and len(schedules) == 2
+    monkeypatch.setattr(sr, "stop_dataset", lambda out: pytest.fail("there is no server"))
+    assert sr.main(["--stop"]) == 0
 
 
 @pytest.mark.parametrize("extra", [["--stop"], ["--cron", "0 19 * * *"], ["--seeds", "42"], ["--enable", "--image", "apcl/train:abc-cpu"]])
