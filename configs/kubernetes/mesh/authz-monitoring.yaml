@@ -17,3 +17,21 @@ spec:
             principals: [cluster.local/ns/keda/sa/keda-operator]
       to:
         - operation: {ports: ["9090"]}
+---
+# Alertmanager sends what it gets to Slack, so only Prometheus may give it something.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: apcl-alertmanager
+  namespace: apcl-monitoring
+spec:
+  selector:
+    matchLabels:
+      app: apcl-alertmanager
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["9093"]}

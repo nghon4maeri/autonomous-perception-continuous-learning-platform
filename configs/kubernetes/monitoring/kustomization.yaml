@@ -1,5 +1,7 @@
-# S1 monitoring component (task 3.8): Prometheus scraping Triton for the KEDA req/s trigger.
+# Prometheus, which KEDA asks for the load and which checks the alert rules, and Alertmanager, which sends the alerts to Slack.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - prometheus.yaml
+  - alertmanager.yaml
+  - ../../observability  # alert rules and the settings of Alertmanager

@@ -6,7 +6,8 @@ everything and may create experiments, and changes only what it created or was g
 
 - ``apcl-trainer``: training and pipeline pods; may write to their experiments, also when somebody else (a trial run on
   the laptop) was the first to log there.
-- ``apcl-monitor``: drift monitor and retrain webhook; may write to their two experiments.
+- ``apcl-monitor``: drift demo and retrain webhook on this machine; may write to their two experiments.
+- ``apcl-drift``: the drift monitor in the cluster; may write to its own experiment only.
 
 An account whose password no longer matches ``.env`` gets the ``.env`` value.
 
@@ -31,6 +32,7 @@ USERS = {  # name -> (password variable, experiments it may edit)
         "APCL_MLFLOW_MONITOR_PASSWORD",
         ("apcl/track-c/kitti-drift-demo", "apcl/track-c/retrain-trigger"),
     ),
+    "apcl-drift": ("APCL_MLFLOW_DRIFT_PASSWORD", ("apcl/track-c/kitti-stream-drift",)),
 }
 
 

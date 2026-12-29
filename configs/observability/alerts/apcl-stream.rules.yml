@@ -1,0 +1,55 @@
+# Prometheus alert rules for the pictures on Kafka and the logs about them (metric names: src/platform/observability/metrics.py).
+# The thresholds are operating choices, not measurements, except where it says so.
+groups:
+  - name: apcl-stream
+    rules:
+      - alert: CameraStreamWithoutKafka
+        # Also with a wrong password. Without this it looks like a time without vehicles.
+        expr: time() - max(apcl_camera_kafka_contact_timestamp_seconds) > 60
+        for: 1m
+        labels:
+          severity: critical
+          service: camera-stream
+        annotations:
+          summary: 'The camera stream has not read from Kafka for more than a minute, so no vehicle gets results'
+      - alert: CameraPicturesWithoutResult
+        # Not the skipped ones: with too much to do, old pictures are left out on purpose, and the next rule tells that.
+        expr: |
+          sum(rate(apcl_camera_pictures_total{status=~"failed|unavailable"}[2m]))
+            / clamp_min(sum(rate(apcl_camera_pictures_total[2m])), 1e-9) > 0.05
+        for: 1m
+        labels:
+          severity: critical
+          service: camera-stream
+        annotations:
+          summary: 'More than 5% of the pictures get no result, because the model or the store does not answer or the picture is broken'
+      - alert: CameraStreamOverloaded
+        expr: |
+          sum(rate(apcl_camera_pictures_total{status="skipped"}[5m]))
+            / clamp_min(sum(rate(apcl_camera_pictures_total[5m])), 1e-9) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          service: camera-stream
+        annotations:
+          summary: 'More than 20% of the pictures are skipped although the services could scale: there is more to do than they can'
+      - alert: LatencySpikes
+        # As rate_alert.py, but over all copies of the log monitor. What counts as slow was measured on the gateway with a CPU,
+        # not yet on this path (configs/monitoring/latency_spike.yaml). With fewer than 200 requests a few slow ones would be enough.
+        expr: |
+          sum(increase(apcl_log_monitor_flags_total{flag="latency_spike"}[5m]))
+            / clamp_min(sum(increase(apcl_log_monitor_rows_total[5m])), 1e-9) >= 0.05
+          and sum(increase(apcl_log_monitor_rows_total[5m])) >= 200
+        labels:
+          severity: warning
+          service: inference
+        annotations:
+          summary: 'At least 5% of the requests of the last 5 minutes took unusually long'
+      - alert: LogMonitorBehind
+        expr: sum(apcl_log_monitor_unread) > 20000
+        for: 10m
+        labels:
+          severity: warning
+          service: log-monitor
+        annotations:
+          summary: 'More than 20 000 inference logs have waited for the log monitor for 10 minutes; Kafka keeps them for 3 days'

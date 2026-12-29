@@ -1,0 +1,12 @@
+# What reads the logs of the inference: they are stored for the retraining and checked for anomalies, and the pictures behind them
+# are compared with a reference. Alerts go through Prometheus and Alertmanager (configs/kubernetes/monitoring) to Slack.
+# scripts/k8s_install_streaming.sh makes the image and the passwords.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - log-monitor.yaml
+  - drift-monitor.yaml

@@ -1,0 +1,16 @@
+# Only what the image needs may enter the build: the image may become public.
+*
+!requirements/monitor.txt
+!src/*.py
+!src/common/*.py
+!src/platform/*.py
+!src/platform/ingestion/*.py
+!src/platform/monitoring/*.py
+!src/platform/observability/*.py
+!src/platform/serving/__init__.py
+!src/platform/serving/auth.py
+!src/platform/storage/*.py
+!src/platform/tracking/*.py
+!datasets/adapters/*.py
+!configs/monitoring/*.yaml
+!schemas/kafka/*.json

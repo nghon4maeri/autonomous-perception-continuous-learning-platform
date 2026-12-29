@@ -156,11 +156,11 @@ def test_policy_principals_name_existing_service_accounts():
     """Every apcl-* principal in a policy is a ServiceAccount defined in the repo."""
     defined = {
         f"cluster.local/ns/{sa['metadata']['namespace']}/sa/{sa['metadata']['name']}"
-        for root in (K8S / "serving", K8S / "monitoring", K8S / "streaming")
+        for root in (K8S / "serving", K8S / "monitoring", K8S / "monitors", K8S / "streaming")
         for sa in _kind(_overlay_docs(root), "ServiceAccount")
     }
     defined.add(WAYPOINT_PRINCIPAL)  # created by Istio for the Gateway
-    for name, p in _policies(_docs() + _overlay_docs(K8S / "streaming")).items():
+    for name, p in _policies(_docs() + _overlay_docs(K8S / "streaming") + _overlay_docs(K8S / "monitors")).items():
         for rule in p["spec"].get("rules", []):
             for principal in _principals(rule):
                 if "/sa/apcl-" in principal:
@@ -172,6 +172,6 @@ def test_kfp_webhook_policy_prepared_for_s3():
     (rule,) = p["spec"]["rules"]
     assert _principals(rule) == {
         "cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor",
-        "cluster.local/ns/apcl-monitoring/sa/alertmanager",
+        "cluster.local/ns/apcl-monitoring/sa/apcl-alertmanager",
     }
     assert _operations(p) == [{"methods": ["POST"], "paths": ["/webhook/retrain"]}]

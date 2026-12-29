@@ -32,7 +32,9 @@ import io
 import json
 import logging
 import os
+import signal
 import statistics
+import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
@@ -436,6 +438,14 @@ class RunStats:
     consumer_errors: int = 0
 
 
+def _partitions_moved(exc: Exception) -> bool:
+    """Whether a commit failed only because another copy of the program has taken over the partitions."""
+    from confluent_kafka import KafkaError, KafkaException
+
+    moved = (KafkaError._NO_OFFSET, KafkaError.ILLEGAL_GENERATION, KafkaError.REBALANCE_IN_PROGRESS, KafkaError.UNKNOWN_MEMBER_ID)
+    return isinstance(exc, KafkaException) and bool(exc.args) and isinstance(exc.args[0], KafkaError) and exc.args[0].code() in moved
+
+
 def run_consumer(
     consumer: Any,
     monitor: LogMonitor,
@@ -449,10 +459,11 @@ def run_consumer(
     metrics: Any = None,
     wall_clock: Callable[[], float] = time.time,
     contact: Contact | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> RunStats:
     """Poll ``consumer`` (confluent_kafka.Consumer-like: consume/commit), accumulate records and
     flush (write + commit) when ``flush_rows`` are pending or the oldest pending record is
-    ``flush_age_s`` old; pending records are flushed when ``max_polls`` ends the loop.
+    ``flush_age_s`` old; pending records are flushed when ``max_polls`` or ``stopping`` ends the loop.
     ``batch_size``/``batch_timeout_s`` are per poll. A failing write propagates without
     committing, so the pending records are re-delivered (at-least-once). ``metrics``
     (``LogMonitorMetrics``) counts a batch only after its commit. ``contact`` tells whether Kafka is
@@ -466,7 +477,15 @@ def run_consumer(
     def flush() -> None:
         nonlocal pending, first_at
         res = monitor.process_batch(pending)
-        consumer.commit(asynchronous=False)
+        try:
+            consumer.commit(asynchronous=False)
+        except Exception as exc:
+            if not _partitions_moved(exc):
+                raise
+            # The other copy reads, stores and counts these records again; read_logs drops the second ones.
+            logger.warning("not committed, another copy has taken over: %s", exc)
+            pending, first_at = [], None
+            return
         if metrics is not None:
             try:  # telemetry never breaks the write/commit flow
                 metrics.observe_flush(res, wall_clock())
@@ -487,11 +506,12 @@ def run_consumer(
         pending, first_at = [], None
 
     polls = 0
-    while max_polls is None or polls < max_polls:
+    while (max_polls is None or polls < max_polls) and not stopping():
         polls += 1
         msgs = consumer.consume(num_messages=batch_size, timeout=batch_timeout_s)
         if metrics is not None and contact is not None and contact.connected:
             metrics.kafka_contact.set(wall_clock())
+            metrics.unread.set(contact.unread)
         for m in msgs:
             if m.error():
                 stop_if_refused(m.error())
@@ -615,6 +635,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "group.id": args.group,
             "enable.auto.commit": False,
             "auto.offset.reset": "earliest",
+            "queued.max.messages.kbytes": 8192,  # read ahead per partition; the default of 64 MB needs more memory than the program
         }
         | contact.settings
         | kafka_login("monitor", args.bootstrap)
@@ -643,6 +664,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     )
     monitor = LogMonitor(store, anomaly, alerter=alerter)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):  # store what was read and leave the group, so that another copy goes on at once
+        signal.signal(sig, lambda *_: stop.set())
     try:
         run_consumer(
             consumer,
@@ -653,9 +677,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush_age_s=args.flush_age,
             metrics=metrics,
             contact=contact,
+            stopping=stop.is_set,
         )
-    except KeyboardInterrupt:
-        pass
     finally:
         consumer.close()
     return 0

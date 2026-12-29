@@ -172,6 +172,8 @@ tests:
         values: '0+60x40'
       - series: 'apcl_drift_state{job="drift-monitor", state="unknown"}'
         values: '1x40'
+      - series: 'apcl_log_monitor_rows_total{job="log-monitor"}'
+        values: '0+600x40'
     alert_rule_test:
       - eval_time: 2m
         alertname: APCLInputDrift
@@ -186,14 +188,26 @@ tests:
       - eval_time: 29m
         alertname: APCLDriftNoEvaluableWindow
         exp_alerts: []
-      - eval_time: 31m
+      - eval_time: 33m
         alertname: APCLDriftNoEvaluableWindow
         exp_alerts:
           - exp_labels:
               severity: warning
               service: drift-monitor
             exp_annotations:
-              summary: 'Drift monitor has had no full window for 30 m (no traffic, or reference run not found)'
+              summary: 'Drift monitor has compared nothing for 30 m although there are enough logs (reference run not found?)'
+
+  - name: a night without vehicles is no alert
+    interval: 1m
+    input_series:
+      - series: 'apcl_drift_state{job="drift-monitor", state="unknown"}'
+        values: '1x60'
+      - series: 'apcl_log_monitor_rows_total{job="log-monitor"}'
+        values: '5000x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: APCLDriftNoEvaluableWindow
+        exp_alerts: []
 
   - name: failing MLflow logs are reported
     interval: 1m

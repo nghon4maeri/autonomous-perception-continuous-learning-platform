@@ -1,4 +1,5 @@
-# Who may connect to Kafka at all, and who may read the numbers of the camera stream. What a program may read and write there is set by its Kafka user (scripts/init_kafka_topics.py).
+# Who may connect to Kafka at all, and who may read the numbers of the camera stream. What a program may read and write there is set
+# by its Kafka user (scripts/init_kafka_topics.py).
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata: {name: default, namespace: apcl-streaming}
@@ -22,6 +23,7 @@ spec:
         - source:
             principals:
               - cluster.local/ns/apcl-serving/sa/apcl-camera-stream
+              - cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor
       to:
         - operation: {ports: ["9093"]}
 ---

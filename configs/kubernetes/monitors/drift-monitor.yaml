@@ -1,0 +1,101 @@
+# Compares the pictures of the last minutes with a reference drive: brightness and sharpness (drift_monitor.py). One copy is enough:
+# it looks at 1000 pictures every 30 s, however many vehicles there are.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-drift-monitor, namespace: apcl-monitoring}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-drift-monitor, namespace: apcl-monitoring}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # two would log every change twice
+  selector:
+    matchLabels: {app: apcl-drift-monitor}
+  template:
+    metadata:
+      labels: {app: apcl-drift-monitor}
+    spec:
+      serviceAccountName: apcl-drift-monitor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: drift-monitor
+          image: apcl/monitor:local
+          imagePullPolicy: Never
+          args:
+            - src.platform.monitoring.drift_monitor
+            # All 2380 pictures of the KITTI tracking val split, unchanged, as the gateway logged them.
+            - --reference-run-id=p3-20261221T033126-ref
+            - --reference-dt=2026-12-20
+            - --unpaired
+            - --window-rows=1000
+            - --dataset=kitti_tracking
+            - --split=val
+            - --experiment=apcl/track-c/kitti-stream-drift
+            - --metrics-host=0.0.0.0
+          env:
+            - {name: MINIO_ENDPOINT, value: "http://host.minikube.internal:9000"}  # like MLflow still outside the cluster
+            - {name: MLFLOW_TRACKING_URI, value: "http://host.minikube.internal:5000"}
+            - {name: MLFLOW_DISABLE_AGENT_HINT, value: "1"}
+            - {name: HOME, value: /tmp}
+            - {name: OMP_NUM_THREADS, value: "1"}
+          envFrom:
+            - secretRef: {name: apcl-drift-monitor}
+          ports:
+            - {name: metrics, containerPort: 9108}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 448Mi}
+            limits: {cpu: 500m, memory: 448Mi}
+          # Whether it still compares. A comparison that failed counts too: a new start would not help then.
+          # Its first comparison comes after it has read the logs of two days, one object after the other.
+          startupProbe:
+            exec:
+              command: &lately
+                - /usr/local/bin/python3.12
+                - -c
+                - |
+                  import sys, time, urllib.request
+                  text = urllib.request.urlopen("http://127.0.0.1:9108/metrics", timeout=3).read().decode()
+                  last = next(x for x in text.splitlines() if x.startswith("apcl_drift_last_eval_timestamp_seconds "))
+                  sys.exit(time.time() - float(last.split()[1]) > 120)
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 120  # 30 minutes
+          readinessProbe:
+            exec: {command: *lately}
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: *lately}
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-drift-monitor, namespace: apcl-monitoring}
+spec:
+  selector:
+    matchLabels: {app: apcl-drift-monitor}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["9108"]}

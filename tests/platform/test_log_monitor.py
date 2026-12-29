@@ -385,6 +385,27 @@ def test_failed_commit_does_not_count_metrics(tmp_path):
     assert reg.get_sample_value("apcl_log_monitor_rows_total") == 0
 
 
+@pytest.mark.parametrize("code, goes_on", [(KafkaError._NO_OFFSET, True), (KafkaError.ILLEGAL_GENERATION, True), (KafkaError._TRANSPORT, False)])
+def test_a_commit_after_another_copy_took_over_does_not_end_the_program(tmp_path, code, goes_on):
+    from confluent_kafka import KafkaException
+
+    class Moved(FakeConsumer):
+        def commit(self, asynchronous=True):
+            super().commit()
+            if self.commits == 1:
+                raise KafkaException(KafkaError(code))
+
+    mon, store = _monitor(tmp_path)
+    consumer = Moved([[_KMsg(0, i, json.dumps(_log(name)).encode())] for i, name in enumerate("ab")])
+    run = lambda: run_consumer(consumer, mon, batch_size=10, batch_timeout_s=0.01, flush_rows=1, max_polls=2)  # noqa: E731
+    if goes_on:
+        assert run().rows == 1  # the first one is counted by the other copy
+        assert sorted(read_logs(store)["request_id"]) == ["a", "b"]
+    else:
+        with pytest.raises(KafkaException):
+            run()
+
+
 def test_metrics_count_every_flag_of_a_row_and_precreate_known_flags(tmp_path):
     from prometheus_client import CollectorRegistry
 
@@ -434,3 +455,26 @@ def test_log_monitor_metrics_are_served_over_http():
     text = body.decode()
     assert 'apcl_log_monitor_flags_total{flag="latency_spike"} 0.0' in text
     assert "apcl_log_monitor_rows_total 0.0" in text
+
+
+def test_unread_logs_are_exported():
+    from src.platform.ingestion.kafka_consumer import Contact
+
+    contact = Contact()
+    partitions = {
+        "0": {"fetch_state": "active", "hi_offset": 100, "app_offset": 40, "committed_offset": 10, "lo_offset": 0},
+        "1": {"fetch_state": "active", "hi_offset": 100, "app_offset": -1001, "committed_offset": 90, "lo_offset": 0},
+        "2": {"fetch_state": "active", "hi_offset": 50, "app_offset": -1001, "committed_offset": -1001, "lo_offset": 20},  # new group
+        "3": {"fetch_state": "none", "hi_offset": 1000, "app_offset": 1},  # read by another copy
+        "-1": {"fetch_state": "none", "hi_offset": -1001},
+        "4": {"fetch_state": "active", "hi_offset": -1001},
+    }
+    contact.settings["stats_cb"](json.dumps({"brokers": {"1": {"state": "UP"}}, "topics": {"t": {"partitions": partitions}}}))
+    assert contact.unread == 60 + 10 + 30
+
+
+def test_a_stop_stores_what_was_read(tmp_path):
+    mon, store = _monitor(tmp_path)[:2]
+    asked = iter([False, True])
+    stats = run_consumer(FakeConsumer([[_KMsg(0, 0, json.dumps(_log("a")).encode())]]), mon, batch_timeout_s=0.01, flush_age_s=1e9, stopping=lambda: next(asked))
+    assert stats.rows == 1 and stats.batches == 1

@@ -148,6 +148,7 @@ def _exported_series() -> set[str]:
     from src.platform.monitoring import drift_monitor as dm
     from src.platform.monitoring.log_monitor_service import KNOWN_FLAGS
     from src.platform.observability.metrics import (
+        CameraStreamMetrics,
         InferenceMetrics,
         LidarDetectorMetrics,
         LiveFusionMetrics,
@@ -156,6 +157,7 @@ def _exported_series() -> set[str]:
     )
 
     reg = CollectorRegistry()
+    CameraStreamMetrics(reg)
     dm.DriftMetrics(registry=reg)
     LogMonitorMetrics(reg, flags=KNOWN_FLAGS)
     LiveFusionMetrics(reg)

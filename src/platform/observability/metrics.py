@@ -210,6 +210,7 @@ class LogMonitorMetrics:
             registry=reg,
         )
         self.kafka_contact = _kafka_contact("log_monitor", reg)
+        self.unread = Gauge("apcl_log_monitor_unread", "Logs in Kafka that this copy still has to read.", registry=reg)
 
     def observe_flush(self, result: BatchResult, now: float) -> None:
         """Count one committed ``BatchResult`` (log_monitor_service)."""

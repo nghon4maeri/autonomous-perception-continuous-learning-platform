@@ -126,11 +126,12 @@ def test_rbac_is_namespaced_only():
     for root in (SERVING, MONITORING):
         docs = _overlay_docs(root)
         assert not _kind(docs, "ClusterRole") and not _kind(docs, "ClusterRoleBinding")
-    (role,) = _kind(_overlay_docs(MONITORING), "Role")
-    assert role["metadata"]["namespace"] == "apcl-serving"
-    assert role["rules"] == [
-        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}
-    ]
+    roles = _kind(_overlay_docs(MONITORING), "Role")
+    assert [r["metadata"]["namespace"] for r in roles] == ["apcl-serving", "apcl-monitoring"]
+    for role in roles:
+        assert role["rules"] == [
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}
+        ]
     for sa in _kind(_overlay_docs(SERVING), "ServiceAccount"):
         assert sa["automountServiceAccountToken"] is False, sa["metadata"]["name"]
 

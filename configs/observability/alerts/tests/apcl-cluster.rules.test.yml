@@ -1,0 +1,46 @@
+# promtool unit tests for ../cluster/apcl-cluster.rules.yml (run by scripts/validate_alerts.sh).
+rule_files:
+  - ../cluster/apcl-cluster.rules.yml
+evaluation_interval: 30s
+
+tests:
+  - name: both programs run
+    interval: 1m
+    input_series:
+      - {series: 'apcl_camera_kafka_contact_timestamp_seconds{pod="a"}', values: '0+60x10'}
+      - {series: 'apcl_log_monitor_kafka_contact_timestamp_seconds{pod="b"}', values: '0+60x10'}
+      - {series: 'up{job="alertmanager"}', values: '1x10'}
+      - {series: 'alertmanager_notifications_failed_total{integration="slack"}', values: '3x10'}
+    alert_rule_test:
+      - {eval_time: 10m, alertname: AlertsDoNotReachSlack, exp_alerts: []}
+      - {eval_time: 10m, alertname: CameraStreamAbsent, exp_alerts: []}
+      - {eval_time: 10m, alertname: LogMonitorAbsent, exp_alerts: []}
+
+  - name: the camera stream never started and the log monitor went away
+    interval: 1m
+    input_series:
+      - {series: 'apcl_log_monitor_kafka_contact_timestamp_seconds{pod="b"}', values: '0+60x3 stale'}
+    alert_rule_test:
+      - {eval_time: 4m, alertname: CameraStreamAbsent, exp_alerts: []}
+      - eval_time: 6m
+        alertname: CameraStreamAbsent
+        exp_alerts:
+          - exp_labels: {severity: critical, service: camera-stream}
+            exp_annotations: {summary: 'No numbers of the camera stream for 5 minutes. It does not run, so no vehicle gets results'}
+      - eval_time: 10m
+        alertname: LogMonitorAbsent
+        exp_alerts:
+          - exp_labels: {severity: warning, service: log-monitor}
+            exp_annotations: {summary: 'No numbers of the log monitor for 5 minutes. It does not run, so no log is stored or checked'}
+
+  - name: Slack refuses the messages
+    interval: 1m
+    input_series:
+      - {series: 'up{job="alertmanager"}', values: '1x12'}
+      - {series: 'alertmanager_notifications_failed_total{integration="slack"}', values: '0x3 1+1x9'}
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AlertsDoNotReachSlack
+        exp_alerts:
+          - exp_labels: {severity: critical, service: alertmanager}
+            exp_annotations: {summary: 'Alertmanager does not run or could not deliver a message to Slack in the last 15 minutes'}

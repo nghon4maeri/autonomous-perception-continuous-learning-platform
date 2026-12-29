@@ -14,7 +14,7 @@ spec:
         - source:
             principals:
               - cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor
-              - cluster.local/ns/apcl-monitoring/sa/alertmanager
+              - cluster.local/ns/apcl-monitoring/sa/apcl-alertmanager
       to:
         - operation:
             methods: [POST]

@@ -1,0 +1,72 @@
+# Alerts of Prometheus -> Slack (configs/observability/alertmanager.yml). The address of the Slack channel is a password: only this
+# pod gets it, from the secret that scripts/k8s_install_streaming.sh makes. Without the secret it runs and reports that it cannot send.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-alertmanager, namespace: apcl-monitoring}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apcl-alertmanager
+  namespace: apcl-monitoring
+  labels: {app: apcl-alertmanager}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: apcl-alertmanager}
+  template:
+    metadata:
+      labels: {app: apcl-alertmanager}
+    spec:
+      serviceAccountName: apcl-alertmanager
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: alertmanager
+          image: quay.io/prometheus/alertmanager:v0.35.1@sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+            - --cluster.listen-address=
+          ports:
+            - {name: http, containerPort: 9093}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /-/healthy, port: http}
+            periodSeconds: 30
+          volumeMounts:
+            - {name: config, mountPath: /etc/alertmanager, readOnly: true}
+            - {name: slack, mountPath: /etc/alertmanager-slack, readOnly: true}
+            - {name: data, mountPath: /alertmanager}
+      volumes:
+        - name: config
+          configMap: {name: apcl-alertmanager-config}
+        - name: slack
+          secret: {secretName: alertmanager-slack, optional: true, defaultMode: 0440}
+        - name: data
+          emptyDir: {sizeLimit: 32Mi}  # after a new start an alert that still lasts is sent once more
+---
+apiVersion: v1
+kind: Service
+metadata: {name: apcl-alertmanager, namespace: apcl-monitoring}
+spec:
+  selector: {app: apcl-alertmanager}
+  ports:
+    - {name: http, port: 9093, targetPort: http}

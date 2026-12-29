@@ -14,9 +14,11 @@ changes. Design notes:
   ``unknown``, ``apcl_drift_detected`` = 0 and score NaN: old data never keeps an alert firing.
 - **Debounced MLflow runs.** One run per confirmed state change (``confirm_evals`` consecutive
   known evaluations); ``unknown`` is never logged; a failed log is retried next evaluation.
-- **Incremental reads.** Only UTC ``dt`` partitions of today/yesterday (plus the reference's);
+- **Incremental reads.** Of those, only recent rows and the reference stay in memory. Only UTC ``dt`` partitions of today/yesterday (plus the reference's);
   each Parquet object (immutable, offset-ranged key) is fetched once and evicted when no longer
   listed.
+- **Unpaired windows.** With ``--unpaired`` any traffic is compared with the whole reference run, also
+  pictures from the camera stream, whose request ids name no frame. This is what runs in the cluster.
 - **Window composition.** Each evaluation reports the share of window rows per replay run, so
   an alert can be stated as "at X % injected rows", not only as a time.
 """
@@ -32,7 +34,7 @@ import re
 import signal
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
@@ -107,9 +109,17 @@ def _safe_key(request_id: object) -> tuple[str, str, str] | None:
         return None
 
 
+_RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
+MAX_LOGGED_RUNS = 20
+
+
 def run_of(request_id: str) -> str:
-    """Replay run id: the first ``/`` component of a request id."""
-    return request_id.split("/", 1)[0]
+    """Replay run id: the first ``/`` component of a request id. Ids without one are random: those of the camera stream
+    (``stream-<random>``) are one run, and all others, of requests to the gateway, are another."""
+    if "/" in request_id:
+        run = request_id.split("/", 1)[0]
+        return run if _RUN_NAME.fullmatch(run) else "requests"  # a client may choose the id, and this becomes a name in MLflow
+    return "stream" if request_id.startswith("stream-") else "requests"
 
 
 @dataclass
@@ -130,6 +140,7 @@ def select_windows(
     now: float,
     current_run_prefix: str | None = None,
     unpaired: bool = False,
+    reference_dt: Sequence[str] | None = None,
 ) -> Windows:
     """Latest ``window_rows`` ok, recent, non-reference rows and their reference window.
 
@@ -139,20 +150,26 @@ def select_windows(
     usable recent rows are compared against the full deduplicated reference distribution without
     frame-key pairing (``pairing_coverage=None``).
 
-    Rows with a malformed or missing ``request_id`` are skipped. A row without a monitored value
+    Rows with a missing ``request_id`` are skipped, and in paired mode those whose id names no frame. A row without a monitored value
     cannot be compared (``compute_drift`` would drop it and the window would fall below
     ``min_rows``): such a reference row is dropped, and such a recent row is excluded while still
     counted in ``missing_values`` (and in the ``pairing_coverage`` denominator in paired mode),
     so bad data stays visible. ``current_run_prefix`` keeps only current rows whose
-    ``replay_run_id`` starts with it (a demo must not see still-recent rows of an earlier demo)."""
+    ``replay_run_id`` starts with it (a demo must not see still-recent rows of an earlier demo).
+    ``reference_dt``: the UTC days of the reference run. A row of another day that has its id was named so by a client of the
+    gateway; it is a current row like any other."""
     import pandas as pd
 
     ok = df[df["status"] == "ok"] if "status" in df.columns else df
-    ok = ok.assign(_key=ok["request_id"].map(_safe_key))
-    ok = ok[ok["_key"].notna()]
-    monitored = [c.column for c in DEFAULT_LOG_COLUMNS if c.column in ok.columns]
+    ok = ok[ok["request_id"].map(lambda r: isinstance(r, str) and bool(r))]
     ts = pd.to_numeric(ok["timestamp"], errors="coerce")
     is_ref = ok["request_id"].str.startswith(reference_run_id + "/")
+    if reference_dt:
+        is_ref &= pd.to_datetime(ts, unit="s", utc=True).dt.strftime("%Y-%m-%d").isin(reference_dt)
+    ok = ok.assign(_key=ok["request_id"].map(_safe_key))
+    keep = ok["_key"].notna() | (unpaired & ~is_ref)  # only pairing needs to know the frame
+    monitored = [c.column for c in DEFAULT_LOG_COLUMNS if c.column in ok.columns]
+    ok, ts, is_ref = ok[keep], ts[keep], is_ref[keep]
     ref = ok[is_ref].sort_values("timestamp", kind="stable").drop_duplicates("_key", keep="first")
     ref = ref.dropna(subset=monitored)
     recent = ok[~is_ref & (ts >= now - max_age_s)]
@@ -212,6 +229,7 @@ def evaluate(
     min_rows: int = MIN_ROWS,
     current_run_prefix: str | None = None,
     unpaired: bool = False,
+    reference_dt: Sequence[str] | None = None,
 ) -> Evaluation:
     """Score one window. With ``unpaired=True`` the approved threshold only holds for
     ``window_rows=UNPAIRED_WINDOW_ROWS`` (enforced by the CLI, not here)."""
@@ -224,6 +242,7 @@ def evaluate(
         now=now,
         current_run_prefix=current_run_prefix,
         unpaired=unpaired,
+        reference_dt=reference_dt,
     )
     n = len(w.current)
     ts = w.current["timestamp"].astype(float)
@@ -391,7 +410,8 @@ class SilverCache:
         self.store, self.prefix = store, prefix
         self._frames: dict[str, pd.DataFrame] = {}
 
-    def rows(self, dts: Sequence[str]) -> pd.DataFrame:
+    def rows(self, dts: Sequence[str], keep: Callable[[pd.DataFrame], pd.Series] | None = None) -> pd.DataFrame:
+        """``keep``: which rows are still needed. The others leave the memory for good."""
         import pandas as pd
         import pyarrow.parquet as pq
 
@@ -404,17 +424,22 @@ class SilverCache:
         frames: dict[str, pd.DataFrame] = {}
         for k in keys:
             if k in self._frames:
-                frames[k] = self._frames[k]
-                continue
-            table = pq.read_table(io.BytesIO(self.store.get(k)))
-            cols = [c for c in COLUMNS if c in table.column_names]
-            frames[k] = table.select(cols).to_pandas()
+                frame = self._frames[k]
+            else:
+                table = pq.read_table(io.BytesIO(self.store.get(k)))
+                frame = table.select([c for c in COLUMNS if c in table.column_names]).to_pandas()
+            if keep is not None and len(frame):
+                needed = keep(frame)
+                frame = frame if needed.all() else frame[needed].copy()
+            frames[k] = self._frames[k] = frame  # at once: a failed read later on must not lose it
         self._frames = frames
-        if not frames:
+        filled = [f for f in frames.values() if len(f)]
+        if not filled:
             return pd.DataFrame(columns=["request_id", "timestamp", "status"])
-        df = pd.concat(frames.values(), ignore_index=True)
+        df = pd.concat(filled, ignore_index=True)
         if {"kafka_partition", "kafka_offset"} <= set(df.columns):
-            df = df.sort_values(["kafka_partition", "kafka_offset"], kind="stable")
+            # By time first: a client may send an id again, and offsets start at 0 in a new Kafka. The first row with an id counts.
+            df = df.sort_values(["timestamp", "kafka_partition", "kafka_offset"], kind="stable")
         return df.drop_duplicates("request_id", keep="first").reset_index(drop=True)
 
 
@@ -440,7 +465,9 @@ def log_transition(
 
     if ev.report is None:
         raise ValueError("cannot log an unknown evaluation")
-    metrics = {f"window_share.{run}": share for run, share in ev.run_shares.items()}
+    largest = sorted(ev.run_shares.items(), key=lambda x: -x[1])[:MAX_LOGGED_RUNS]
+    metrics = {f"window_share.{run}": share for run, share in largest}
+    runs = ev.current_runs[:MAX_LOGGED_RUNS] + (["and more"] if len(ev.current_runs) > MAX_LOGGED_RUNS else [])
     if ev.pairing_coverage is not None:
         metrics["pairing_coverage"] = ev.pairing_coverage
     if ev.window_start is not None and ev.window_end is not None:
@@ -459,14 +486,14 @@ def log_transition(
         dataset=dataset,
         split=split,
         reference_desc=f"run={reference_run_id},{ref_mode}",
-        current_desc=f"runs={'+'.join(ev.current_runs)}",
+        current_desc=f"runs={'+'.join(runs)}",
         experiment=experiment,
         source=source,
         extra_params={
             "state": ev.state,
             "comparison_mode": ev.mode,
             "reference_run_id": reference_run_id,
-            "current_replay_runs": ",".join(ev.current_runs),
+            "current_replay_runs": ",".join(runs),
             "reference_rows": ev.reference_rows,
             "reference_request_ids_sha256": ev.reference_sha256,
             # <column>_drifted / drift_share of the report also cover report-only columns
@@ -493,13 +520,14 @@ def tick(
         dts = sorted(set(utc_dts(now)) | set(args.reference_dt or []))
         unpaired = bool(getattr(args, "unpaired", False))
         ev = evaluate(
-            cache.rows(dts),
+            cache.rows(dts, lambda f: (f["timestamp"] >= now - args.max_age_s) | f["request_id"].str.startswith(args.reference_run_id + "/", na=False)),
             args.reference_run_id,
             window_rows=args.window_rows,
             max_age_s=args.max_age_s,
             now=now,
             current_run_prefix=getattr(args, "current_run_prefix", None),
             unpaired=unpaired,
+            reference_dt=args.reference_dt,
         )
         metrics.update(ev, now)
         if ev.n_current == 0 or ev.reference_rows == 0:
@@ -634,9 +662,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    import evidently  # noqa: F401 - only the first full window needs it, but a broken installation must show at the start
     from prometheus_client import start_http_server
 
     from src.platform.monitoring.log_monitor_service import LocalObjectStore, S3ObjectStore
+    from src.platform.storage.minio_client import get_client
 
     args = _parse_args(argv)
     os.environ["MLFLOW_TRACKING_URI"] = args.mlflow_uri
@@ -649,7 +679,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     store = (
         LocalObjectStore(args.store.split(":", 1)[1])
         if args.store.startswith("local:")
-        else S3ObjectStore()
+        else S3ObjectStore(client=get_client("drift"))  # can only read
     )
     cache, metrics, tracker = SilverCache(store), DriftMetrics(), StateTracker(args.confirm_evals)
     start_http_server(args.metrics_port, addr=args.metrics_host)

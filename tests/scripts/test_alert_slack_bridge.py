@@ -154,3 +154,20 @@ def test_a_failure_while_sending_is_tried_again_and_too_many_at_once_wait(serve,
     assert serve(Broken())(payload()) == 502
     monkeypatch.setattr(mod, "MAX_AT_ONCE", 0)
     assert serve(Slack())(payload()) == 503
+
+
+def test_a_sender_that_leaves_early_is_only_a_line_in_the_log(caplog):
+    srv = mod.make_server("127.0.0.1", 0, Slack(), lambda name: None)
+    try:
+        handler = object.__new__(srv.RequestHandlerClass)
+        handler.request_version, handler.requestline, handler.client_address = "HTTP/1.1", "POST /alertmanager HTTP/1.1", ("127.0.0.1", 1)
+
+        class Gone:
+            def write(self, data):
+                raise BrokenPipeError
+
+        handler.wfile = Gone()
+        handler._reply(200, "sent")
+    finally:
+        srv.server_close()
+    assert "left before the answer 200" in caplog.text

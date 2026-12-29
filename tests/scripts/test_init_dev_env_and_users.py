@@ -197,6 +197,7 @@ def server(monkeypatch):
     monkeypatch.setenv("APCL_MLFLOW_ADMIN_PASSWORD", "root-pw")
     monkeypatch.setenv("APCL_MLFLOW_TRAINER_PASSWORD", "t-pw")
     monkeypatch.setenv("APCL_MLFLOW_MONITOR_PASSWORD", "m-pw")
+    monkeypatch.setenv("APCL_MLFLOW_DRIFT_PASSWORD", "d-pw")
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://mlflow.test:5000")
     return srv
 
@@ -205,13 +206,14 @@ def test_users_are_created_updated_and_granted_idempotently(server, capsys):
     assert users.main() == 0
     out = capsys.readouterr().out
     assert "apcl-trainer: created" in out and "apcl-monitor: password updated" in out
-    assert server.accounts == {"admin": "root-pw", "apcl-trainer": "t-pw", "apcl-monitor": "m-pw"}
+    assert server.accounts == {"admin": "root-pw", "apcl-trainer": "t-pw", "apcl-monitor": "m-pw", "apcl-drift": "d-pw"}
     trigger = server.experiments["apcl/track-c/retrain-trigger"]  # created, so admin owns it
     trainer = {("apcl-trainer", server.experiments[e]): "EDIT" for e in users.USERS["apcl-trainer"][1]}
     assert len(trainer) == 2
-    assert server.grants == {("apcl-monitor", "10"): "EDIT", ("apcl-monitor", trigger): "EDIT"} | trainer
+    stream = server.experiments["apcl/track-c/kitti-stream-drift"]
+    assert server.grants == {("apcl-monitor", e): "EDIT" for e in ("10", trigger)} | {("apcl-drift", stream): "EDIT"} | trainer
     assert users.main() == 0
-    assert capsys.readouterr().out.count("unchanged") == 2
+    assert capsys.readouterr().out.count("unchanged") == 3
     assert "-pw" not in out
 
 
@@ -219,7 +221,10 @@ def test_monitor_grants_match_the_services_it_runs():
     from src.platform.monitoring.drift_monitor import EXPERIMENT as DRIFT
     from src.platform.training.webhook_trigger import EXPERIMENT as TRIGGER
 
+    manifest = (Path(users.__file__).parents[1] / "configs/kubernetes/monitors/drift-monitor.yaml").read_text()
+    in_cluster = re.search(r"--experiment=(\S+)", manifest)[1]
     assert set(users.USERS["apcl-monitor"][1]) == {DRIFT, TRIGGER}
+    assert users.USERS["apcl-drift"][1] == (in_cluster,)
 
 
 def test_trainer_may_write_where_the_pods_log():

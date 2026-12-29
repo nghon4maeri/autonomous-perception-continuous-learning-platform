@@ -1,0 +1,12 @@
+# What the image of the log and drift monitors needs (configs/docker/monitor.Dockerfile). Versions come from ci-cpu.txt;
+# `make lock-monitor`.
+boto3
+confluent-kafka
+evidently
+jsonschema
+mlflow-skinny
+numpy
+pandas
+prometheus-client
+pyarrow
+pyyaml

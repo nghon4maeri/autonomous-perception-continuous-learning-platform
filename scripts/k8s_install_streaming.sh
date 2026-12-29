@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Kafka, the detector on the CPU and the camera stream on a running minikube (configs/kubernetes/overlays/laptop-cpu).
+# Kafka, the detector on the CPU, the camera stream, the monitors and the alerts on a running minikube
+# (configs/kubernetes/overlays/laptop-cpu and monitoring).
 # Safe to run again. Before: scripts/k8s_install_s1.sh and k8s_install_istio.sh, the model in the cluster (benchmark_isvc.py
-# load-model --device cpu), and the object store reachable for pods (configs/docker/seaweedfs-compose.minikube.yml).
+# load-model --device cpu), and the object store and MLflow reachable for pods (configs/docker/seaweedfs-compose.minikube.yml,
+# mlflow-compose.minikube.yml), both with the accounts of the programs: after new passwords in .env start the object store again with
+# --force-recreate, and run scripts/init_mlflow_users.py. For the alerts: the address of the Slack channel in the file APCL_SLACK_WEBHOOK_URL_FILE.
 #
 #   set -a; . ./.env; set +a             # the passwords, made by scripts/init_dev_env.py
 #   scripts/k8s_install_streaming.sh
@@ -25,7 +28,10 @@ for host in 127.0.0.1 ::1; do
     echo "error: port 9092 is in use (Kafka of Docker Compose, or a port-forward?)" >&2; exit 1
   fi
 done
-: "${APCL_S3_READER_SECRET_KEY:?run scripts/init_dev_env.py, then load .env}"
+for name in APCL_S3_READER_SECRET_KEY APCL_S3_SILVER_SECRET_KEY APCL_S3_DRIFT_SECRET_KEY APCL_MLFLOW_DRIFT_PASSWORD; do
+  : "${!name:?run scripts/init_dev_env.py, then load .env}"
+done
+[[ -s "${APCL_SLACK_WEBHOOK_URL_FILE:-}" ]] || { echo "error: APCL_SLACK_WEBHOOK_URL_FILE names no file with the Slack address" >&2; exit 1; }
 
 echo "== images"
 in_cluster() { docker exec -i minikube docker "$@"; }
@@ -33,13 +39,15 @@ in_cluster image inspect "$KAFKA_IMAGE" >/dev/null 2>&1 || docker save "$KAFKA_I
 (
   settings="$(minikube docker-env)"  # on its own line, so that a failure ends the script
   eval "$settings"
-  docker build -q -f configs/docker/gateway.Dockerfile --build-arg GIT_COMMIT="$(git describe --always --dirty --abbrev=40)" \
-    -t apcl/gateway:local .
+  for name in gateway monitor; do
+    docker build -q -f "configs/docker/$name.Dockerfile" --build-arg GIT_COMMIT="$(git describe --always --dirty --abbrev=40)" \
+      -t "apcl/$name:local" .
+  done
 )
 
 echo "== namespaces and passwords"
 kubectl apply -f configs/kubernetes/streaming/namespace.yaml
-kubectl get namespace apcl-serving >/dev/null
+kubectl get namespace apcl-serving apcl-monitoring >/dev/null
 version() { kubectl -n apcl-streaming get secret kafka-users -o jsonpath='{.metadata.resourceVersion}' --ignore-not-found; }
 users_before="$(version)"
 # Through stdin, so that no password is seen in the list of processes.
@@ -49,20 +57,29 @@ users_before="$(version)"
   for role in "${ROLES[@]}"; do printf '    user_%s="%s"\n' "$role" "$(password "$role")"; done
   printf '    ;\n---\n'
   printf '%s\n' 'apiVersion: v1' 'kind: Secret' 'metadata: {name: apcl-camera-stream, namespace: apcl-serving}' 'stringData:' \
-    "  APCL_KAFKA_CAMERA_PASSWORD: \"$(password camera)\"" "  APCL_S3_READER_SECRET_KEY: \"$APCL_S3_READER_SECRET_KEY\""
+    "  APCL_KAFKA_CAMERA_PASSWORD: \"$(password camera)\"" "  APCL_S3_READER_SECRET_KEY: \"$APCL_S3_READER_SECRET_KEY\"" '---' \
+    'apiVersion: v1' 'kind: Secret' 'metadata: {name: apcl-log-monitor, namespace: apcl-monitoring}' 'stringData:' \
+    "  APCL_KAFKA_MONITOR_PASSWORD: \"$(password monitor)\"" "  APCL_S3_SILVER_SECRET_KEY: \"$APCL_S3_SILVER_SECRET_KEY\"" '---' \
+    'apiVersion: v1' 'kind: Secret' 'metadata: {name: apcl-drift-monitor, namespace: apcl-monitoring}' 'stringData:' \
+    "  APCL_S3_DRIFT_SECRET_KEY: \"$APCL_S3_DRIFT_SECRET_KEY\"" '  MLFLOW_TRACKING_USERNAME: apcl-drift' \
+    "  MLFLOW_TRACKING_PASSWORD: \"$APCL_MLFLOW_DRIFT_PASSWORD\"" '---' \
+    'apiVersion: v1' 'kind: Secret' 'metadata: {name: alertmanager-slack, namespace: apcl-monitoring}' 'stringData:' \
+    "  slack-webhook-url: \"$(tr -d '[:space:]' < "$APCL_SLACK_WEBHOOK_URL_FILE")\""
 } | kubectl apply --server-side -f - # server-side: a client-side apply would copy the passwords into an annotation
 
 echo "== mesh rules, Kafka, detector, camera stream"
 kubectl apply -k configs/kubernetes/mesh
 kubectl apply -f configs/kubernetes/streaming/certificates.yaml
 kubectl -n apcl-streaming wait --for=condition=Ready certificate/kafka --timeout=120s
-kubectl -n apcl-streaming get secret kafka-tls -o jsonpath='{.data.ca\.crt}' | base64 -d \
-  | kubectl -n apcl-serving create configmap apcl-kafka-ca --from-file=ca.crt=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
+for namespace in apcl-serving apcl-monitoring; do
+  kubectl -n apcl-streaming get secret kafka-tls -o jsonpath='{.data.ca\.crt}' | base64 -d \
+    | kubectl -n "$namespace" create configmap apcl-kafka-ca --from-file=ca.crt=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
+done
+kubectl apply -k configs/kubernetes/monitoring  # first: Prometheus gives up memory that the monitors need
 kubectl apply -k configs/kubernetes/overlays/laptop-cpu
 [[ -z "$users_before" || "$users_before" == "$(version)" ]] || kubectl -n apcl-streaming rollout restart statefulset/kafka
 kubectl -n apcl-streaming rollout status statefulset/kafka --timeout=240s
-kubectl apply -k configs/kubernetes/monitoring
-kubectl -n apcl-monitoring rollout restart deployment/apcl-prometheus  # it reads its settings when it starts
+kubectl -n apcl-monitoring rollout restart deployment/apcl-prometheus deployment/apcl-alertmanager  # they read their settings when they start
 
 echo "== topics and rights"
 kubectl -n apcl-streaming port-forward --address 127.0.0.1 kafka-0 9092 >/dev/null &
@@ -72,6 +89,11 @@ for _ in {1..20}; do (exec 3<>/dev/tcp/127.0.0.1/9092) 2>/dev/null && break; sle
 kill -0 "$forward"
 python scripts/init_kafka_topics.py
 
-kubectl -n apcl-serving rollout restart deployment/apcl-camera-stream  # takes a new image, and rights set just now
+# These take a new image, and rights set just now.
+kubectl -n apcl-serving rollout restart deployment/apcl-camera-stream
+kubectl -n apcl-monitoring rollout restart deployment/apcl-log-monitor deployment/apcl-drift-monitor
 kubectl -n apcl-serving rollout status deployment/yolo11n-predictor --timeout=300s
 kubectl -n apcl-serving rollout status deployment/apcl-camera-stream --timeout=180s
+for name in prometheus alertmanager log-monitor drift-monitor; do
+  kubectl -n apcl-monitoring rollout status "deployment/apcl-$name" --timeout=180s
+done

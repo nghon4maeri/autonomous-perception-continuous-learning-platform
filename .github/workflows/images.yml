@@ -1,5 +1,5 @@
 # Build the public gateway image, scan it, and publish it to the GitHub registry with a signed statement of its origin.
-# Pull requests only build and scan, and the image of live fusion is never published. Check an image: gh attestation verify oci://<image> --owner <owner>
+# Pull requests only build and scan, and the images of live fusion and of the monitors are never published. Check an image: gh attestation verify oci://<image> --owner <owner>
 name: images
 on:
   push:
@@ -10,9 +10,13 @@ on:
       - configs/docker/opencv_without_ffmpeg.py
       - configs/docker/fusion.Dockerfile
       - configs/docker/fusion.Dockerfile.dockerignore
+      - configs/docker/monitor.Dockerfile
+      - configs/docker/monitor.Dockerfile.dockerignore
       - configs/fusion/**
+      - configs/monitoring/**
       - requirements/gateway.txt
       - requirements/fusion.txt
+      - requirements/monitor.txt
       - src/**
       - datasets/adapters/**
       - schemas/kafka/**
@@ -79,6 +83,31 @@ jobs:
       - name: Scan (fails on a high or critical vulnerability that has a fix)
         run: |
           docker save fusion --output image.tar
+          docker run --rm --volume "$PWD/image.tar:/image.tar:ro" "$GRYPE" docker-archive:/image.tar --only-fixed --fail-on high
+
+  monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --file configs/docker/monitor.Dockerfile --build-arg GIT_COMMIT="$GITHUB_SHA" --tag monitor .
+      - name: Both programs load, and a darker stream is found
+        run: |
+          docker run --rm --read-only monitor src.platform.monitoring.log_monitor_service --help > /dev/null
+          docker run --rm --interactive --read-only --tmpfs /tmp --env PYTHONPATH=/app --entrypoint /usr/local/bin/python3.12 monitor - <<'EOF'
+          import numpy as np, pandas as pd
+          from src.platform.monitoring.drift import compute_drift
+          from src.platform.monitoring.drift_monitor import UNPAIRED_COLUMNS as columns
+          rows = lambda mean: pd.DataFrame({c.column: np.random.default_rng(0).normal(mean, 5, 1000) for c in columns})
+          found = lambda mean: [c.drifted for c in compute_drift(rows(90), rows(mean), columns, min_rows=1000).columns]
+          assert all(found(40)) and not any(found(90))
+          EOF
+      - name: Scan (fails on a high or critical vulnerability that has a fix)
+        run: |
+          docker save monitor --output image.tar
           docker run --rm --volume "$PWD/image.tar:/image.tar:ro" "$GRYPE" docker-archive:/image.tar --only-fixed --fail-on high
 
   # A job of its own, so that the build and the scanner never run with the right to publish.

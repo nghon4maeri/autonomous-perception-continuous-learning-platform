@@ -34,11 +34,13 @@ def test_kafka_is_open_to_other_pods_only_with_tls_and_login():
     assert [p["port"] for p in named("Service", "kafka")["spec"]["ports"]] == [9093]
 
 
-def test_only_the_camera_stream_may_connect_to_kafka():
+def test_only_the_programs_that_use_kafka_may_connect_to_it():
     assert named("PeerAuthentication", "default")["spec"]["mtls"]["mode"] == "STRICT"
     assert named("AuthorizationPolicy", "allow-nothing")["spec"] == {}
     (rule,) = named("AuthorizationPolicy", "kafka-clients")["spec"]["rules"]
-    assert rule["from"] == [{"source": {"principals": ["cluster.local/ns/apcl-serving/sa/apcl-camera-stream"]}}]
+    assert rule["from"] == [{"source": {"principals": [
+        "cluster.local/ns/apcl-serving/sa/apcl-camera-stream", "cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor",
+    ]}}]
     assert rule["to"] == [{"operation": {"ports": ["9093"]}}]
     assert STREAM["serviceAccountName"] == "apcl-camera-stream"
 
@@ -47,7 +49,7 @@ def test_prometheus_may_and_does_read_the_camera_stream():
     (rule,) = named("AuthorizationPolicy", "apcl-camera-stream")["spec"]["rules"]
     (port,) = STREAM["containers"][0]["ports"]
     assert rule["to"] == [{"operation": {"ports": [str(port["containerPort"])]}}] and port["name"] == "metrics"
-    (config,) = _kind(_overlay_docs(K8S / "monitoring"), "ConfigMap")
+    config = next(c for c in _kind(_overlay_docs(K8S / "monitoring"), "ConfigMap") if "prometheus.yml" in c["data"])
     assert "regex: apcl-camera-stream;metrics" in config["data"]["prometheus.yml"]
 
 

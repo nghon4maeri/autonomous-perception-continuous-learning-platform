@@ -1,5 +1,5 @@
 # The whole path of a picture on this laptop, with the detector on the CPU while the GPU has other work: Kafka -> camera stream ->
-# KServe -> Kafka. Service, address and rules of the detector are the same as with the GPU, so its callers do not change.
+# KServe -> Kafka -> monitors of the logs and of drift. Service, address and rules of the detector are the same as with the GPU, so its callers do not change.
 #   python scripts/benchmark_isvc.py load-model --device cpu --onnx <file>
 #   scripts/k8s_install_streaming.sh
 # The namespace is full. Before loading another model or a benchmark, and before going back to the GPU, stop the stream:
@@ -13,18 +13,27 @@ resources:
   - ../laptop-s1
   - ../../serving
   - ../../streaming
+  - ../../monitors
 patches:
-  # Up to 3 detectors and 2 camera streams, with the waypoint. What the detector needs less than on the GPU goes to Kafka: together
-  # as much memory as in laptop-s1. Measured peaks: detector 156 MiB, camera stream 145 MiB, waypoint 130 MiB, Kafka 447 MiB.
+  # Up to 2 detectors and 2 camera streams, with the waypoint. What the detector needs less than on the GPU goes to Kafka and the
+  # monitors: together as much memory as in laptop-s1. Measured peaks: detector 156 MiB, camera stream 145 MiB, waypoint 130 MiB,
+  # Kafka 447 MiB.
   - target: {kind: ResourceQuota, name: apcl-serving-quota}
     patch: |
-      - {op: replace, path: /spec/hard/requests.memory, value: 1792Mi}
-      - {op: replace, path: /spec/hard/limits.memory, value: 1792Mi}
-      - {op: replace, path: /spec/hard/requests.cpu, value: "6"}
-      - {op: replace, path: /spec/hard/limits.cpu, value: "6"}
+      - {op: replace, path: /spec/hard/requests.memory, value: 1408Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1408Mi}
+      - {op: replace, path: /spec/hard/requests.cpu, value: "5"}
+      - {op: replace, path: /spec/hard/limits.cpu, value: "5"}
+  # Prometheus, Alertmanager, up to 2 log monitors, the drift monitor.
+  - target: {kind: ResourceQuota, name: apcl-monitoring-quota}
+    patch: |
+      - {op: replace, path: /spec/hard/requests.memory, value: 1152Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1152Mi}
+      - {op: replace, path: /spec/hard/requests.cpu, value: "3"}
+      - {op: replace, path: /spec/hard/limits.cpu, value: "3"}
   - target: {kind: InferenceService, name: yolo11n}
     patch: |
-      - {op: replace, path: /spec/predictor/maxReplicas, value: 3}
+      - {op: replace, path: /spec/predictor/maxReplicas, value: 2}
       # Pictures per second for each detector: 0.7 x 18.5, what one took through the mesh with 1 CPU (2026-12-29, KITTI pictures).
       - {op: replace, path: /spec/predictor/autoScaling/metrics/0/external/target/value, value: "13"}
       - {op: replace, path: /spec/predictor/model/storageUri, value: pvc://apcl-model-repo/triton-cpu}

@@ -13,7 +13,7 @@ TORCH_INDEX := https://download.pytorch.org/whl/cu121
 TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-locked lock lock-ci lock-train lock-det3d lock-gateway lock-fusion test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
+.PHONY: help install install-locked lock lock-ci lock-train lock-det3d lock-gateway lock-fusion lock-monitor test test-fast lint fmt gate hooks doctor dev-up dev-down dev-ps k8s-validate alerts-validate
 
 help:  ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -60,6 +60,11 @@ lock-fusion:  ## Regenerate the lock file of the image of live fusion from the v
 	uv pip compile requirements/fusion.in -c requirements/ci-cpu.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary :all: --generate-hashes \
 		--index-url https://pypi.org/simple --index-strategy unsafe-best-match -o requirements/fusion.txt
+
+lock-monitor:  ## Regenerate the lock file of the image of the monitors from the versions in ci-cpu.txt
+	uv pip compile requirements/monitor.in -c requirements/ci-cpu.txt \
+		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary :all: --generate-hashes \
+		--index-url https://pypi.org/simple --index-strategy unsafe-best-match -o requirements/monitor.txt
 
 lock-det3d:  ## Regenerate the lock file of the 3D detector's environment (only resolves, installs nothing)
 	uv pip compile requirements/det3d.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 \

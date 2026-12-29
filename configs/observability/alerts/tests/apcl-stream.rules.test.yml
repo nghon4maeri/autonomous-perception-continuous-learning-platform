@@ -1,0 +1,66 @@
+# promtool unit tests for ../apcl-stream.rules.yml (run by scripts/validate_alerts.sh).
+rule_files:
+  - ../apcl-stream.rules.yml
+evaluation_interval: 30s
+
+tests:
+  - name: one copy that still reaches Kafka is enough
+    interval: 1m
+    input_series:
+      - {series: 'apcl_camera_kafka_contact_timestamp_seconds{pod="a"}', values: '0x5'}
+      - {series: 'apcl_camera_kafka_contact_timestamp_seconds{pod="b"}', values: '0+60x5'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: CameraStreamWithoutKafka, exp_alerts: []}
+
+  - name: no copy reaches Kafka
+    interval: 1m
+    input_series:
+      - {series: 'apcl_camera_kafka_contact_timestamp_seconds{pod="a"}', values: '0x5'}
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CameraStreamWithoutKafka
+        exp_alerts:
+          - exp_labels: {severity: critical, service: camera-stream}
+            exp_annotations: {summary: 'The camera stream has not read from Kafka for more than a minute, so no vehicle gets results'}
+
+  - name: the model does not answer, and skipped pictures alone are another alert
+    interval: 1m
+    input_series:
+      - {series: 'apcl_camera_pictures_total{status="ok"}', values: '0+300x12'}
+      - {series: 'apcl_camera_pictures_total{status="unavailable"}', values: '0+0x6 0+300x6'}
+      - {series: 'apcl_camera_pictures_total{status="skipped"}', values: '0+200x12'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: CameraPicturesWithoutResult, exp_alerts: []}
+      - eval_time: 12m
+        alertname: CameraPicturesWithoutResult
+        exp_alerts:
+          - exp_labels: {severity: critical, service: camera-stream}
+            exp_annotations: {summary: 'More than 5% of the pictures get no result, because the model or the store does not answer or the picture is broken'}
+      - eval_time: 12m
+        alertname: CameraStreamOverloaded
+        exp_alerts:
+          - exp_labels: {severity: warning, service: camera-stream}
+            exp_annotations: {summary: 'More than 20% of the pictures are skipped although the services could scale: there is more to do than they can'}
+
+  - name: slow requests count over all copies, and only with enough requests
+    interval: 1m
+    input_series:
+      - {series: 'apcl_log_monitor_rows_total{pod="a"}', values: '0+100x10'}
+      - {series: 'apcl_log_monitor_rows_total{pod="b"}', values: '0+100x10'}
+      - {series: 'apcl_log_monitor_flags_total{pod="a", flag="latency_spike"}', values: '0+20x10'}
+      - {series: 'apcl_log_monitor_unread{pod="a"}', values: '15000x10'}
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LatencySpikes
+        exp_alerts:
+          - exp_labels: {severity: warning, service: inference}
+            exp_annotations: {summary: 'At least 5% of the requests of the last 5 minutes took unusually long'}
+      - {eval_time: 10m, alertname: LogMonitorBehind, exp_alerts: []}
+
+  - name: a few slow requests of a quiet time are no alert
+    interval: 1m
+    input_series:
+      - {series: 'apcl_log_monitor_rows_total{pod="a"}', values: '0+20x10'}
+      - {series: 'apcl_log_monitor_flags_total{pod="a", flag="latency_spike"}', values: '0+10x10'}
+    alert_rule_test:
+      - {eval_time: 8m, alertname: LatencySpikes, exp_alerts: []}

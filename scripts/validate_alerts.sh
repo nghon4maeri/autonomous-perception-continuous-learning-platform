@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `promtool check rules` on every configs/observability/alerts/*.rules.yml and `promtool test rules`
+# `promtool check rules` on every *.rules.yml in configs/observability/alerts and its folder cluster, and `promtool test rules`
 # on every configs/observability/alerts/tests/*.test.yml, using promtool from the Prometheus image
 # pinned in configs/kubernetes/monitoring/prometheus.yaml (same version as the cluster).
 # Used by `make alerts-validate`. Needs docker; runs offline (--network none), read-only mount.
@@ -20,7 +20,7 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/n
 
 shopt -s nullglob
 rules=()
-for f in "$DIR"/*.rules.yml; do rules+=("$(basename "$f")"); done
+for f in "$DIR"/*.rules.yml "$DIR"/cluster/*.rules.yml; do rules+=("${f#"$DIR"/}"); done
 tests=()
 for f in "$DIR"/tests/*.test.yml; do tests+=("$(basename "$f")"); done
 [ "${#rules[@]}" -gt 0 ] || { echo "error: no *.rules.yml in $DIR" >&2; exit 1; }

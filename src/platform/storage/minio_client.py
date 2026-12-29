@@ -19,7 +19,7 @@ BUCKETS: Final[dict[str, str]] = {
 
 # One S3 identity per service: access key id ``apcl-<role>``, secret in
 # ``APCL_S3_<ROLE>_SECRET_KEY``. Their buckets are set in configs/docker/seaweedfs-compose.yml.
-S3_ROLES: Final = ("ingest", "reader", "silver", "mlflow", "trainer", "kfp")
+S3_ROLES: Final = ("ingest", "reader", "silver", "drift", "mlflow", "trainer", "kfp")
 
 # The reader works on a stream, where a store that hangs is as good as none. The others move large files.
 _LIMITS: Final = {"reader": {"connect_timeout": 2, "read_timeout": 5, "retries": {"total_max_attempts": 2}}}

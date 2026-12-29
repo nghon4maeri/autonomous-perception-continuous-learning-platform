@@ -1,0 +1,101 @@
+# Logs of the inference on Kafka -> files in the object store, with flags for unusual requests (log_monitor_service.py).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-log-monitor, namespace: apcl-monitoring}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-log-monitor, namespace: apcl-monitoring}
+spec:
+  strategy: {type: Recreate}  # the quota has no room for more than the ScaledObject below allows
+  selector:
+    matchLabels: {app: apcl-log-monitor}
+  template:
+    metadata:
+      labels: {app: apcl-log-monitor}
+    spec:
+      serviceAccountName: apcl-log-monitor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: log-monitor
+          image: apcl/monitor:local
+          imagePullPolicy: Never
+          args:
+            - src.platform.monitoring.log_monitor_service
+            - --bootstrap=kafka.apcl-streaming.svc.cluster.local:9093
+            - --metrics-port=9109
+            - --metrics-host=0.0.0.0
+          env:
+            - {name: MINIO_ENDPOINT, value: "http://host.minikube.internal:9000"}  # the object store is still outside the cluster
+            - {name: APCL_KAFKA_CA_FILE, value: /run/kafka/ca.crt}
+          envFrom:
+            - secretRef: {name: apcl-log-monitor}
+          ports:
+            - {name: metrics, containerPort: 9109}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 224Mi}
+            limits: {cpu: 500m, memory: 224Mi}
+          # Whether its loop has lately read from a reachable Kafka. /metrics itself also answers when the loop hangs.
+          readinessProbe:
+            exec:
+              command: &contact
+                - /usr/local/bin/python3.12
+                - -c
+                - |
+                  import sys, time, urllib.request
+                  text = urllib.request.urlopen("http://127.0.0.1:9109/metrics", timeout=3).read().decode()
+                  contact = next(x for x in text.splitlines() if x.startswith("apcl_log_monitor_kafka_contact_timestamp_seconds "))
+                  sys.exit(time.time() - float(contact.split()[1]) > 60)
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: *contact}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 10  # 5 minutes: a new start does not help while Kafka is away
+          volumeMounts:
+            - {name: kafka-ca, mountPath: /run/kafka, readOnly: true}
+      volumes:
+        - name: kafka-ca
+          configMap: {name: apcl-kafka-ca}
+---
+# By the logs that wait in Kafka, e.g. after an outage. The copies share the 5 partitions of the topic. In normal use one copy is far
+# more than enough.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: apcl-log-monitor, namespace: apcl-monitoring}
+spec:
+  scaleTargetRef: {name: apcl-log-monitor}
+  minReplicaCount: 1
+  maxReplicaCount: 2
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://apcl-prometheus.apcl-monitoring.svc.cluster.local:9090
+        query: sum(apcl_log_monitor_unread{job="log-monitor"})
+        threshold: "10000"  # for each copy
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-log-monitor, namespace: apcl-monitoring}
+spec:
+  selector:
+    matchLabels: {app: apcl-log-monitor}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["9109"]}

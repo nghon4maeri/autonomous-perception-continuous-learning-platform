@@ -23,14 +23,27 @@ class Contact:
 
     def __init__(self) -> None:
         self.connected = False  # to at least one broker, as of the last few seconds
+        self.unread = 0  # messages in the partitions of this consumer that the program has not got yet
         self.settings = {"statistics.interval.ms": 2000, "stats_cb": self._on_statistics}
 
     def _on_statistics(self, statistics: str) -> None:
         """Called from poll()."""
-        connected = any(broker.get("state") in ("UP", "UPDATE") for broker in json.loads(statistics).get("brokers", {}).values())
+        numbers = json.loads(statistics)
+        connected = any(broker.get("state") in ("UP", "UPDATE") for broker in numbers.get("brokers", {}).values())
+        self.unread = sum(
+            _unread(partition) for topic in numbers.get("topics", {}).values() for partition in topic.get("partitions", {}).values()
+        )
         if connected != self.connected:
             logger.log(logging.INFO if connected else logging.ERROR, "Kafka is %s", "connected" if connected else "not reachable")
         self.connected = connected
+
+
+def _unread(partition: dict[str, Any]) -> int:
+    """From one partition in the statistics of librdkafka, where a negative offset means unknown."""
+    if partition.get("fetch_state") != "active" or partition.get("hi_offset", -1) < 0:
+        return 0  # read by another consumer of the group, or not known yet
+    read = next((partition[k] for k in ("app_offset", "committed_offset", "lo_offset") if partition.get(k, -1) >= 0), 0)
+    return max(0, partition["hi_offset"] - read)
 
 
 @dataclass

@@ -131,7 +131,7 @@ def _yaml(rel):
 
 def test_alertmanager_reads_url_from_file_and_routes_by_severity():
     cfg = _yaml("configs/observability/alertmanager.yml")
-    assert cfg["global"]["slack_api_url_file"].startswith("/etc/alertmanager/secrets/")
+    assert cfg["global"]["slack_api_url_file"].startswith("/etc/alertmanager-slack/")
     assert "slack_api_url" not in cfg["global"]
     names = {r["name"] for r in cfg["receivers"]}
     assert cfg["route"]["receiver"] in names

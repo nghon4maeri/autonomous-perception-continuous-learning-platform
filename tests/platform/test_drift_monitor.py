@@ -224,6 +224,45 @@ def test_silver_cache_fetches_each_object_once_and_reads_only_given_dts():
     assert len(cache.rows(["2026-12-20"])) == 20 and store.gets == 2  # only the new key
 
 
+def test_silver_cache_keeps_what_it_read_before_a_failure():
+    store = _CountingStore()
+    for name in "abc":
+        store.put(f"inference-logs/dt=2026-12-20/part-{name}.parquet", _parquet(_rows(name, 3)))
+    cache, get = dm.SilverCache(store), store.get
+    store.get = lambda k: get(k) if not k.endswith("c.parquet") else (_ for _ in ()).throw(OSError("away"))
+    with pytest.raises(OSError):
+        cache.rows(["2026-12-20"])
+    store.get = get
+    assert len(cache.rows(["2026-12-20"])) == 9 and store.gets == 3
+
+
+def test_an_id_sent_again_does_not_replace_the_first_row():
+    store, day = _CountingStore(), 86400.0
+    first, again = _rows("BASE", 5, t0=day), _rows("BASE", 5, t0=5 * day)
+    first["kafka_partition"], first["kafka_offset"] = 3, range(100, 105)
+    again["kafka_partition"], again["kafka_offset"] = 0, range(5)  # another partition, or a new Kafka
+    store.put("inference-logs/dt=1970-01-02/part-p003.parquet", _parquet(first))
+    store.put("inference-logs/dt=1970-01-06/part-p000.parquet", _parquet(again))
+    rows = dm.SilverCache(store).rows(["1970-01-02", "1970-01-06"])
+    assert len(rows) == 5 and rows["timestamp"].max() < 2 * day
+
+
+def test_random_request_ids_are_not_a_run_each():
+    import uuid
+
+    assert {dm.run_of(uuid.uuid4().hex) for _ in range(5)} | {dm.run_of(str(uuid.uuid4()))} == {"requests"}
+    assert dm.run_of("a;b/x") == dm.run_of("x" * 65 + "/1") == "requests"  # MLflow would refuse these names
+    assert (dm.run_of("stream-0a"), dm.run_of("p3-2026-ref/0001/cam2")) == ("stream", "p3-2026-ref")
+
+
+def test_a_client_cannot_add_rows_to_the_reference():
+    day = 86400.0
+    ref, forged = _rows("BASE", 50, t0=day), _rows("BASE", 30, seqs=("9999",), t0=5 * day)
+    w = dm.select_windows(pd.concat([ref, forged]), "BASE", window_rows=100, max_age_s=600, now=5 * day + 60, unpaired=True,
+                          reference_dt=["1970-01-02"])
+    assert len(w.reference) == 50 and len(w.current) == 30  # and they are watched like all others
+
+
 def test_utc_dts_cover_today_and_yesterday_in_utc():
     # 2026-12-20 00:30 UTC is 07:30 local (UTC+7); partitions are UTC dates
     assert dm.utc_dts(1797726600.0) == ["2026-12-19", "2026-12-20"]
@@ -406,7 +445,7 @@ def _args(**kw):
 
 
 class _BrokenCache:
-    def rows(self, dts):
+    def rows(self, dts, keep=None):
         raise OSError("s3 down")
 
 
@@ -414,7 +453,7 @@ class _FrameCache:
     def __init__(self, df):
         self.df = df
 
-    def rows(self, dts):
+    def rows(self, dts, keep=None):
         return self.df
 
 
@@ -839,3 +878,24 @@ def test_cli_unpaired_rejects_a_window_size_the_threshold_was_not_measured_at(ca
     with pytest.raises(SystemExit):
         dm._parse_args([*base, "--unpaired"])
     assert "--window-rows 1000" in capsys.readouterr().err
+
+
+def test_pictures_of_the_camera_stream_are_compared_and_count_as_one_run():
+    ref = _rows("BASE", 1100, brightness=100.0, t0=1000.0)
+    stream = _rows("CUR", 1100, brightness=30.0, t0=2000.0)
+    stream["request_id"] = [f"stream-{i:032x}" for i in range(len(stream))]
+    df = pd.concat([ref, stream], ignore_index=True)
+    ev = dm.evaluate(df, "BASE", window_rows=1000, now=3000, max_age_s=1000, unpaired=True)
+    assert ev.state == "drift" and ev.n_current == 1000 and ev.run_shares == {"stream": 1.0}
+    assert dm.evaluate(df, "BASE", window_rows=1000, now=3000, max_age_s=1000).n_current == 0  # no frames to pair
+
+
+def test_silver_cache_forgets_old_rows_but_not_the_reference():
+    store = _CountingStore()
+    a, b = _rows("BASE", 10, t0=1000.0), _rows("OLD", 10, t0=1000.0)
+    store.put("inference-logs/dt=2026-12-20/part-p000-a.parquet", _parquet(pd.concat([a, b], ignore_index=True)))
+    cache = dm.SilverCache(store)
+    df = cache.rows(["2026-12-20"], lambda f: (f["timestamp"] >= 5000) | f["request_id"].str.startswith("BASE/", na=False))
+    assert set(df["request_id"]) == set(a["request_id"])
+    assert sum(map(len, cache._frames.values())) == len(a)
+    assert len(cache.rows(["2026-12-20"], lambda f: f["timestamp"] >= 5000)) == 0

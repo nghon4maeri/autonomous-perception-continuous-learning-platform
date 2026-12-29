@@ -29,6 +29,8 @@ REPO_MLFLOW_DB = Path(__file__).resolve().parents[3] / "mlruns" / "mlflow.db"
 
 def _sqlite_db_path(uri: str) -> Path | None:
     """The file a sqlite SQLAlchemy URI opens (any driver/case/query string), else None."""
+    if not uri.strip().lower().startswith("sqlite"):  # a client of the server needs no SQLAlchemy
+        return None
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import ArgumentError
 

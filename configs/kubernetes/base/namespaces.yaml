@@ -1,7 +1,7 @@
 # APCL namespaces. Kafka brings its own (configs/kubernetes/streaming). SeaweedFS and MLflow still run on Docker Compose.
 #
-# Pod Security Admission: enforce `baseline` (blocks privileged/hostPath/hostNetwork pods),
-# warn + audit at `restricted` so drift towards the stricter profile is visible.
+# Pod Security Admission: `restricted` where every pod is ours, else enforce `baseline` (blocks privileged/hostPath/hostNetwork
+# pods) with warn + audit at `restricted`, so that what is missing can be seen.
 # The Istio ambient label (istio.io/dataplane-mode=ambient) is added in task 3.9 together
 # with the Istio install — not before, so namespaces stay valid without Istio.
 apiVersion: v1
@@ -20,7 +20,7 @@ metadata:
   name: apcl-monitoring
   labels:
     apcl.io/tier: monitoring
-    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
     pod-security.kubernetes.io/audit: restricted
 ---
