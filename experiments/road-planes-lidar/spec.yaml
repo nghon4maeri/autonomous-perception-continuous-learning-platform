@@ -22,4 +22,20 @@ experiment:
   limitations:
     - one seed each; the spread between seeds was not measured, so a small difference proves nothing
     - the baseline ran on another machine; the GPU type is the same, the number of CPU cores may differ
-  status: draft
+    - the training was interrupted at epoch 41 and went on from its checkpoint in a new Colab session
+  mlflow_run: 83b6787f5a654c0ca8a439aac73849dd
+  results:   # AP40 3D moderate on val, without -> with road planes
+    car: 75.46 -> 78.32
+    pedestrian: 40.22 -> 47.66
+    cyclist: 60.24 -> 58.70
+    mean: 58.64 -> 61.56
+  resampled_drives:   # difference with 95% interval, 300 draws of the 45 val drives; run cb199769edfe4e898f3c84efac44cbf4
+    car: "+2.9 [1.4, 4.1]"
+    pedestrian: "+7.4 [3.1, 9.5]"
+    cyclist: "-1.5 [-9.7, 4.6]"
+    mean: "+2.9 [-0.1, 5.2]"
+  conclusion: >-
+    The rule is not met: the mean rises by 2.9 points, but the cyclist falls by 1.5 and at most 1 was allowed. The present LiDAR model stays
+    and no run with 80 epochs follows. The loss of the cyclist is within what other drives would change, the gain of the pedestrian is not. The
+    intervals are probably too narrow (experiments/gate-interval-coverage) and say nothing about the spread between training seeds. A second seed with and without road planes would show how much of it is the seed.
+  status: complete
