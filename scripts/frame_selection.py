@@ -117,8 +117,8 @@ def describe(names: Sequence[str], keyframes: Mapping[str, kf.Keyframe]) -> dict
 
 
 def choose_people(keyframes: Mapping[str, Mapping[str, kf.Keyframe]], settings: Mapping) -> dict[str, list[str]]:
-    """Random pictures of the pool with a person of at least the given height."""
-    least, (seed,) = settings["people"]["min_height_px"], settings["seeds"]
+    """Random pictures of the pool with a person of at least the given height. The same ones for every seed of the training."""
+    least, seed = settings["people"]["min_height_px"], settings["seeds"][0]
     names = [n for n in pool_of(keyframes)
              if any(c == "Pedestrian" and y1 - y0 >= least for c, (_, y0, _, y1) in keyframes["train"][n].boxes)]
     return {"people": fs.pick_random(names, settings["budget"], seed)}

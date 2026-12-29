@@ -6,7 +6,7 @@
 experiment: apcl/track-a/bdd100k-people
 strategies: [people]
 budget: 10000
-seeds: [42]               # of the training and of the choice; more seeds only for the model that is kept
+seeds: [42, 43]           # of the training; the pictures are chosen with the first, so both learn from the same ones
 people:
   min_height_px: 60       # of the largest person in a picture of 1280 x 720
 
@@ -21,3 +21,4 @@ training:
 #   - mAP50 on the KITTI val split is at most one point below their mean
 # This rule only chooses a model. It does not measure what more people bring: the epochs and the size differ too.
 # The simulated scenarios and the latency limit are the business of the gate. No recording of the gate is used here.
+# Seed 43 was added on 2026-12-29 for yolo11s, the model that is kept, before its result: it must pass the same rule by itself.

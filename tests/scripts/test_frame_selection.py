@@ -82,9 +82,16 @@ def test_picks_outside_the_pool_are_refused(tmp_path, monkeypatch):
 
 
 def test_training_that_is_not_in_the_settings_is_refused(tmp_path):
-    for strategy, seed, model in (("people", 43, None), ("random", 42, None), ("people", 42, "yolo11x")):
+    for strategy, seed, model in (("people", 44, None), ("random", 42, None), ("people", 42, "yolo11x")):
         with pytest.raises(ValueError, match="more_people.yaml has no training"):
             sel.train(tmp_path, strategy, seed, "", tmp_path / "w", sel.PEOPLE, None, model)
+
+
+def test_a_second_training_seed_learns_from_the_same_people():
+    settings = yaml.safe_load(sel.PEOPLE.read_text()) | {"budget": 5}
+    keyframes = {"train": {f"{i}-1": _frame(("Pedestrian", (0.0, 10.0, 20.0, 90.0))) for i in range(40)}, "val": {}}
+    chosen = [sel.choose_people(keyframes, settings | {"seeds": seeds})["people"] for seeds in ([42], [42, 43], [43])]
+    assert chosen[0] == chosen[1] != chosen[2] and len(chosen[0]) == 5
 
 
 def test_people_are_chosen_by_their_height_and_not_from_val_recordings(tmp_path, monkeypatch, capsys):
