@@ -1,0 +1,37 @@
+# TLS of Kafka: its clients send passwords. An authority of our own signs the certificate; the install script copies the public
+# part (ca.crt) to the namespaces of the clients.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: self-signed, namespace: apcl-streaming}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: apcl-streaming-ca, namespace: apcl-streaming}
+spec:
+  isCA: true
+  commonName: apcl-streaming-ca
+  secretName: apcl-streaming-ca
+  duration: 87600h
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {name: self-signed, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: apcl-streaming-ca, namespace: apcl-streaming}
+spec:
+  ca: {secretName: apcl-streaming-ca}
+---
+# Kafka reads it when it starts: restart it once within the 30 days after a renewal.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: kafka, namespace: apcl-streaming}
+spec:
+  secretName: kafka-tls
+  duration: 8760h
+  renewBefore: 720h
+  dnsNames: [kafka.apcl-streaming.svc.cluster.local]
+  privateKey: {algorithm: ECDSA, size: 256, encoding: PKCS8}  # the only encoding that Kafka reads
+  additionalOutputFormats: [{type: CombinedPEM}]
+  issuerRef: {name: apcl-streaming-ca, kind: Issuer}

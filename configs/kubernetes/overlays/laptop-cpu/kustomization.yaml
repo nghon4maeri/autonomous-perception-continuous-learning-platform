@@ -1,10 +1,23 @@
-# The detector on the CPU, while the GPU has other work. Same service, address and rules as with the GPU, so its callers do not
-# change. First: python scripts/benchmark_isvc.py load-model --device cpu --onnx <file>. Back to the GPU: kubectl apply -k configs/kubernetes/serving
+# The whole path of a picture on this laptop, with the detector on the CPU while the GPU has other work: Kafka -> camera stream ->
+# KServe -> Kafka. Service, address and rules of the detector are the same as with the GPU, so its callers do not change.
+#   python scripts/benchmark_isvc.py load-model --device cpu --onnx <file>
+#   scripts/k8s_install_streaming.sh
+# The namespace is full. Before loading another model or a benchmark, and before going back to the GPU, stop the stream:
+#   kubectl -n apcl-serving scale deployment/apcl-camera-stream --replicas=0
+# Back to the GPU: also stop Kafka (kubectl -n apcl-streaming scale statefulset/kafka --replicas=0), which has no place in the
+# memory budget of laptop-s1; then apply overlays/laptop-s1 and serving
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+  - ../laptop-s1
   - ../../serving
+  - ../../streaming
 patches:
+  # The detector needs 1 GiB less than on the GPU, and Kafka takes it. Together as much as in laptop-s1.
+  - target: {kind: ResourceQuota, name: apcl-serving-quota}
+    patch: |
+      - {op: replace, path: /spec/hard/requests.memory, value: 1536Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1536Mi}
   - target: {kind: InferenceService, name: yolo11n}
     patch: |
       - {op: replace, path: /spec/predictor/model/storageUri, value: pvc://apcl-model-repo/triton-cpu}

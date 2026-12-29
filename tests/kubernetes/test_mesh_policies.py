@@ -96,7 +96,7 @@ def test_l7_policies_attach_to_a_service_through_target_refs():
                 assert ref["kind"] == "Service" and ref["group"] == "", name
 
 
-def test_only_gateway_and_loadgen_may_infer():
+def test_only_gateway_camera_stream_and_loadgen_may_infer():
     p = _policies()["apcl-serving/yolo11n-predictor-l7"]
     assert p["spec"]["action"] == "ALLOW"
     assert p["spec"]["targetRefs"] == [
@@ -105,6 +105,7 @@ def test_only_gateway_and_loadgen_may_infer():
     (rule,) = p["spec"]["rules"]
     assert _principals(rule) == {
         "cluster.local/ns/apcl-serving/sa/apcl-client-gateway",
+        "cluster.local/ns/apcl-serving/sa/apcl-camera-stream",
         "cluster.local/ns/apcl-serving/sa/apcl-isvc-loadgen",
     }
     allowed = {(m, path) for op in _operations(p) for m in op["methods"] for path in op["paths"]}
@@ -155,11 +156,11 @@ def test_policy_principals_name_existing_service_accounts():
     """Every apcl-* principal in a policy is a ServiceAccount defined in the repo."""
     defined = {
         f"cluster.local/ns/{sa['metadata']['namespace']}/sa/{sa['metadata']['name']}"
-        for root in (K8S / "serving", K8S / "monitoring")
+        for root in (K8S / "serving", K8S / "monitoring", K8S / "streaming")
         for sa in _kind(_overlay_docs(root), "ServiceAccount")
     }
     defined.add(WAYPOINT_PRINCIPAL)  # created by Istio for the Gateway
-    for name, p in _policies().items():
+    for name, p in _policies(_docs() + _overlay_docs(K8S / "streaming")).items():
         for rule in p["spec"].get("rules", []):
             for principal in _principals(rule):
                 if "/sa/apcl-" in principal:

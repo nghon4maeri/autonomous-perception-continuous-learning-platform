@@ -1,5 +1,4 @@
-# APCL namespaces. apcl-platform is NOT here: on the laptop the data plane
-# (Kafka, SeaweedFS, MLflow) runs on Docker Compose; only a future `cluster` overlay adds it.
+# APCL namespaces. Kafka brings its own (configs/kubernetes/streaming). SeaweedFS and MLflow still run on Docker Compose.
 #
 # Pod Security Admission: enforce `baseline` (blocks privileged/hostPath/hostNetwork pods),
 # warn + audit at `restricted` so drift towards the stricter profile is visible.

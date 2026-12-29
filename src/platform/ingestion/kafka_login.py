@@ -19,19 +19,21 @@ def password_name(role: str) -> str:
 def kafka_login(role: str, bootstrap_servers: str) -> dict[str, str]:
     """Client settings to log in as ``role``. Without its password this raises: there is no other user to fall back to.
 
-    The password is sent as it is, so to another machine only through TLS.
+    The password is sent as it is, so to another machine only through TLS. ``APCL_KAFKA_CA_FILE``: who signed the certificate of
+    Kafka, when it is no public authority.
     """
     name = password_name(role)
     password = os.getenv(name)
     if not password:
         raise RuntimeError(f"{name} is not set: run scripts/init_dev_env.py, then load .env (set -a; . ./.env; set +a).")
     hosts = {server.strip().rpartition("://")[2].rpartition(":")[0] for server in bootstrap_servers.split(",")}
+    local, authority = hosts <= _THIS_MACHINE, os.getenv("APCL_KAFKA_CA_FILE")
     return {
-        "security.protocol": "SASL_PLAINTEXT" if hosts <= _THIS_MACHINE else "SASL_SSL",
+        "security.protocol": "SASL_PLAINTEXT" if local else "SASL_SSL",
         "sasl.mechanism": "PLAIN",
         "sasl.username": role,
         "sasl.password": password,
-    }
+    } | ({"ssl.ca.location": authority} if authority and not local else {})
 
 
 def stop_if_refused(error: Any) -> None:

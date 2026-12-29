@@ -35,6 +35,13 @@ def test_password_goes_to_another_machine_only_through_tls(servers, protocol, mo
     assert (login["sasl.username"], login["sasl.password"]) == ("fusion", "secret")
 
 
+def test_own_authority_is_used_only_with_tls(monkeypatch):
+    monkeypatch.setenv("APCL_KAFKA_FUSION_PASSWORD", "secret")
+    monkeypatch.setenv("APCL_KAFKA_CA_FILE", "/run/ca.crt")
+    assert kafka_login("fusion", "kafka:9093")["ssl.ca.location"] == "/run/ca.crt"
+    assert "ssl.ca.location" not in kafka_login("fusion", "localhost:9092")
+
+
 @pytest.mark.parametrize("value", [None, ""])
 def test_no_password_is_an_error_that_names_the_variable(value, monkeypatch):
     monkeypatch.delenv("APCL_KAFKA_REPLAY_PASSWORD", raising=False)

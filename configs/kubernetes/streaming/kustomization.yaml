@@ -1,0 +1,13 @@
+# Kafka and the camera detector that reads from it. scripts/k8s_install_streaming.sh makes the passwords and the images.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - certificates.yaml
+  - kafka.yaml
+  - camera-stream.yaml
+  - authz.yaml

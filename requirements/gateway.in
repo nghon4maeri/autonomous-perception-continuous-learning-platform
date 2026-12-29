@@ -1,4 +1,5 @@
 # What the gateway image needs (configs/docker/gateway.Dockerfile). Versions come from ci-cpu.txt; `make lock-gateway`.
+boto3  # pictures of the camera detector
 confluent-kafka
 fastapi
 jsonschema

@@ -1,0 +1,40 @@
+# Who may connect to Kafka at all, and who may read the numbers of the camera stream. What a program may read and write there is set by its Kafka user (scripts/init_kafka_topics.py).
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: apcl-streaming}
+spec:
+  mtls: {mode: STRICT}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-nothing, namespace: apcl-streaming}
+spec: {}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: kafka-clients, namespace: apcl-streaming}
+spec:
+  selector:
+    matchLabels: {app: kafka}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/apcl-serving/sa/apcl-camera-stream
+      to:
+        - operation: {ports: ["9093"]}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-camera-stream, namespace: apcl-serving}
+spec:
+  selector:
+    matchLabels: {app: apcl-camera-stream}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["9106"]}

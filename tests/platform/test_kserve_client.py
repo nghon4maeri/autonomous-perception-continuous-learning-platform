@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pytest
 
+from src.perception.detection.remote import build_remote_predictor
 from src.platform.serving.kserve import KServeSession, ModelUnavailable
 from tests.helpers import FakeOnnxSession
 
@@ -74,7 +75,7 @@ def model():
 def test_the_same_boxes_as_from_a_local_session(model):
     from pathlib import Path
 
-    from scripts.serve_gateway import build_predictor, build_remote_predictor
+    from scripts.serve_gateway import build_predictor
 
     picture = np.random.default_rng(0).integers(0, 255, (375, 1242, 3), dtype=np.uint8)
     local, publisher = build_predictor(Path("fake.onnx"))

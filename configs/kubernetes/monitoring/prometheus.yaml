@@ -1,4 +1,4 @@
-# Minimal Prometheus for the S1 slice (task 3.8): scrapes Triton metrics (:8002) of KServe
+# Minimal Prometheus for the S1 slice (task 3.8): scrapes the camera stream, and Triton metrics (:8002) of KServe
 # predictor pods in apcl-serving, so KEDA can scale on req/s. Namespaced RBAC only — the SA in
 # apcl-monitoring gets get/list/watch on pods in apcl-serving through a Role + RoleBinding
 # (kubernetes_sd restricted to that namespace, so no ClusterRole is needed).
@@ -71,6 +71,17 @@ data:
             target_label: pod
           - source_labels: [__meta_kubernetes_pod_label_serving_kserve_io_inferenceservice]
             target_label: inferenceservice
+      - job_name: camera-stream
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [apcl-serving]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+            regex: apcl-camera-stream;metrics
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
 ---
 apiVersion: apps/v1
 kind: Deployment

@@ -1,4 +1,5 @@
-# Serving gateway (scripts/serve_gateway.py) with ONNX Runtime on the CPU.
+# Serving gateway (scripts/serve_gateway.py) with ONNX Runtime on the CPU, and the camera detector on Kafka
+# (scripts/run_camera_detector.py), which shares nearly all of it.
 # The image is public, so it holds code and libraries only. Mount the model and the token when it runs:
 #   docker run --rm --read-only -p 127.0.0.1:8080:8080 -v <folder with best.onnx>:/model:ro -v <token file>:/run/token:ro \
 #     -e APCL_GATEWAY_TOKEN_FILE=/run/token <image> --onnx /model/best.onnx
@@ -32,7 +33,7 @@ WORKDIR /app
 COPY src/ src/
 COPY datasets/ datasets/
 COPY schemas/kafka/ schemas/kafka/
-COPY scripts/serve_gateway.py scripts/
+COPY scripts/serve_gateway.py scripts/run_camera_detector.py scripts/
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ARG GIT_COMMIT

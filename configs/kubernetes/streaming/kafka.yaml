@@ -1,0 +1,106 @@
+# One Kafka broker (KRaft) with the users and rights of configs/docker/kafka-compose.yml. Listeners:
+#   CLIENTS 9093     pods, with TLS and login
+#   LOCAL 9092       only inside the pod, with login. `kubectl port-forward` ends there, so programs on this machine use
+#                    localhost:9092 as with Docker: kubectl -n apcl-streaming port-forward kafka-0 9092
+#   CONTROLLER 9094  only inside the pod
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kafka, namespace: apcl-streaming}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka, namespace: apcl-streaming}
+spec:
+  selector: {app: kafka}
+  ports:
+    - {name: tls-kafka, port: 9093, targetPort: clients}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: kafka, namespace: apcl-streaming}
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels: {app: kafka}
+  template:
+    metadata:
+      labels: {app: kafka}
+    spec:
+      serviceAccountName: kafka
+      automountServiceAccountToken: false
+      enableServiceLinks: false  # otherwise the image takes KAFKA_PORT, the address of the Service, for a setting
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: kafka
+          image: confluentinc/cp-kafka:7.7.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: KAFKA_NODE_ID, value: "1"}
+            - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+            - {name: KAFKA_LISTENERS, value: "CLIENTS://0.0.0.0:9093,LOCAL://127.0.0.1:9092,CONTROLLER://127.0.0.1:9094"}
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: "CLIENTS://kafka.apcl-streaming.svc.cluster.local:9093,LOCAL://localhost:9092"
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "CLIENTS:SASL_SSL,LOCAL:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT"
+            - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9094"}
+            - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER}
+            - {name: KAFKA_INTER_BROKER_LISTENER_NAME, value: LOCAL}
+            - {name: KAFKA_SASL_ENABLED_MECHANISMS, value: PLAIN}
+            - {name: KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL, value: PLAIN}
+            - {name: KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL, value: PLAIN}
+            - {name: KAFKA_LISTENER_NAME_CLIENTS_SSL_KEYSTORE_TYPE, value: PEM}
+            - {name: KAFKA_LISTENER_NAME_CLIENTS_SSL_KEYSTORE_LOCATION, value: /run/tls/tls-combined.pem}
+            - name: KAFKA_LISTENER_NAME_CLIENTS_PLAIN_SASL_JAAS_CONFIG
+              valueFrom: &users {secretKeyRef: {name: kafka-users, key: jaas}}
+            - {name: KAFKA_LISTENER_NAME_LOCAL_PLAIN_SASL_JAAS_CONFIG, valueFrom: *users}
+            - {name: KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG, valueFrom: *users}
+            - {name: KAFKA_AUTHORIZER_CLASS_NAME, value: org.apache.kafka.metadata.authorizer.StandardAuthorizer}
+            - {name: KAFKA_SUPER_USERS, value: "User:admin"}
+            - {name: KAFKA_OPTS, value: "-Djava.awt.headless=true"}  # the image does not start with a login and without this variable
+            - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
+            - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            - {name: KAFKA_LOG_RETENTION_HOURS, value: "24"}
+            - {name: KAFKA_LOG_SEGMENT_BYTES, value: "134217728"}
+            - {name: CLUSTER_ID, value: MkU3OEVBNTcwNTJENDM2Qg}
+            - {name: KAFKA_HEAP_OPTS, value: "-Xmx448m -Xms256m"}
+          ports:
+            - {name: clients, containerPort: 9093}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 200m, memory: 1Gi}
+            limits: {cpu: "1", memory: 1Gi}
+          startupProbe:
+            tcpSocket: {port: clients}
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            tcpSocket: {port: clients}
+          livenessProbe:
+            tcpSocket: {port: clients}
+            periodSeconds: 30
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/kafka/data}
+            - {name: tls, mountPath: /run/tls, readOnly: true}
+      volumes:
+        - name: tls
+          secret:
+            secretName: kafka-tls
+            defaultMode: 0440
+            items: [{key: tls-combined.pem, path: tls-combined.pem}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 2Gi}}

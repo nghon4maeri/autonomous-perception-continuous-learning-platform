@@ -1,0 +1,75 @@
+# Pictures announced on Kafka -> model on KServe -> results and logs on Kafka (scripts/run_camera_detector.py).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-camera-stream, namespace: apcl-serving}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-camera-stream, namespace: apcl-serving}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # the quota has no room for a second one
+  selector:
+    matchLabels: {app: apcl-camera-stream}
+  template:
+    metadata:
+      labels: {app: apcl-camera-stream}
+    spec:
+      serviceAccountName: apcl-camera-stream
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: camera-stream
+          image: apcl/gateway:local
+          imagePullPolicy: Never
+          command: [/usr/local/bin/python3.12, scripts/run_camera_detector.py]
+          args:
+            - --isvc-url=http://yolo11n-predictor.apcl-serving.svc.cluster.local/v2/models/yolo11n/infer
+            - --model=yolo11n
+            - --model-version=9eac38897eb6403390919510cb7e970b
+            - --bootstrap=kafka.apcl-streaming.svc.cluster.local:9093
+            - --metrics-port=9106
+            - --metrics-address=0.0.0.0
+          env:
+            - {name: MINIO_ENDPOINT, value: "http://host.minikube.internal:9000"}  # the object store is still outside the cluster
+            - {name: APCL_KAFKA_CA_FILE, value: /run/kafka/ca.crt}
+          envFrom:
+            - secretRef: {name: apcl-camera-stream}
+          ports:
+            - {name: metrics, containerPort: 9106}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          # Whether its loop has lately read from a reachable Kafka. /metrics itself also answers when the loop hangs.
+          readinessProbe:
+            exec:
+              command: &contact
+                - /usr/local/bin/python3.12
+                - -c
+                - |
+                  import sys, time, urllib.request
+                  text = urllib.request.urlopen("http://127.0.0.1:9106/metrics", timeout=3).read().decode()
+                  contact = next(x for x in text.splitlines() if x.startswith("apcl_camera_kafka_contact_timestamp_seconds "))
+                  sys.exit(time.time() - float(contact.split()[1]) > 30)
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: *contact}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 10  # 5 minutes: a new start does not help while Kafka is away
+          volumeMounts:
+            - {name: kafka-ca, mountPath: /run/kafka, readOnly: true}
+      volumes:
+        - name: kafka-ca
+          configMap: {name: apcl-kafka-ca}

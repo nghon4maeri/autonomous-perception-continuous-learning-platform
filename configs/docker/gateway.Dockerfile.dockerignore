@@ -8,6 +8,7 @@
 !src/perception/detection/__init__.py
 !src/perception/detection/data_adapter.py
 !src/perception/detection/inference_publisher.py
+!src/perception/detection/remote.py
 !src/platform/*.py
 !src/platform/ingestion/*.py
 !src/platform/observability/*.py
@@ -15,4 +16,6 @@
 !datasets/adapters/*.py
 !datasets/adapters/kitti/*.py
 !schemas/kafka/*.json
+!src/platform/storage/*.py
 !scripts/serve_gateway.py
+!scripts/run_camera_detector.py

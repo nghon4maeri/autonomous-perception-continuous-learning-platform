@@ -13,7 +13,7 @@ DOCKER = REPO / "configs" / "docker"
 _LOADED = """
 import json, sys
 sys.path.insert(0, ".")
-import scripts.serve_gateway, cv2, onnxruntime, websockets
+import scripts.serve_gateway, scripts.run_camera_detector, cv2, onnxruntime, websockets
 print(json.dumps({m: getattr(sys.modules[m], "__file__", None) for m in sys.modules}))
 """
 
@@ -48,7 +48,7 @@ def test_every_module_of_the_gateway_is_in_the_image(loaded):
     own = {str(Path(f).resolve().relative_to(REPO)) for f in loaded.values() if f and Path(f).resolve().is_relative_to(REPO)}
     assert "src/platform/serving/gateway.py" in own
     assert [f for f in own if not _enters(f)] == []
-    assert not _enters("src/fusion/live.py")
+    assert "scripts/run_camera_detector.py" in own and not _enters("src/fusion/live.py")
 
 
 def test_allow_list_names_code_and_schemas_only():

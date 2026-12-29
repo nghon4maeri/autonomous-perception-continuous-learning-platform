@@ -3,7 +3,7 @@
 # so the source principal at the waypoint is the real client SA. With KServe Serverless it would be
 # the activator's SA and "only the gateway" would need the knative-serving principal added.
 #
-# 1) L7, attached to the predictor Service (enforced by the waypoint): allow only the gateway and
+# 1) L7, attached to the predictor Service (enforced by the waypoint): allow only the gateway, the camera stream and
 #    the benchmark loadgen identities, only inference + read-only health/metadata calls.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
@@ -19,6 +19,7 @@ spec:
         - source:
             principals:
               - cluster.local/ns/apcl-serving/sa/apcl-client-gateway
+              - cluster.local/ns/apcl-serving/sa/apcl-camera-stream
               - cluster.local/ns/apcl-serving/sa/apcl-isvc-loadgen
       to:
         - operation:

@@ -31,12 +31,12 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.perception.detection.inference_publisher import InferencePublisher  # noqa: E402
+from src.perception.detection.remote import build_remote_predictor  # noqa: E402
 from src.platform.ingestion.kafka_login import password_name  # noqa: E402
 from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
 from src.platform.observability.metrics import InferenceMetrics  # noqa: E402
 from src.platform.serving.auth import RateLimiter, load_token  # noqa: E402
 from src.platform.serving.gateway import MAX_IMAGE_BYTES, LogQueue, create_app  # noqa: E402
-from src.platform.serving.kserve import KServeSession  # noqa: E402
 
 logger = logging.getLogger("serve_gateway")
 
@@ -57,17 +57,6 @@ def build_predictor(onnx: Path, imgsz: int = 640, conf: float | None = None, thr
         return publisher.infer(None, img)  # infer() does not use the frame
 
     return predict, publisher
-
-
-def build_remote_predictor(url: str, imgsz: int = 640):
-    """``(predict(img_bgr) -> list[Detection], session)`` with the model on KServe. Threads may share it."""
-    session = KServeSession(url)
-    publisher = InferencePublisher(onnx_path=url, producer=_NoPublish(), imgsz=imgsz, session=session)
-
-    def predict(img):
-        return publisher.infer(None, img)
-
-    return predict, session
 
 
 class _NoKafka:

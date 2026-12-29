@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from scripts.serve_gateway import build_remote_predictor  # noqa: E402
+from src.perception.detection.remote import build_remote_predictor  # noqa: E402
 from src.platform.ingestion.kafka_consumer import SensorConsumer  # noqa: E402
 from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
 from src.platform.serving.camera_stream import INPUT, CameraService, read_from  # noqa: E402

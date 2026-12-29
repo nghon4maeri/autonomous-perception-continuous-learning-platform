@@ -17,6 +17,7 @@ on:
       - datasets/adapters/**
       - schemas/kafka/**
       - scripts/serve_gateway.py
+      - scripts/run_camera_detector.py
       - scripts/run_live_fusion.py
       - .github/workflows/images.yml
   pull_request:
