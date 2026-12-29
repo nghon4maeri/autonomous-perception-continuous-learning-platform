@@ -83,6 +83,8 @@ NUMPY_ALIASES = {
 }
 _ALIAS = re.compile(r"\bnp\.(int|float|bool)\b")
 
+SEED = 666  # what train.py --fix_random_seed uses, once for the network and once for the data loader
+
 # Written into the clone instead of its setup.py, which builds eight extensions.
 BUILD_OPS = """\
 from setuptools import setup
@@ -131,3 +133,12 @@ def apply(root: Path) -> None:
         (root / name).write_text(content)
     (root / "pcdet" / "version.py").write_text('__version__ = "0.6.0"\n')
     (root / "build_ops.py").write_text(BUILD_OPS)
+
+
+def set_seed(root: Path, seed: int) -> None:
+    """The seed of train.py --fix_random_seed, which has no option for it."""
+    train = root / "tools" / "train.py"
+    text, found = re.subn(rf"\b{SEED}\b", str(seed), train.read_text())
+    if found != 2:
+        raise PatchError(f"tools/train.py: the seed {SEED} occurs {found} times, not 2")
+    train.write_text(text)

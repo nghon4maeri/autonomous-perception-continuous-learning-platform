@@ -43,10 +43,19 @@ def test_new_files_are_valid_python():
         compile(content, "<patch>", "exec")
 
 
+def test_seed_is_not_changed_in_an_unknown_train_script(clone):
+    (clone / "tools").mkdir()
+    (clone / "tools/train.py").write_text("seed = 666\n")
+    with pytest.raises(patches.PatchError, match="occurs 1 times"):
+        patches.set_seed(clone, 667)
+    assert (clone / "tools/train.py").read_text() == "seed = 666\n"
+
+
 @pytest.mark.skipif(not os.getenv("APCL_OPENPCDET"), reason="APCL_OPENPCDET: no clone of the pinned OpenPCDet")
 def test_the_pinned_commit_takes_the_patches(tmp_path):
     root = tmp_path / "OpenPCDet"
     shutil.copytree(Path(os.environ["APCL_OPENPCDET"]), root)
     patches.apply(root)
-    for name in {*patches.REPLACED, *patches.EDITS, *patches.NUMPY_ALIASES}:
+    patches.set_seed(root, 667)
+    for name in {*patches.REPLACED, *patches.EDITS, *patches.NUMPY_ALIASES, "tools/train.py"}:
         compile((root / name).read_text(), name, "exec")

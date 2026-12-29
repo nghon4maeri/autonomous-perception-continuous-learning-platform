@@ -182,7 +182,8 @@ def score(weights: Path, dataset_yaml: Path, imgsz: int, work: Path) -> tuple[di
     model, recorder = YOLO(str(weights)), ValStatsRecorder()
     model.add_callback("on_val_batch_end", recorder)
     with _ultralytics_mlflow_off():
-        results = model.val(data=str(dataset_yaml), imgsz=imgsz, batch=32, workers=4, plots=False, verbose=False, device=0,
+        batch = max(1, 32 * 640**2 // imgsz**2)  # as many pixels at once as 32 pictures at 640
+        results = model.val(data=str(dataset_yaml), imgsz=imgsz, batch=batch, workers=4, plots=False, verbose=False, device=0,
                             project=str(work), name="val", exist_ok=True, **VAL)
     metrics = {k: v for k, v in YOLOTrainer._extract_metrics(results).items() if k in ("mAP50", "mAP50_95")}
     return metrics | {f"AP50_{results.names[int(c)]}": float(a) for c, a in zip(results.box.ap_class_index, results.box.ap50, strict=True)}, recorder
@@ -218,7 +219,7 @@ def train(inputs: Path, strategy: str, seed: int, weights_dir: str, work: Path, 
     result = YOLOTrainer(model_name=model, profile=PROFILE).train(
         dataset_yaml=dataset_yaml, **trial, run_name=f"{strategy}-{model}-seed{seed}", split_hash=train_hash,
         val_split_hash=val_hash, config_path=REPO_ROOT / "configs" / "detection" / f"{model}_kitti.yaml", seed=seed, project_dir=work / "runs", weights=resolve_weights(model, weights_dir),
-        extra_params={"epochs": epochs or todo["epochs"], "imgsz": todo["imgsz"]},
+        extra_params={"epochs": epochs or todo["epochs"], "imgsz": todo["imgsz"], **({"batch": todo["batch"]} if "batch" in todo else {})},
         tags={"step": "train", "strategy": strategy, "added_dataset": "bdd100k"},
         data_params={"strategy": strategy, "picks_sha256": sha256(picks_file), "selection_config_hash": hash_config_file(settings_file),
                      "bdd100k_labels_sha256": sha256((inputs / LABELS).read_bytes()), "train_labels_sha256": labels_sha256(yolo, "train"),

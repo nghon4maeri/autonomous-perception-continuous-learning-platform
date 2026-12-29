@@ -43,6 +43,9 @@ def test_compiler_of_cuda_home_comes_before_the_one_on_the_path(monkeypatch, tmp
     assert det3d.check_toolkit() == "12.4" and asked == [f"{tmp_path}/bin"]
 
 
+TRAIN = "set_random_seed(666 + cfg.LOCAL_RANK)\nseed=666 if args.fix_random_seed else None\n"
+
+
 def _upstream(root):
     """The files of OpenPCDet that the script reads or replaces."""
     (root / "data/kitti/ImageSets").mkdir(parents=True)
@@ -53,6 +56,7 @@ def _upstream(root):
         "DATA_CONFIG": {"DATA_AUGMENTOR": {"AUG_CONFIG_LIST": [{"NAME": "gt_sampling", "USE_ROAD_PLANE": True}]}},
         "OPTIMIZATION": {"BATCH_SIZE_PER_GPU": 4, "NUM_EPOCHS": 80},
     }))  # fmt: skip
+    (root / "tools/train.py").write_text(TRAIN)
 
 
 def test_openpcdet_gets_our_lists_and_no_road_planes(tmp_path):
@@ -224,6 +228,19 @@ def test_lost_training_goes_on_from_its_last_good_checkpoint(tmp_path, monkeypat
     assert [r.data.tags.get("resumed_from_epoch") for r in runs] == ["9", None]
     with pytest.raises(ValueError, match="other settings"):
         det3d.main(["--epochs", "13", "--work-dir", str(tmp_path / "third")])
+
+
+def test_seed_reaches_the_training_and_its_record(tmp_path, monkeypatch):
+    monkeypatch.setenv(cp.ENV, str(tmp_path / "keep"))
+    _prepare(tmp_path, monkeypatch)
+    det3d.main(["--work-dir", str(tmp_path / "work"), "--seed", "1666"])
+    train = (tmp_path / "work/OpenPCDet/tools/train.py").read_text()
+    assert train == TRAIN.replace("666", "1666")
+    client = mlflow.tracking.MlflowClient(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    (found,) = client.search_runs([client.get_experiment_by_name(det3d.EXPERIMENT).experiment_id])
+    assert found.data.params["seed"] == "1666" and found.info.run_name.endswith("-seed1666")
+    with pytest.raises(ValueError, match="other settings"):  # the checkpoint of another seed is not continued
+        det3d.main(["--work-dir", str(tmp_path / "other")])
 
 
 def test_checkpoint_that_is_still_written_is_not_kept(tmp_path):

@@ -1,0 +1,28 @@
+# Written before the training. Follows experiments/wide-camera-input.
+experiment:
+  name: wide-camera-training
+  hypothesis: >-
+    Shown at 1280, the network trained at 640 finds more small persons but loses persons over 32 px on BDD100K. Trained at 1280 it
+    keeps the gain without the loss, because it has learned from objects of that size.
+  dataset: kitti, bdd100k
+  split: "train: KITTI object train (3DOP list) and 10000 BDD100K train pictures with people, the same as run 70107d25; val: KITTI object val (3769) and BDD100K val (10000)"
+  split_hash: {train: ea97296b1abe521e, val: 5adb268546dcedbe}
+  baseline: >-
+    yolo11s trained at 640 with the same seed (seed 42: 70107d25bef74e03abbaf2daeb320eff), measured at 640 and at 1280 as in
+    experiments/wide-camera-input
+  change: input size 1280 and batch 8 instead of 640 and 16; the same pictures, epochs, COCO weights and settings
+  metrics:
+    - recall of labelled persons by height at the 640 input (confidence 0.25, IoU 0.5), as in experiments/wide-camera-input
+    - mAP50 on both val sets
+  decide_before_looking: >-
+    Keep it if on both datasets, for each seed: recall of persons of 12 to 32 px at least 5 points above the baseline shown at 1280, mAP50
+    at most 1 point below the better of the two baseline sizes, and recall of persons of 32 to 100 px and of those over 100 px, each group by itself, at most 1 point below the
+    baseline at 640. The measured values decide, not their intervals.
+    p99 at 384x1280 is within 20 ms already. Seed 43 is trained only if seed 42 passes. The CARLA scenarios run once at the end and choose nothing.
+  seed: 42, then 43
+  hardware: Colab T4
+  config_path: configs/training/more_people_wide.yaml
+  mlflow_experiment: apcl/track-a/bdd100k-people-wide
+  limitations:
+    - the batch differs as well as the size, so the size alone is not isolated; Ultralytics halves the batch by itself if the memory runs out in the first epoch
+  status: draft

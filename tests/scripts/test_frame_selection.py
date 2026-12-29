@@ -2,7 +2,9 @@
 
 import gzip
 import json
+import sys
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -112,6 +114,31 @@ def test_models_of_an_experiment_differ_only_in_size():
     configs = [yaml.safe_load((sel.REPO_ROOT / f"configs/detection/{m}_kitti.yaml").read_text())
                for m in yaml.safe_load(sel.PEOPLE.read_text())["training"]["models"]]
     assert [c.pop("model") for c in configs] == ["yolo11n", "yolo11s"] and configs[0] == configs[1]
+
+
+def test_the_wide_training_differs_from_the_other_only_in_size_and_batch():
+    narrow = yaml.safe_load(sel.PEOPLE.read_text())
+    wide = yaml.safe_load(sel.PEOPLE.with_name("more_people_wide.yaml").read_text())
+    assert (wide["training"].pop("imgsz"), wide["training"].pop("batch")) == (1280, 8) and narrow["training"].pop("imgsz") == 640
+    assert wide["training"].pop("models") == ["yolo11s"] and narrow["training"].pop("models")
+    assert wide.pop("experiment") != narrow.pop("experiment") and wide == narrow
+
+
+@pytest.mark.parametrize(("imgsz", "batch"), [(640, 32), (1280, 8)])
+def test_larger_pictures_are_scored_in_smaller_batches(tmp_path, monkeypatch, imgsz, batch):
+    seen = {}
+
+    class Model:
+        def __init__(self, weights): ...
+        def add_callback(self, *a): ...
+        def val(self, **k):
+            seen.update(k)
+            return SimpleNamespace(names={0: "Car"}, box=SimpleNamespace(ap_class_index=[0], ap50=[0.5]))
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=Model))
+    monkeypatch.setattr(sel.YOLOTrainer, "_extract_metrics", staticmethod(lambda r: {"mAP50": 0.5}))
+    sel.score(tmp_path / "w.pt", tmp_path / "d.yaml", imgsz, tmp_path)
+    assert (seen["imgsz"], seen["batch"]) == (imgsz, batch)
 
 
 def test_training_that_skipped_pictures_is_not_a_result(tmp_path):

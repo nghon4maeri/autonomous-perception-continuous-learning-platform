@@ -1,0 +1,25 @@
+# Written before the trainings. Follows experiments/road-planes-lidar, where the cyclist fell by 1.5 points with one seed.
+experiment:
+  name: road-planes-second-seed
+  hypothesis: Road planes in the box sampling help the pedestrian with any training seed; the loss of the cyclist is mostly the seed.
+  dataset: kitti
+  split: official 3DOP train (3712 scans) and val (3769 scans)
+  split_hash: {train: ea97296b1abe521e, val: 5adb268546dcedbe}
+  runs:
+    seed_666: {without: 0abf91d28b52404191becc53679daf9d, with: 83b6787f5a654c0ca8a439aac73849dd}
+    seed_1666: {without: to be trained, with: to be trained}
+  change: only the training seed; x, y, z only, 60 epochs, code of OpenPCDet and point clouds as before
+  metrics:
+    - AP40 3D moderate per class, official KITTI evaluation of OpenPCDet
+  decide_before_looking: >-
+    Averaged over the two seeds, road planes are kept if the mean of the three classes rises by at least 1 point, no class falls by more than
+    1, and the pedestrian rises with each seed. Then a run with 80 epochs is worth its time. Otherwise the present model stays.
+  seed: 1666
+  hardware: Colab T4
+  mlflow_experiment: apcl/track-a/kitti-detection3d
+  limitations:
+    - the results of seed 666 were known when this rule was written; only seed 1666 is new evidence
+    - 1666 and not 667, because OpenPCDet gives data loader worker i the seed + i, and neighbouring seeds would share most of them
+    - two seeds show the size of the spread only roughly
+    - seed 666 without road planes ran on Kaggle, the other three on Colab
+  status: draft

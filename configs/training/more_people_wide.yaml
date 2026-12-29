@@ -1,0 +1,16 @@
+# more_people.yaml at the input size of 1280: the same pictures with people, for persons that are small in the picture.
+# The rule that decides about the result is in experiments/wide-camera-training/spec.yaml.
+experiment: apcl/track-a/bdd100k-people-wide
+strategies: [people]
+budget: 10000
+seeds: [42, 43]           # of the training; 43 only if 42 passes
+people:
+  min_height_px: 60       # the choice is the one of more_people.yaml, taken over as picks.json
+
+training:
+  models: [yolo11s]
+  epochs: 40
+  imgsz: 1280
+  batch: 8                # 16 at 640; four times the pixels do not fit the 15 GB of a T4. Ultralytics still adds up the
+                          # gradients of 64 pictures before a step
+  weights: last           # no val picture chooses the epoch

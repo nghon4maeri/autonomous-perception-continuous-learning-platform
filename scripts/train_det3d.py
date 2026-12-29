@@ -57,7 +57,6 @@ EXPERIMENT, SMOKE_EXPERIMENT = "apcl/track-a/kitti-detection3d", "apcl/track-a/s
 CLASSES = ("Car", "Pedestrian", "Cyclist")
 MODEL_YAML = "cfgs/kitti_models/pointpillar.yaml"  # below tools/ of OpenPCDet, as the paths in it
 CONFIG_YAML = "cfgs/kitti_models/pointpillar_apcl.yaml"
-SEED = 666  # what train.py --fix_random_seed uses
 LOOK_S = 60  # between two looks for a new checkpoint
 SMOKE_FRAMES = 64  # of each list; the first 64 of train hold all three classes, which the box sampling needs
 PROTOCOL = "KITTI AP at 40 recall positions, 3D and BEV, easy/moderate/hard, official 3DOP val; OpenPCDet kitti_object_eval_python"
@@ -286,6 +285,7 @@ def train(args: argparse.Namespace) -> str:
     root, tools = work / "OpenPCDet", work / "OpenPCDet" / "tools"
     clone(root)
     openpcdet.apply(root)
+    openpcdet.set_seed(root, args.seed)
     build_s = run(["build_ops.py", "build_ext", "--inplace"], root, root)
     run(["-c", CHECK_OVERLAP], root, root)
     lay_out(root, kitti, lists, planes)
@@ -300,18 +300,18 @@ def train(args: argparse.Namespace) -> str:
     output = root / "output" / "kitti_models" / Path(CONFIG_YAML).stem / "apcl"
     checkpoints = Checkpoints.from_env(key_of({
         "openpcdet": openpcdet.COMMIT, "config": hash_config_file(config), "epochs": epochs, "batch": batch, "lists": lists,
-        "planes": planes_sha256, "scans": os.getenv("APCL_VELODYNE_MANIFEST_SHA256"),
+        "planes": planes_sha256, "seed": args.seed, "scans": os.getenv("APCL_VELODYNE_MANIFEST_SHA256"),
     }))
     resumed = checkpoints.restore(output / "ckpt") if checkpoints else 0
     if resumed:
         print(f"going on after epoch {resumed}", flush=True)
-    name = "pointpillar" + ("-no-intensity" if args.no_intensity else "") + ("-road-planes" if planes else "") + f"-seed{SEED}" + ("-smoke" if smoke else "")
+    name = "pointpillar" + ("-no-intensity" if args.no_intensity else "") + ("-road-planes" if planes else "") + f"-seed{args.seed}" + ("-smoke" if smoke else "")
     with start_apcl_run(
         SMOKE_EXPERIMENT if smoke else EXPERIMENT, name, track="A",
         dataset="kitti", split="train", source="fixture" if smoke else "real",
         tags={"resumed_from_epoch": str(resumed)} if resumed else None,
     ) as active:  # fmt: skip
-        log_required_params(split_hash=adapters["train"].compute_split_hash(), seed=SEED, dataset_id="kitti",
+        log_required_params(split_hash=adapters["train"].compute_split_hash(), seed=args.seed, dataset_id="kitti",
                             profile="local-gpu", model_config_hash=hash_config_file(config))  # fmt: skip
         mlflow.log_params({
             "val_split_hash": adapters["val"].compute_split_hash(), "model": "pointpillar", "epochs": epochs,
@@ -357,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="only x, y, z: a simulated intensity says nothing about the real one, and a model relies on it")
     ap.add_argument("--road-planes", type=Path, default=None, metavar="ZIP",
                     help="train_planes.zip, linked in docs/GETTING_STARTED.md of OpenPCDet: sampled boxes are put on the road")
+    ap.add_argument("--seed", type=int, default=openpcdet.SEED)
     ap.add_argument("--batch-size", type=int, default=None, help="default: the config file")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--max-hours", type=float, default=9.5, help="stop the training then and keep its last checkpoint")
