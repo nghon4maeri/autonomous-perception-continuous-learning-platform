@@ -1,0 +1,47 @@
+experiment:
+  name: gate-interval-coverage
+  hypothesis: >-
+    The 95% interval of the promotion gate contains the true gain in fewer than 95% of the cases: it resamples 45 drives of very
+    different size, and with few clusters such an interval is known to be too narrow (arXiv 2606.26422, text classification).
+  dataset: kitti
+  split: object val (3DOP list, 3769 pictures, 45 raw drives)
+  split_hash: 5adb268546dcedbe
+  method: >-
+    The 45 drives stand for the world, so the gain on all of them is the true gain. 1000 val splits of 45 drives are drawn from them
+    with replacement, and each gets the interval of the gate (500 resamples of its drives where the gate takes 1000, percentiles 2.5 and 97.5, seeds 42 and 43
+    averaged). Counted: how often the interval contains the true gain, and how often its lower end lies above the true gain. The
+    second is the error of the gate that matters: with no gain at all it would let the candidate pass.
+  comparisons:   # trainings of yolo11n, seeds 42 and 43 each, results on KITTI val
+    instability: {baseline: [4fd034bb, 65ed7304], candidate: [dfdfa571, 65fcdf03]}
+    novelty: {baseline: [4fd034bb, 65ed7304], candidate: [d3ef9b07, f485d965]}
+    more_data: {baseline: [db098579, 1409c95f], candidate: [4fd034bb, 65ed7304]}   # KITTI only, then with random BDD100K pictures
+  alternative: resample the drives, then the pictures inside each drawn drive
+  decide_before_looking: >-
+    Keep the present interval if it contains the true gain in at least 93% of the splits in every comparison. Otherwise take the
+    alternative if it reaches 93% in every comparison; if neither does, report it and look for another one.
+  seed: 0 (resampling only)
+  hardware: "CPU only, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-c/gate-interval-coverage
+  first_result:   # share of 1000 splits; instability, novelty, more_data
+    present_interval: {contains_true_gain: [0.915, 0.867, 0.820], lower_end_above_true_gain: [0.077, 0.120, 0.009]}
+    alternative: {contains_true_gain: [0.946, 0.907, 0.857], lower_end_above_true_gain: [0.054, 0.085, 0.008]}
+  second_study:   # written after the first result and before it was run
+    method: >-
+      Leave one drive out at a time, take the standard error of the gain from the spread of these values (jackknife over drives), and
+      use gain +- t * standard error. Two versions of the degrees of freedom of t: number of drives - 1, and effective number of drives - 1,
+      where effective = (sum of n)^2 / (sum of n^2) with n pictures per drive, because one drive holds 577 of the 3769 pictures.
+    rule: >-
+      Same splits and comparisons. Take the narrower version that contains the true gain in at least 93% of the splits in every comparison and
+      whose lower end lies above it in at most 5%. If neither does, the gate keeps its interval and the report states how often it is wrong.
+  second_result:
+    drives_minus_1: {contains_true_gain: [0.912, 0.846, 0.764], lower_end_above_true_gain: [0.069, 0.128, 0.035]}
+    effective_drives_minus_1: {contains_true_gain: [0.925, 0.869, 0.793], lower_end_above_true_gain: [0.060, 0.109, 0.028]}
+  mlflow_run: 10139b9d05ac435a9885a19db6432320
+  conclusion: >-
+    The hypothesis holds: the 95% interval of the gate contains the true gain in only 82 to 92% of the splits. None of the three other
+    ways reaches 93% in every comparison, so the gate keeps its interval. Its lower end was above the true gain in 1 to 12% of the
+    splits instead of 2.5%. A candidate whose interval only just stays above zero is therefore weak evidence.
+  limitations:
+    - the 45 drives stand for the world; a real new city can differ more than that
+    - three comparisons of yolo11n; other models may behave differently
+  status: negative

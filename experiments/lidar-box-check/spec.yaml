@@ -1,0 +1,36 @@
+experiment:
+  name: lidar-box-check
+  hypothesis: >-
+    A false LiDAR box differs from a real one in more than its score: few points inside, a place at the edge of the view, an odd size.
+    A small classifier on these values removes false boxes that the score alone keeps (idea: LMD, arXiv 2306.07835).
+  dataset: kitti
+  split: object val (3DOP list, 3769 scans, 45 raw drives); no network was trained on it
+  split_hash: 5adb268546dcedbe
+  lidar_models: [0abf91d28b52404191becc53679daf9d, fc7c5a622e9a4abc9b150ed9b0fe8269]
+  baseline: every box with a score from 0.45 on, as in the live fusion
+  method: >-
+    Gradient boosting per class (300 trees at most, depth 3, early stopping, scikit-learn defaults otherwise) on the score, number of points inside,
+    points relative to range, range, height above ground, size, and distance to the left and right border of the picture. Fitted on half
+    of the raw drives; there its threshold is the highest that keeps 99.5% of the real boxes. Then used on the other half, and the
+    other way round. False: no labelled object within 2 m. Boxes that lie mostly in a DontCare area count for neither side.
+  decide_before_looking: >-
+    Use it if, with both LiDAR models, the other halves lose at least 20% of the false boxes and at most 0.5% of the real ones.
+    Reported besides: boxes at the edge of the view (within 5% of the width), and each class.
+  limitations:
+    - the detector writes its boxes after non-maximum suppression, so the number of overlapping proposals, which LMD uses, is not known
+    - >-
+      the threshold comes from five folds inside the fitting half that do not keep a drive together. With folds by drive a review found 6 to
+      12% of the false boxes removed and 0.5 to 1.2% of the real ones lost (scikit-learn 1.4.2): the rule fails there too
+  seed: 0
+  hardware: "CPU only, 14GB RAM, Ubuntu 24.04 native"
+  mlflow_experiment: apcl/track-b/lidar-box-check
+  mlflow_run: 91c9ad7afa1e4e0eb677bfe5ce2d53ff
+  results:   # on the halves that were not used for fitting
+    0abf91d2: {false_removed: 0.185, real_lost: 0.018, edge_false_removed: 0.219, edge_real_lost: 0.015}
+    fc7c5a62: {false_removed: 0.178, real_lost: 0.015, edge_false_removed: 0.155, edge_real_lost: 0.011}
+    higher_score_threshold_with_the_same_false_removed: {0abf91d2: 0.024 real lost, fc7c5a62: 0.020 real lost}
+  conclusion: >-
+    The rule is not met, with neither LiDAR model. The classifier is only a little better than a higher score threshold: false boxes
+    hold fewer points (median 37 against 194 for cars with 0abf91d2, 32 against 187 with fc7c5a62), but so do the real objects that are far away, and those are lost first. The live
+    fusion keeps its boxes; a better detector has to remove them.
+  status: negative

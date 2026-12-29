@@ -101,7 +101,11 @@ def same_images(pairs: Sequence[tuple[Scored, Scored]]) -> bool:
 def gain_interval(
     pairs: Sequence[tuple[Scored, Scored]], drive_of: Mapping[str, str], *, samples: int = 1000, seed: int = 0
 ) -> Interval:
-    """95% interval, in percentage points, of the mAP50 gain averaged over the seeds."""
+    """95% interval, in percentage points, of the mAP50 gain averaged over the seeds.
+
+    Too narrow with the 45 drives of KITTI val: in a simulation it contained the true gain in 82 to 92% of the splits, and its lower
+    end lay above the true gain in up to 12% (experiments/gate-interval-coverage). Three other ways did not reach 93% either.
+    """
     if not same_images(pairs):
         raise ValueError("the models were validated on different images")
     images = pairs[0][0].stats.images
