@@ -42,6 +42,9 @@ TOPICS: list[dict] = [
 RIGHTS: dict[str, tuple[list[str], list[str], str | None]] = {
     "replay": ([], ["apcl.sensor.camera", "apcl.sensor.lidar", "apcl.vehicle.state", "apcl.pipeline.dlq"], None),
     "gateway": ([], ["apcl.inference.results", "apcl.inference.logs", "apcl.pipeline.dlq"], None),
+    "camera": (
+        ["apcl.sensor.camera"], ["apcl.inference.results", "apcl.inference.logs", "apcl.pipeline.dlq"], "apcl-camera-detector",
+    ),
     "detector": (["apcl.sensor.lidar"], ["apcl.lidar.objects", "apcl.pipeline.dlq"], "apcl-lidar-detector"),
     "fusion": (
         ["apcl.inference.results", "apcl.lidar.objects", "apcl.vehicle.state"],

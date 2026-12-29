@@ -19,7 +19,10 @@ BUCKETS: Final[dict[str, str]] = {
 
 # One S3 identity per service: access key id ``apcl-<role>``, secret in
 # ``APCL_S3_<ROLE>_SECRET_KEY``. Their buckets are set in configs/docker/seaweedfs-compose.yml.
-S3_ROLES: Final = ("ingest", "silver", "mlflow", "trainer", "kfp")
+S3_ROLES: Final = ("ingest", "reader", "silver", "mlflow", "trainer", "kfp")
+
+# The reader works on a stream, where a store that hangs is as good as none. The others move large files.
+_LIMITS: Final = {"reader": {"connect_timeout": 2, "read_timeout": 5, "retries": {"total_max_attempts": 2}}}
 
 _ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
 
@@ -55,7 +58,7 @@ def get_client(role: str) -> "boto3.client":
         endpoint_url=_ENDPOINT,
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
-        config=Config(signature_version="s3v4"),
+        config=Config(signature_version="s3v4", **_LIMITS.get(role, {})),
         region_name="us-east-1",
     )
 

@@ -120,16 +120,18 @@ def cmd_load_model(args: argparse.Namespace) -> int:
     if not _MODEL_RE.fullmatch(args.model):
         print("error: --model must match [a-z0-9][a-z0-9_-]*", file=sys.stderr)
         return 2
-    config = REPO / "configs/kubernetes/serving/model-repo" / args.model / "config.pbtxt"
+    suffix = "-cpu" if args.device == "cpu" else ""
+    target = f"/repo/triton{suffix}/{args.model}"
+    config = REPO / "configs/kubernetes/serving/model-repo" / (args.model + suffix) / "config.pbtxt"
     if not config.is_file() or not args.onnx.is_file():
         print(f"error: need {config} and --onnx", file=sys.stderr)
         return 2
     want = sha256_file(args.onnx)
     with HelperPod() as pod:
-        pod.exec("mkdir", "-p", f"/repo/triton/{args.model}/1")
-        pod.cp(config, f"/repo/triton/{args.model}/config.pbtxt")
-        pod.cp(args.onnx, f"/repo/triton/{args.model}/1/model.onnx")
-        got = pod.exec("sha256sum", f"/repo/triton/{args.model}/1/model.onnx").split()[0]
+        pod.exec("mkdir", "-p", f"{target}/1")
+        pod.cp(config, f"{target}/config.pbtxt")
+        pod.cp(args.onnx, f"{target}/1/model.onnx")
+        got = pod.exec("sha256sum", f"{target}/1/model.onnx").split()[0]
     if got != want:
         print(f"error: sha256 mismatch in PVC ({got} != {want})", file=sys.stderr)
         return 1
@@ -360,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("load-model")
     p.add_argument("--onnx", type=Path, required=True)
     p.add_argument("--model", default="yolo11n")
+    p.add_argument("--device", choices=["gpu", "cpu"], default="gpu", help="cpu: for configs/kubernetes/overlays/laptop-cpu")
     p = sub.add_parser("load-inputs")
     p.add_argument("--images", type=Path, required=True, help="KITTI tracking image_02/<seq>")
     p.add_argument("--n", type=int, default=8)

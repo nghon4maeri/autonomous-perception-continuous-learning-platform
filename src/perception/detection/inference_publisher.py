@@ -79,6 +79,7 @@ class InferencePublisher:
     model_version: str = "unversioned"
     class_names: Sequence[str] | None = None
     threads: int | None = None
+    session: Any = None  # instead of loading onnx_path, e.g. src/platform/serving/kserve.py
     _sess: Any = field(init=False, default=None)
     _input_name: str = field(init=False, default="")
     _declared_checked: bool = field(init=False, default=False)
@@ -86,6 +87,8 @@ class InferencePublisher:
 
     def __post_init__(self) -> None:
         self.class_names = list(YOLO_CLASSES if self.class_names is None else self.class_names)
+        if self.session is not None:  # its output is checked with the first picture
+            self._sess, self._input_name, self._declared_checked = self.session, self.session.get_inputs()[0].name, True
 
     def _verify_nc(self, shape: Sequence[Any], where: str) -> None:
         _axis, nc = _output_layout(shape)

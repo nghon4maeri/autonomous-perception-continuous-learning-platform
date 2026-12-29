@@ -8,11 +8,13 @@ import yaml
 from confluent_kafka.admin import AclOperation
 
 from scripts import init_kafka_topics as init
+from scripts.run_camera_detector import GROUP
 from src.platform.fusion.lidar import INPUT
 from src.platform.fusion.service import INPUTS
 from src.platform.ingestion.kafka_login import ROLES, kafka_login, password_name
 from src.platform.ingestion.kafka_producer import TOPICS, SensorProducer
 from src.platform.monitoring.log_monitor_service import GROUP_ID
+from src.platform.serving.camera_stream import INPUT as CAMERA
 
 COMPOSE = (Path(__file__).resolve().parents[2] / "configs/docker/kafka-compose.yml").read_text()
 
@@ -50,9 +52,10 @@ def test_each_program_may_use_exactly_its_topics():
     assert known == set(TOPICS.values())
     assert {t for reads, writes, _ in init.RIGHTS.values() for t in reads + writes} <= known | {"*"}
     assert set(init.RIGHTS["fusion"][0]) == set(INPUTS) and init.RIGHTS["detector"][0] == [INPUT]
+    assert init.RIGHTS["camera"][0] == [CAMERA] and init.RIGHTS["camera"][2] == GROUP
     assert init.RIGHTS["monitor"] == ([TOPICS["logs"]], [], GROUP_ID)
     writers = {t: {user for user, (_, writes, _) in init.RIGHTS.items() if t in writes} for t in known}
-    assert writers[TOPICS["fusion"]] == {"fusion"} and writers[TOPICS["logs"]] == {"gateway"}
+    assert writers[TOPICS["fusion"]] == {"fusion"} and writers[TOPICS["logs"]] == {"gateway", "camera"}
     assert "*" not in {t for _, writes, _ in init.RIGHTS.values() for t in writes}
 
 

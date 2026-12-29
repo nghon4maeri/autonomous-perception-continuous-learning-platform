@@ -6,7 +6,7 @@ Endpoints
   (PNG/JPEG). Header ``X-Request-Id`` is used as ``request_id`` if present, else a UUID is
   generated. 200 → ``{request_id, model, model_version, latency_ms, sequence_id, frame_id,
   detections}`` (``detections`` items as in ``apcl.inference.results``: ``bbox_2d`` absolute
-  pixels x1, y1, x2, y2, image plane). 400 empty/undecodable image, 413 too large, 500 model error,
+  pixels x1, y1, x2, y2, image plane). 400 empty/undecodable image, 413 too large, 500 model error, 503 model not reachable,
   503 + ``Retry-After`` when ``MAX_WAITING`` images or ``MAX_HELD_BYTES`` are here already, 408 when the image takes
   longer than ``UPLOAD_S`` to arrive. A WebSocket gets ``{request_id, error: busy}``; the server closes it (1009)
   when a message is larger than ``MAX_IMAGE_BYTES``.
@@ -38,8 +38,8 @@ in-memory queue drained by ONE background thread. The request path never touches
   worker before the log is sent; ``object_uri`` is set only if the upload succeeds.
 
 The predictor is injected (``Callable[[np.ndarray BGR], Sequence[Detection]]``) so this module
-never imports perception code; ``scripts/serve_gateway.py`` wires a local ONNX model (before
-KServe exists). The detector is called synchronously; the VLM path (task 3.15) will be async.
+never imports perception code; ``scripts/serve_gateway.py`` wires the model on
+KServe or a local ONNX model. The detector is called synchronously; the VLM path (task 3.15) will be async.
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ from src.platform.ingestion.schemas import (
 )
 from src.platform.observability.metrics import InferenceMetrics
 from src.platform.serving.auth import Guard, RateLimiter, client_key
+from src.platform.serving.kserve import ModelUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,9 @@ def create_app(
             stats = image_stats(img)
             try:
                 dets = list(predictor(img))
+            except ModelUnavailable as exc:
+                logger.error("request %s: %s", rid, exc)
+                code, error = 503, "model not reachable"
             except Exception:
                 logger.exception("predictor failed for request %s", rid)
                 code, error = 500, "model error"

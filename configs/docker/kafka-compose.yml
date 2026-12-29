@@ -11,6 +11,7 @@ x-users: &users >-
   user_admin="${APCL_KAFKA_ADMIN_PASSWORD:?run scripts/init_dev_env.py}"
   user_replay="${APCL_KAFKA_REPLAY_PASSWORD:?run scripts/init_dev_env.py}"
   user_gateway="${APCL_KAFKA_GATEWAY_PASSWORD:?run scripts/init_dev_env.py}"
+  user_camera="${APCL_KAFKA_CAMERA_PASSWORD:?run scripts/init_dev_env.py}"
   user_detector="${APCL_KAFKA_DETECTOR_PASSWORD:?run scripts/init_dev_env.py}"
   user_fusion="${APCL_KAFKA_FUSION_PASSWORD:?run scripts/init_dev_env.py}"
   user_monitor="${APCL_KAFKA_MONITOR_PASSWORD:?run scripts/init_dev_env.py}"

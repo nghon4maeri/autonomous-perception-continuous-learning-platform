@@ -35,6 +35,7 @@ class Message:
 class Client:
     def __init__(self, config):
         self.tell, self.user = config["stats_cb"], config["sasl.username"]
+        self.stores_itself, self.stored = config["enable.auto.offset.store"], []
         self.waiting = [Message(600, b"1"), Message(5, b"2"), Message(0, b"not json"), Message(0, b"3")]
 
     def subscribe(self, _):
@@ -42,6 +43,9 @@ class Client:
 
     def poll(self, _):
         return self.waiting.pop(0) if self.waiting else None
+
+    def store_offsets(self, message):
+        self.stored.append(message.content)
 
     def close(self):
         pass
@@ -56,6 +60,18 @@ def test_reader_that_needs_the_present_skips_what_has_waited():
 def test_other_readers_get_everything():
     items = SensorConsumer("g", ["t"], "fusion").messages()
     assert [next(items) for _ in range(3)] == [("t", 1), ("t", 2), ("t", 3)]
+
+
+def test_message_counts_as_read_only_when_its_work_is_done():
+    reader = SensorConsumer("g", ["t"], "fusion", keep_until_done=True)
+    client, items = reader._consumer, reader.messages()
+    assert not client.stores_itself and next(items) == ("t", 1) and client.stored == []
+    assert [next(items), next(items)] == [("t", 2), ("t", 3)] and client.stored == [b"1", b"2", b"not json"]
+    items.close()  # the program stops during the last one
+    assert client.stored == [b"1", b"2", b"not json"]
+    other = SensorConsumer("g", ["t"], "fusion")
+    list(zip(range(4), other.messages(), strict=False))
+    assert other._consumer.stores_itself and other._consumer.stored == []
 
 
 def test_a_broker_that_is_gone_shows():

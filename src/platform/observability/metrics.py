@@ -142,6 +142,25 @@ class LidarDetectorMetrics:
         self.kafka_contact = _kafka_contact("lidar", reg)
 
 
+class CameraStreamMetrics:
+    """Camera detector on the stream: pictures, objects found, and the time from a message to its result, with loading the picture."""
+
+    def __init__(self, registry: CollectorRegistry | None = None) -> None:
+        self.registry = reg = registry if registry is not None else CollectorRegistry()
+        self.pictures = Counter(
+            "apcl_camera_pictures", "Pictures: ok, failed, unavailable (each try without the model, the store or Kafka), or skipped because they were old.",
+            ["status"], registry=reg,
+        )
+        for status in ("ok", "failed", "unavailable", "skipped"):
+            self.pictures.labels(status=status).inc(0)
+        self.objects = Counter("apcl_camera_objects", "Objects found.", registry=reg)
+        self.undelivered = Counter("apcl_camera_undelivered", "Messages that Kafka did not take after all.", registry=reg)
+        self.compute = Histogram(
+            "apcl_camera_compute_seconds", "Time to load a picture and to find its objects.", buckets=LATENCY_BUCKETS_S, registry=reg,
+        )
+        self.kafka_contact = _kafka_contact("camera", reg)
+
+
 class SignalCollectorMetrics:
     """scripts/collect_sensor_signals.py: whether it still reads, and what it has of today (UTC)."""
 

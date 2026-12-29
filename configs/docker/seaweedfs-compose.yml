@@ -57,7 +57,7 @@ services:
     restart: unless-stopped
 
 # Actions are Read/Write/List/Tagging, limited to ":<bucket>"; Write includes delete. Python code
-# picks an identity with minio_client.get_client(role). The trainer runs in pods, so it only reads:
+# picks an identity with minio_client.get_client(role). The detectors on the stream use the reader. The trainer runs in pods, so it only reads:
 # its weights go through the MLflow artifact proxy, and apcl-models (promoted models and their
 # rollback versions) is written by the admin until a promotion job has its own identity.
 configs:
@@ -72,6 +72,10 @@ configs:
          "credentials": [{"accessKey": "apcl-ingest",
                           "secretKey": "${APCL_S3_INGEST_SECRET_KEY:?run scripts/init_dev_env.py}"}],
          "actions": ["Read:apcl-raw", "Write:apcl-raw", "List:apcl-raw"]},
+        {"name": "apcl-reader",
+         "credentials": [{"accessKey": "apcl-reader",
+                          "secretKey": "${APCL_S3_READER_SECRET_KEY:?run scripts/init_dev_env.py}"}],
+         "actions": ["Read:apcl-raw", "List:apcl-raw"]},
         {"name": "apcl-silver",
          "credentials": [{"accessKey": "apcl-silver",
                           "secretKey": "${APCL_S3_SILVER_SECRET_KEY:?run scripts/init_dev_env.py}"}],

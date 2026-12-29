@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Run the serving gateway with a local ONNX detector (task 3.3, before KServe exists).
+"""Run the serving gateway: with the detector on KServe (--isvc-url), or with a local ONNX file (--onnx) where there is no cluster.
 
 Wires ``InferencePublisher`` (perception: letterbox, ONNX Runtime, postprocess) as the
 gateway's predictor; the gateway itself (``src/platform/serving/gateway.py``) never imports
@@ -36,6 +36,7 @@ from src.platform.ingestion.kafka_producer import SensorProducer  # noqa: E402
 from src.platform.observability.metrics import InferenceMetrics  # noqa: E402
 from src.platform.serving.auth import RateLimiter, load_token  # noqa: E402
 from src.platform.serving.gateway import MAX_IMAGE_BYTES, LogQueue, create_app  # noqa: E402
+from src.platform.serving.kserve import KServeSession  # noqa: E402
 
 logger = logging.getLogger("serve_gateway")
 
@@ -58,6 +59,17 @@ def build_predictor(onnx: Path, imgsz: int = 640, conf: float | None = None, thr
     return predict, publisher
 
 
+def build_remote_predictor(url: str, imgsz: int = 640):
+    """``(predict(img_bgr) -> list[Detection], session)`` with the model on KServe. Threads may share it."""
+    session = KServeSession(url)
+    publisher = InferencePublisher(onnx_path=url, producer=_NoPublish(), imgsz=imgsz, session=session)
+
+    def predict(img):
+        return publisher.infer(None, img)
+
+    return predict, session
+
+
 class _NoKafka:
     """Refuses each message, so that the gateway counts it as dropped."""
 
@@ -72,12 +84,14 @@ class _NoKafka:
 
 
 def build_app(
-    *, onnx: Path, model: str, model_version: str, imgsz: int = 640,
+    *, onnx: Path | None = None, isvc_url: str | None = None, parallel: int = 1, model: str, model_version: str, imgsz: int = 640,
     bootstrap: str = "localhost:9092", kafka_client: Any = None, queue_size: int = 10_000,
     start_worker: bool = True, token: str | None = None,
     rate_limiter: RateLimiter | None = None, threads: int | None = None,
 ):
-    predict, publisher = build_predictor(onnx, imgsz, threads=threads)
+    if (onnx is None) == (isvc_url is None):
+        raise ValueError("give either onnx or isvc_url")
+    predict, backend = build_remote_predictor(isvc_url, imgsz) if isvc_url else build_predictor(onnx, imgsz, threads=threads)
     metrics = InferenceMetrics()
     if kafka_client is None and not os.getenv(password_name("gateway")):
         logger.warning("%s is not set: images are answered, but nothing is logged to Kafka", password_name("gateway"))
@@ -86,9 +100,9 @@ def build_app(
     log_queue = LogQueue(producer, maxsize=queue_size, metrics=metrics)
     app = create_app(
         predict, log_queue=log_queue, metrics=metrics, model=model, model_version=model_version,
-        start_worker=start_worker, token=token, rate_limiter=rate_limiter,
+        start_worker=start_worker, token=token, rate_limiter=rate_limiter, parallel=parallel,
     )
-    return app, publisher
+    return app, backend
 
 
 def _is_loopback(host: str) -> bool:
@@ -100,7 +114,11 @@ def _is_loopback(host: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    p.add_argument("--onnx", type=Path, required=True)
+    where = p.add_mutually_exclusive_group(required=True)
+    where.add_argument("--isvc-url", help="model on KServe: http://<predictor>/v2/models/<name>/infer")
+    where.add_argument("--onnx", type=Path, help="local model file")
+    p.add_argument("--parallel", type=int, default=4,
+                   help="images sent to KServe at the same time (default 4); a local model takes one")
     p.add_argument("--model", default="yolo11n")
     p.add_argument("--model-version", default="unversioned",
                    help="registry version or MLflow run id of the served weights")
@@ -120,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--forwarded-allow-ips",
                    help="addresses of the reverse proxies whose X-Forwarded-For is believed")
     args = p.parse_args(argv)
+    if args.parallel < 1:
+        p.error("--parallel must be at least 1")
     if args.threads is not None and args.threads < 1:
         p.error("--threads must be at least 1")
     try:
@@ -132,20 +152,23 @@ def main(argv: list[str] | None = None) -> int:
         print("error: set APCL_GATEWAY_TOKEN or APCL_GATEWAY_TOKEN_FILE; without a token the "
               "gateway only serves a loopback --host with no proxy", file=sys.stderr)
         return 2
-    if not args.onnx.is_file():
+    if args.onnx and not args.onnx.is_file():
         print(f"error: ONNX model not found: {args.onnx}", file=sys.stderr)
         return 2
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     import uvicorn
 
-    app, publisher = build_app(
-        onnx=args.onnx, model=args.model, model_version=args.model_version, imgsz=args.imgsz,
+    app, backend = build_app(
+        onnx=args.onnx, isvc_url=args.isvc_url, parallel=args.parallel if args.isvc_url else 1, model=args.model, model_version=args.model_version, imgsz=args.imgsz,
         bootstrap=args.bootstrap, queue_size=args.queue_size, token=token, rate_limiter=limiter,
         threads=args.threads,
     )
-    publisher._ensure_session()  # load + class-count check before accepting traffic
-    logger.info("ONNX providers: %s", publisher._sess.get_providers())
+    if args.onnx:
+        backend._ensure_session()  # load + class-count check before accepting traffic
+        logger.info("ONNX providers: %s", backend._sess.get_providers())
+    elif not backend.ready():  # it may start later than the gateway, which answers 503 until then
+        logger.warning("the model does not answer yet at %s", args.isvc_url)
     if token is None:
         logger.warning("no token configured: every local process can use the gateway")
     # uvicorn trusts X-Forwarded-For from 127.0.0.1 by default: a client could then pick its own

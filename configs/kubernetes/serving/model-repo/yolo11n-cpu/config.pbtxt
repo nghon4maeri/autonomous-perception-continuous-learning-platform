@@ -1,0 +1,15 @@
+# The yolo11n of ../yolo11n on the CPU, for overlays/laptop-cpu. In the PVC at /triton-cpu/yolo11n/.
+name: "yolo11n"
+platform: "onnxruntime_onnx"
+max_batch_size: 0
+input [
+  { name: "images", data_type: TYPE_FP32, dims: [ 1, 3, 640, 640 ] }
+]
+output [
+  { name: "output0", data_type: TYPE_FP32, dims: [ 1, 7, 8400 ] }
+]
+instance_group [
+  { count: 1, kind: KIND_CPU }
+]
+# The CPU limit of the pod in overlays/laptop-cpu. By default there is one thread per core of the machine, and they hold each other up.
+parameters { key: "intra_op_thread_count" value: { string_value: "2" } }

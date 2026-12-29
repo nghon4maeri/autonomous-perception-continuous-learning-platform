@@ -50,6 +50,9 @@ class SensorConsumer:
     bootstrap_servers: str = _BOOTSTRAP
     auto_offset_reset: str = "latest"
     max_age_s: float | None = None  # older messages are skipped; for a reader that needs the present and must not catch up
+    # Normally a message counts as read once it is handed out. With this it does when the next one is asked for: a program that stops
+    # in the middle of its work gets the message again, so some may be done twice, but none is lost.
+    keep_until_done: bool = False
     skipped: int = field(init=False, default=0)
     _contact: Contact = field(init=False, default_factory=Contact)
     _consumer: Any = field(init=False, default=None)  # confluent_kafka.Consumer, imported lazily
@@ -65,6 +68,7 @@ class SensorConsumer:
                 "group.id": self.group_id,
                 "auto.offset.reset": self.auto_offset_reset,
                 "enable.auto.commit": True,
+                "enable.auto.offset.store": not self.keep_until_done,
                 "max.poll.interval.ms": 300000,
             }
             | self._contact.settings
@@ -102,15 +106,27 @@ class SensorConsumer:
                 if self.max_age_s is not None and time.time() - msg.timestamp()[1] / 1000 > self.max_age_s:
                     self.skipped += 1
                     yield None
+                    self._done(msg)
                     continue
                 try:
                     value = json.loads(msg.value())
                 except (ValueError, TypeError, RecursionError) as exc:  # not JSON, not UTF-8, empty, or nested too deep
                     logger.warning("Failed to decode Kafka message: %.300s", exc)
+                    self._done(msg)
                     continue
                 yield msg.topic(), value
+                self._done(msg)
         finally:
             self.close()
+
+    def _done(self, msg: Any) -> None:
+        if not self.keep_until_done:
+            return
+        from confluent_kafka import KafkaException
+        try:
+            self._consumer.store_offsets(message=msg)
+        except KafkaException as exc:  # its partition went to another reader meanwhile, who gets the message again
+            logger.warning("a message will be read again: %s", exc)
 
     def close(self) -> None:
         if self._consumer:

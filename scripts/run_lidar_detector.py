@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     model.detect(np.zeros((1, 4), dtype=np.float32))  # the first call on a GPU is slow
     producer = SensorProducer(args.bootstrap, role="detector")
     service = LidarService(
-        producer, lambda points: ego_boxes(model, points, camera, names, rig.road_z), read_from(get_client("ingest")),
+        producer, lambda points: ego_boxes(model, points, camera, names, rig.road_z), read_from(get_client("reader")),
         position=rig.lidar.position, model="pointpillars", model_version=args.run,
     )
     if args.metrics_port is not None:

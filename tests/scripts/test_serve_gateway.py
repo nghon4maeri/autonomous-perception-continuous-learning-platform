@@ -138,3 +138,22 @@ def test_without_a_kafka_login_images_are_still_answered(monkeypatch, caplog):
     with TestClient(app) as web:
         assert web.post("/v1/detect", content=_png()).status_code == 200
     assert "APCL_KAFKA_GATEWAY_PASSWORD is not set" in caplog.text
+
+
+def test_gateway_answers_with_the_model_on_kserve_and_says_when_it_is_away(monkeypatch):
+    mod = _load()
+    app, session = mod.build_app(isvc_url="http://127.0.0.1:9/v2/models/yolo11n/infer", parallel=4, model="yolo11n", model_version="v",
+                                 kafka_client=FakeKafkaClient(), start_worker=False)
+    web = TestClient(app)
+    r = web.post("/v1/detect", content=_png())
+    assert (r.status_code, r.json()["error"]) == (503, "model not reachable")
+    fake = FakeOnnxSession(lambda _i: [(320.0, 320.0, 100.0, 50.0, 1, 0.8)])
+    monkeypatch.setattr(session, "run", fake.run)
+    assert web.post("/v1/detect", content=_png()).json()["detections"][0]["class_name"] == "Pedestrian"
+
+
+def test_one_place_for_the_model_must_be_named():
+    with pytest.raises(ValueError, match="either"):
+        _load().build_app(model="m", model_version="v")
+    with pytest.raises(SystemExit):
+        _load().main(["--onnx", "m.onnx", "--isvc-url", "http://a/v2/models/m/infer"])

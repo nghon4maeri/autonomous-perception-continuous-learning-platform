@@ -6,7 +6,7 @@ What each user may read and write is set by scripts/init_kafka_topics.py.
 import os
 from typing import Any, Final
 
-ROLES: Final = ("admin", "replay", "gateway", "detector", "fusion", "monitor", "viewer")
+ROLES: Final = ("admin", "replay", "gateway", "camera", "detector", "fusion", "monitor", "viewer")
 _THIS_MACHINE = {"localhost", "127.0.0.1"}
 
 
