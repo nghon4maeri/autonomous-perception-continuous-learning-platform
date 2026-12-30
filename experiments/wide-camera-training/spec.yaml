@@ -25,4 +25,26 @@ experiment:
   mlflow_experiment: apcl/track-a/bdd100k-people-wide
   limitations:
     - the batch differs as well as the size, so the size alone is not isolated; Ultralytics halves the batch by itself if the memory runs out in the first epoch
-  status: draft
+  mlflow_run: 8615cd4de98e452dad79f274a6945179   # seed 42, last.pt; batch stayed at 8
+  comparison_run: daa7f23476704fcf9143c61cf640a768   # on the CPU, the same way as experiments/wide-camera-input
+  results:   # trained at 640 and shown at 640 | trained at 640 and shown at 1280 | trained at 1280; differences with 95% interval, in points
+    kitti:
+      map50: "65.5 | 75.0 | 71.9; over the better baseline -3.1 [-6.5, -0.6]"
+      recall_of_persons:
+        12_32_px: "22.4 | 42.7 | 30.3; over the baseline at 1280 -12.4 [-21.4, -5.8]"
+        32_100_px: "61.1 | 70.8 | 69.6; over the baseline at 640 +8.5 [4.1, 10.5]"
+        over_100_px: "82.1 | 79.8 | 85.6; over the baseline at 640 +3.5 [0.4, 13.7]"
+      false_persons_per_picture: 0.13 | 0.18 | 0.14
+    bdd100k:
+      map50: "60.0 | 60.5 | 68.6; over the better baseline +8.1 [6.6, 9.7]"
+      recall_of_persons:
+        12_32_px: "52.3 | 58.4 | 63.0; over the baseline at 1280 +4.6 [3.6, 5.6]"
+        32_100_px: "82.1 | 78.3 | 85.7; over the baseline at 640 +3.5 [2.7, 4.5]"
+        over_100_px: "88.3 | 81.6 | 91.2; over the baseline at 640 +2.9 [0.8, 5.2]"
+      false_persons_per_picture: 0.52 | 0.64 | 0.42
+  conclusion: >-
+    Not kept: three of the conditions fail. On KITTI the small persons lose 12.4 points against the baseline shown at 1280 and mAP50 loses
+    3.1, and on BDD100K the small persons gain 4.6 points instead of 5. Seed 43 is not trained. The loss of near persons on BDD100K is
+    gone, as expected. Seen afterwards and not a rule: against the baseline shown at 640, the size in use, mAP50 and the recall of every group from
+    12 px up are higher on both datasets. Why KITTI gains less than from the larger input alone is not known.
+  status: negative
