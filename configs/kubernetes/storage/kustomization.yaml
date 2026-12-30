@@ -1,0 +1,8 @@
+# Applied by scripts/apcl_store.sh cluster, which makes the secrets and fills in the path of mlruns/.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - volumes.yaml
+  - seaweedfs.yaml
+  - mlflow.yaml

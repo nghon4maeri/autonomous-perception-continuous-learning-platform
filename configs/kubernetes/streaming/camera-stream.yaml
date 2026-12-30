@@ -35,7 +35,7 @@ spec:
             - --metrics-port=9106
             - --metrics-address=0.0.0.0
           env:
-            - {name: MINIO_ENDPOINT, value: "http://host.minikube.internal:9000"}  # the object store is still outside the cluster
+            - {name: MINIO_ENDPOINT, value: "http://apcl-seaweedfs.apcl-storage.svc.cluster.local:9000"}
             - {name: APCL_KAFKA_CA_FILE, value: /run/kafka/ca.crt}
           envFrom:
             - secretRef: {name: apcl-camera-stream}

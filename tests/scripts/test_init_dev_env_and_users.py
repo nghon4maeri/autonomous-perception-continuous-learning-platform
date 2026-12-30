@@ -73,7 +73,7 @@ def test_main_writes_private_files_and_never_prints_a_value(tmp_path, capsys):
     args = ["--env-file", str(env), "--config-dir", str(cfg)]
     assert sec.main(args) == 0
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
-    assert {stat.S_IMODE((cfg / d).stat().st_mode) for d in ("mlflow-auth", "metrics")} == {0o700}
+    assert stat.S_IMODE((cfg / "metrics").stat().st_mode) == 0o700
     printed = capsys.readouterr().out
     assert not [n for n in sec.GENERATED if _env(env.read_text())[n] in printed]
     before = env.read_text(), (cfg / "metrics/web.yml").read_text()

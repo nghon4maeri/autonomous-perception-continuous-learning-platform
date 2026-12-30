@@ -42,8 +42,8 @@ def test_server_uses_existing_repo_store_and_s3_artifacts():
     )
     # mounted at the same absolute path: old experiments keep artifact_location=<repo>/mlruns/<id>
     mlruns, auth = svc["volumes"]
-    assert mlruns == "${APCL_MLRUNS_DIR}:${APCL_MLRUNS_DIR}"
-    assert auth["target"] == "/auth" and auth["bind"]["create_host_path"] is False
+    assert mlruns["target"] == "${APCL_MLRUNS_DIR}" and auth["target"] == "/auth"
+    assert all(v["source"].startswith("${APCL_STORE_DIR") and v["bind"]["create_host_path"] is False for v in (mlruns, auth))
     assert svc["user"].startswith("${APCL_UID") and "${APCL_GID" in svc["user"]
 
 
@@ -54,21 +54,13 @@ def test_server_lean_and_host_guarded():
     assert svc["environment"]["MLFLOW_ENABLE_AI_GATEWAY"] == "false"
     assert "--workers 1" in cmd  # also what makes the 60 s login cache safe
     m = re.search(r"--allowed-hosts (\S+)", cmd)
-    assert m, "--allowed-hosts missing (MLflow 3 rejects host.minikube.internal without it)"
-    hosts = m.group(1).split(",")
-    assert "*" not in hosts and "host.minikube.internal:5000" in hosts
+    assert m and "*" not in m.group(1).split(",")
 
 
-def test_ports_bound_to_localhost_and_minikube_gateway_only():
+def test_ports_bound_to_localhost_only():
     for name, file in (("mlflow", "mlflow-compose.yml"), ("seaweedfs", "seaweedfs-compose.yml")):
         for port in _service(name, file)["ports"]:
             assert port.startswith("127.0.0.1:"), (file, port)
-    for name, file in (
-        ("mlflow", "mlflow-compose.minikube.yml"),
-        ("seaweedfs", "seaweedfs-compose.minikube.yml"),
-    ):
-        for port in _service(name, file)["ports"]:
-            assert port.startswith("${APCL_MINIKUBE_GATEWAY:-192.168.49.1}:"), (file, port)
 
 
 def test_secrets_come_from_env_not_the_file():

@@ -149,5 +149,15 @@ if kubectl -n apcl-monitoring get service apcl-retrain-trigger >/dev/null 2>&1; 
     "$C http://ml-pipeline.kubeflow.svc.cluster.local:8888/apis/v2beta1/runs"
 fi
 
+# The object store and MLflow, once scripts/apcl_store.sh has started them in the cluster
+if kubectl -n apcl-storage get service apcl-mlflow >/dev/null 2>&1; then
+  run "20. reset — in-mesh SA to the object store (L4, only the programs that use it)" apcl-serving authz-intruder reset \
+    "$C http://apcl-seaweedfs.apcl-storage.svc.cluster.local:9000/healthz"
+  run "21. reset — in-mesh SA to MLflow (L4, only the programs that use it)" apcl-serving authz-intruder reset \
+    "$C http://apcl-mlflow.apcl-storage.svc.cluster.local:5000/health"
+  run "22. reset — plaintext from outside the mesh to MLflow (STRICT mTLS)" default authz-plaintext reset \
+    "$C http://apcl-mlflow.apcl-storage.svc.cluster.local:5000/health"
+fi
+
 echo "# result: $([[ $fail == 0 ]] && echo 'all scenarios as expected' || echo 'MISMATCH')" >>"$OUT"
 exit "$fail"

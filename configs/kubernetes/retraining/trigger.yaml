@@ -49,7 +49,7 @@ spec:
             - --split=val
             - --drift-experiment=apcl/track-c/kitti-stream-drift
           env:
-            - {name: MLFLOW_TRACKING_URI, value: "http://host.minikube.internal:5000"}  # still outside the cluster
+            - {name: MLFLOW_TRACKING_URI, value: "http://apcl-mlflow.apcl-storage.svc.cluster.local:5000"}
             - {name: MLFLOW_DISABLE_AGENT_HINT, value: "1"}
             - {name: HOME, value: /tmp}
             - name: PIPELINE_ID

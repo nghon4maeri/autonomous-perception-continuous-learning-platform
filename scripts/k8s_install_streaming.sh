@@ -2,9 +2,8 @@
 # Kafka, the detector on the CPU, the camera stream, the monitors and the alerts on a running minikube
 # (configs/kubernetes/overlays/laptop-cpu and monitoring).
 # Safe to run again. Before: scripts/k8s_install_s1.sh and k8s_install_istio.sh, the model in the cluster (benchmark_isvc.py
-# load-model --device cpu), and the object store and MLflow reachable for pods (configs/docker/seaweedfs-compose.minikube.yml,
-# mlflow-compose.minikube.yml), both with the accounts of the programs: after new passwords in .env start the object store again with
-# --force-recreate, and run scripts/init_mlflow_users.py. For the alerts: the address of the Slack channel in the file APCL_SLACK_WEBHOOK_URL_FILE.
+# load-model --device cpu), and the object store and MLflow in the cluster (scripts/apcl_store.sh cluster), with the accounts of the
+# programs: after new passwords in .env run that again, and scripts/init_mlflow_users.py. For the alerts: the address of the Slack channel in the file APCL_SLACK_WEBHOOK_URL_FILE.
 #
 #   set -a; . ./.env; set +a             # the passwords, made by scripts/init_dev_env.py
 #   scripts/k8s_install_streaming.sh

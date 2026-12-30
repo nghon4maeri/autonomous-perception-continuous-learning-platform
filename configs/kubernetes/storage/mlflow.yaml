@@ -1,0 +1,112 @@
+# MLflow, with the image, options and accounts of configs/docker/mlflow-compose.yml. scripts/apcl_store.sh makes `apcl-mlflow-auth` from
+# that file, and puts the path of mlruns/ in the place of /set-by-apcl-store: the first experiments have it in their records.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-mlflow, namespace: apcl-storage}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata: {name: apcl-mlflow, namespace: apcl-storage}
+spec:
+  selector: {app: apcl-mlflow}
+  ports:
+    - {name: http, port: 5000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-mlflow, namespace: apcl-storage}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # SQLite: one server
+  selector:
+    matchLabels: {app: apcl-mlflow}
+  template:
+    metadata:
+      labels: {app: apcl-mlflow}
+    spec:
+      serviceAccountName: apcl-mlflow
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000  # the user of the laptop, who owns the folder
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mlflow
+          image: ghcr.io/mlflow/mlflow:v3.18.2-full
+          imagePullPolicy: Never  # put there by the script, from the digest in the compose file
+          command: [sh, -c]
+          args:
+            - >-
+              exec 9>/auth/.apcl-lock; flock -n 9 || { echo "the data is in use by another MLflow"; exit 75; };
+              exec mlflow server --app-name basic-auth
+              --backend-store-uri sqlite:////set-by-apcl-store/mlflow.db
+              --artifacts-destination s3://apcl-mlflow/artifacts --serve-artifacts
+              --host 0.0.0.0 --port 5000 --workers 1
+              --allowed-hosts localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,apcl-mlflow.apcl-storage.svc.cluster.local:5000
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
+            - {name: MLFLOW_ENABLE_AI_GATEWAY, value: "false"}
+            - {name: MLFLOW_S3_ENDPOINT_URL, value: "http://apcl-seaweedfs.apcl-storage.svc.cluster.local:9000"}
+            - {name: AWS_ACCESS_KEY_ID, value: apcl-mlflow}
+            - {name: MLFLOW_AUTH_CONFIG_PATH, value: /etc/mlflow-auth/auth.ini}
+          envFrom:
+            - secretRef: {name: apcl-mlflow}
+          ports:
+            - {name: http, containerPort: 5000}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 768Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          startupProbe:
+            httpGet: &health
+              path: /health
+              port: http
+              httpHeaders: [{name: Host, value: localhost}]
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: *health
+          livenessProbe:
+            httpGet: *health
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          volumeMounts:
+            - {name: data, mountPath: /set-by-apcl-store, subPath: mlruns}
+            - {name: data, mountPath: /auth, subPath: auth}
+            - {name: auth-config, mountPath: /etc/mlflow-auth, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: apcl-mlflow}
+        - name: auth-config
+          configMap: {name: apcl-mlflow-auth}
+        - name: tmp
+          emptyDir: {sizeLimit: 1Gi}
+---
+# Each of them also needs an account of MLflow (scripts/init_mlflow_users.py).
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-mlflow, namespace: apcl-storage}
+spec:
+  selector:
+    matchLabels: {app: apcl-mlflow}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/apcl-monitoring/sa/apcl-drift-monitor
+              - cluster.local/ns/apcl-monitoring/sa/apcl-retrain-trigger
+              - cluster.local/ns/apcl-training/sa/apcl-trainer
+              - cluster.local/ns/kubeflow/sa/pipeline-runner
+      to:
+        - operation: {ports: ["5000"]}

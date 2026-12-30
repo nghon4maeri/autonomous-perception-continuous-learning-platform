@@ -1,0 +1,38 @@
+# The object store and MLflow. scripts/apcl_store.sh starts them here, or with Docker while the cluster is stopped.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apcl-storage
+  labels:
+    apcl.io/tier: storage
+    app.kubernetes.io/part-of: apcl
+    istio.io/dataplane-mode: ambient
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: apcl-storage-quota, namespace: apcl-storage}
+spec:
+  hard:
+    requests.memory: 1536Mi
+    limits.memory: 1536Mi
+    requests.cpu: "2"
+    limits.cpu: "2"
+    requests.nvidia.com/gpu: "0"
+    pods: "2"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata: {name: default, namespace: apcl-storage}
+spec:
+  mtls: {mode: STRICT}
+---
+# Nobody gets in, except by the two policies in seaweedfs.yaml and mlflow.yaml.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: allow-nothing, namespace: apcl-storage}
+spec: {}

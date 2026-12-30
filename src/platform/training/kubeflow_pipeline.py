@@ -22,7 +22,8 @@ MLFLOW_SECRET, S3_SECRET, SLACK_SECRET = "mlflow-trainer", "s3-trainer", "slack-
 EXPERIMENT = "apcl/track-c/kitti-retraining"  # of the selection and the gate (scripts/select_hard_cases.py, gate_candidate.py)
 KFP_API = "http://ml-pipeline.kubeflow.svc.cluster.local:8888"
 NOTHING = "none"  # what the selection hands on without new pictures (scripts/retraining_step.py)
-HOST = "host.minikube.internal"  # MLflow and the object store run on the laptop
+STORAGE = "apcl-storage.svc.cluster.local"  # configs/kubernetes/storage
+MLFLOW_URL, S3_URL = f"http://apcl-mlflow.{STORAGE}:5000", f"http://apcl-seaweedfs.{STORAGE}:9000"
 USER = 10001  # of the image
 
 
@@ -81,7 +82,7 @@ def build(image: str, seeds: Sequence[int], teacher_run: str | None = None) -> C
     def prepare(task: dsl.PipelineTask, cpu: str, memory: str, *, dataset: bool = False) -> dsl.PipelineTask:
         task.set_caching_options(False)  # every step writes to MLflow, and the logs of a day can still grow
         task.set_cpu_request(cpu).set_cpu_limit(cpu).set_memory_request(memory).set_memory_limit(memory)
-        task.set_env_variable("MLFLOW_TRACKING_URI", f"http://{HOST}:5000")
+        task.set_env_variable("MLFLOW_TRACKING_URI", MLFLOW_URL)
         kubernetes.use_secret_as_env(
             task, MLFLOW_SECRET, {"username": "MLFLOW_TRACKING_USERNAME", "password": "MLFLOW_TRACKING_PASSWORD"}
         )
@@ -129,7 +130,7 @@ def build(image: str, seeds: Sequence[int], teacher_run: str | None = None) -> C
                 pipeline=pipeline, run_uid=this_run, dt=dt, reference_dt=reference_dt, reference_run=reference_run, current_run=current_run,
                 baseline_runs=baseline_runs, model=model, epochs=epochs,
             ), "1", "1536Mi", dataset=True)  # fmt: skip
-            chosen.set_env_variable("MINIO_ENDPOINT", f"http://{HOST}:9000")
+            chosen.set_env_variable("MINIO_ENDPOINT", S3_URL)
             kubernetes.use_secret_as_env(chosen, S3_SECRET, {"secret_key": "APCL_S3_TRAINER_SECRET_KEY"})
             kubernetes.use_config_map_as_volume(chosen, MATCHES_CONFIG_MAP, mount_path="/matches")
             with dsl.If(chosen.outputs["run_id"] != NOTHING, name="new pictures"):

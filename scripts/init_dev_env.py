@@ -9,8 +9,8 @@ To rotate an S3 secret or a Kafka password, empty its line, run this script and 
 ``docker compose ... up -d --force-recreate`` (a changed value alone does not recreate them).
 MLflow keeps its passwords in its own user database (below): change them there.
 
-Outside the repo, in ``~/.config/apcl``: ``mlflow-auth/`` (MLflow user database) and ``metrics/``
-(login of Prometheus and Alertmanager, derived from ``APCL_METRICS_PASSWORD``).
+Outside the repo, in ``~/.config/apcl/metrics``: the login of Prometheus and Alertmanager, derived from
+``APCL_METRICS_PASSWORD``.
 
     python scripts/init_dev_env.py
 """
@@ -54,6 +54,7 @@ GENERATED = (
 DEFAULTS = {  # after GENERATED in the file: the second one refers to a name defined there
     "MLFLOW_TRACKING_USERNAME": "admin",
     "MLFLOW_TRACKING_PASSWORD": "${APCL_MLFLOW_ADMIN_PASSWORD}",
+    "APCL_STORE_DIR": "${HOME}/.local/share/apcl-store",
 }
 CONFIG_DIR = Path.home() / ".config" / "apcl"
 METRICS_USER = "apcl"
@@ -149,10 +150,6 @@ def main(argv: list[str] | None = None) -> int:
     if names:
         write_private(env_file, text)
     print(f"{args.env_file}: " + (f"set {', '.join(names)}" if names else "nothing to add"))
-    auth = args.config_dir / "mlflow-auth"
-    auth.mkdir(parents=True, exist_ok=True)
-    auth.chmod(0o700)
-    print(f"{auth}: ready")
     metrics = args.config_dir / "metrics"
     changed = write_metrics_login(metrics, env_value(text, "APCL_METRICS_PASSWORD"))
     print(f"{metrics}: {'written' if changed else 'unchanged'}")

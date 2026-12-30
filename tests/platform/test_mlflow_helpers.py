@@ -299,7 +299,7 @@ def test_tracking_uri_rejects_symlink_to_repo_store(tmp_path, monkeypatch):
     link = tmp_path / "alias.db"
     link.symlink_to(REPO_MLFLOW_DB)  # dangling is fine: resolve() follows it either way
     monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{link}")
-    with pytest.raises(ValueError, match=str(REPO_MLFLOW_DB)):
+    with pytest.raises(ValueError, match=str(REPO_MLFLOW_DB.resolve())):
         resolve_tracking_uri()
 
 

@@ -5,7 +5,7 @@
 SHELL := /bin/bash
 PYTHON ?= python
 COMPOSE := docker compose --env-file .env
-# mlflow-compose.yml: run as the host user, mount the repo's mlruns/ at its absolute path.
+# seaweedfs-compose.yml and mlflow-compose.yml: run as the host user, mlruns/ at its absolute path.
 export APCL_UID ?= $(shell id -u)
 export APCL_GID ?= $(shell id -g)
 export APCL_MLRUNS_DIR ?= $(CURDIR)/mlruns
@@ -104,14 +104,12 @@ dev-up: .env  ## Start Kafka + S3 store (SeaweedFS, ADR-020) + MLflow (dev profi
 	$(PYTHON) scripts/init_dev_env.py
 	$(COMPOSE) -f configs/docker/kafka-compose.yml up -d --wait
 	set -a; . ./.env; set +a; $(PYTHON) scripts/init_kafka_topics.py
-	$(COMPOSE) -f configs/docker/minio-compose.yml up -d --wait
+	scripts/apcl_store.sh up
 	set -a; . ./.env; set +a; $(PYTHON) scripts/init_object_store.py
-	$(COMPOSE) -f configs/docker/mlflow-compose.yml up -d --wait
 	set -a; . ./.env; set +a; $(PYTHON) scripts/init_mlflow_users.py
 
 dev-down:  ## Stop the data plane (keeps volumes)
-	-$(COMPOSE) -f configs/docker/mlflow-compose.yml down
-	-$(COMPOSE) -f configs/docker/minio-compose.yml down
+	-scripts/apcl_store.sh down
 	-$(COMPOSE) -f configs/docker/kafka-compose.yml down
 
 k8s-validate:  ## kubectl kustomize + kubeconform for configs/kubernetes (no cluster needed)

@@ -1,4 +1,4 @@
-# APCL namespaces. Kafka brings its own (configs/kubernetes/streaming). SeaweedFS and MLflow still run on Docker Compose.
+# APCL namespaces. Kafka brings its own (configs/kubernetes/streaming), and so do the object store and MLflow (storage).
 #
 # Pod Security Admission: `restricted` where every pod is ours, else enforce `baseline` (blocks privileged/hostPath/hostNetwork
 # pods) with warn + audit at `restricted`, so that what is missing can be seen.

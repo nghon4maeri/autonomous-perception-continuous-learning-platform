@@ -3,7 +3,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata: {name: apcl-object-store, namespace: kubeflow}
 data:
-  endpoint: host.minikube.internal:9000
+  endpoint: apcl-seaweedfs.apcl-storage.svc.cluster.local:9000
 ---
 # KFP in single-user mode has no login: whoever reaches the API can start or delete runs. Only pods of
 # this namespace may connect (identity checked by ztunnel over mTLS). `kubectl port-forward` still

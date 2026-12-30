@@ -13,7 +13,7 @@ import yaml
 from tests.kubernetes.test_resource_quota import K8S, _docs, _kind
 
 KFP = K8S / "kfp"
-STORE = "host.minikube.internal:9000"
+STORE = "apcl-seaweedfs.apcl-storage.svc.cluster.local:9000"
 SCRIPT = (K8S.parents[1] / "scripts/k8s_install_kfp.sh").read_text()
 
 

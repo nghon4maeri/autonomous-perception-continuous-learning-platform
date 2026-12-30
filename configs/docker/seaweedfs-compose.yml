@@ -9,8 +9,8 @@
 # listens outside the container: the filer, master and volume servers have no authentication and
 # would give any container on apcl_network every bucket, so they bind to loopback.
 #
-#   docker network create apcl_network      # once (make dev-up does it); shared with MLflow
-#   docker compose --env-file .env -f configs/docker/seaweedfs-compose.yml up -d
+# Runs here only while the cluster is stopped; otherwise in configs/kubernetes/storage, on the same data (APCL_STORE_DIR).
+#   scripts/apcl_store.sh laptop
 #   python scripts/init_object_store.py     # buckets + versioning on apcl-raw
 
 services:
@@ -20,8 +20,15 @@ services:
     configs:
       - source: s3_identities
         target: /etc/apcl-s3.json
+        uid: "${APCL_UID:-1000}"
         mode: 0400
-    entrypoint: ["weed"]
+    user: "${APCL_UID:-1000}:${APCL_GID:-1000}"  # the owner of the data
+    # The lock is held as long as weed runs: Docker Compose and the cluster must never open the data together.
+    entrypoint:
+      - sh
+      - -c
+      - 'exec 9>/data/.apcl-lock; flock -n 9 || { echo "the data is in use by another SeaweedFS"; exit 75; }; exec weed "$$@"'
+      - weed
     command:
       - server
       - -dir=/data
@@ -41,9 +48,13 @@ services:
     extra_hosts:
       - "seaweedfs:127.0.0.1"    # inside the container the components find each other on loopback
     ports:
-      - "127.0.0.1:9000:9000"   # S3 API (boto3, MLflow artifacts); pods: seaweedfs-compose.minikube.yml
+      - "127.0.0.1:9000:9000"   # S3 API (boto3, MLflow artifacts)
     volumes:
-      - seaweedfs_data:/data
+      - type: bind
+        source: ${APCL_STORE_DIR:?set APCL_STORE_DIR in .env}/seaweedfs
+        target: /data
+        bind:
+          create_host_path: false  # Docker would create it owned by root
     networks:
       - apcl_net
     healthcheck:
@@ -54,6 +65,7 @@ services:
       retries: 12
       start_period: 20s
     mem_limit: 1g
+    stop_grace_period: 60s  # it takes over 10 s to close its data, and Docker would kill it then
     restart: unless-stopped
 
 # Actions are Read/Write/List/Tagging, limited to ":<bucket>"; Write includes delete. Python code
@@ -98,10 +110,6 @@ configs:
                           "secretKey": "${APCL_S3_KFP_SECRET_KEY:?run scripts/init_dev_env.py}"}],
          "actions": ["Read:mlpipeline", "Write:mlpipeline", "List:mlpipeline", "Tagging:mlpipeline"]}
       ]}
-
-volumes:
-  seaweedfs_data:
-    driver: local
 
 networks:
   apcl_net:

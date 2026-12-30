@@ -72,7 +72,7 @@ log/
 checkpoints/
 runs/
 wandb/
-mlruns/
+mlruns
 mlartifacts/
 
 # Data (large datasets — store in MinIO, not in git)

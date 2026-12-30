@@ -41,7 +41,7 @@ spec:
                       imagePullPolicy: Never # built inside minikube by scripts/build_train_image.sh
                       env:
                         - {name: APCL_DATA_ROOT, value: /apcl-data}
-                        - {name: MLFLOW_TRACKING_URI, value: "http://host.minikube.internal:5000"}
+                        - {name: MLFLOW_TRACKING_URI, value: "http://apcl-mlflow.apcl-storage.svc.cluster.local:5000"}
                         - name: MLFLOW_TRACKING_USERNAME
                           valueFrom: {secretKeyRef: {name: mlflow-trainer, key: username}}
                         - name: MLFLOW_TRACKING_PASSWORD

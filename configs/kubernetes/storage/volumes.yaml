@@ -1,0 +1,42 @@
+# The data stays in a folder of the laptop, APCL_STORE_DIR in .env, which the node sees as /apcl-store
+# (minikube start --mount-string="$APCL_STORE_DIR:/apcl-store", only when the cluster is made). So `minikube delete` does not delete
+# it, and Docker Compose can use the same data. type Directory: without the mount the pods do not start, instead of starting empty.
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: apcl-seaweedfs}
+spec:
+  capacity: {storage: 50Gi}  # required field; nothing enforces it for a hostPath
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: apcl-storage, name: apcl-seaweedfs}  # no other claim may bind it
+  hostPath: {path: /apcl-store/seaweedfs, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: apcl-seaweedfs, namespace: apcl-storage}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: apcl-seaweedfs
+  resources: {requests: {storage: 50Gi}}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: apcl-mlflow}
+spec:
+  capacity: {storage: 5Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: apcl-storage, name: apcl-mlflow}
+  hostPath: {path: /apcl-store/mlflow, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: apcl-mlflow, namespace: apcl-storage}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: apcl-mlflow
+  resources: {requests: {storage: 5Gi}}

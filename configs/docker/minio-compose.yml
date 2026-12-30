@@ -1,9 +1,0 @@
-# Kept as an alias so existing commands (Makefile dev-up) keep working.
-# MinIO community images are no longer published (ADR-020, 2026-12-19): the S3 store is now
-# SeaweedFS, defined in seaweedfs-compose.yml. Same port (9000), same bucket names, same
-# MINIO_ENDPOINT / MINIO_ACCESS_KEY / MINIO_SECRET_KEY variables.
-#
-#   docker compose --env-file .env -f configs/docker/minio-compose.yml up -d
-#   python scripts/init_object_store.py     # buckets + versioning on apcl-raw
-include:
-  - seaweedfs-compose.yml

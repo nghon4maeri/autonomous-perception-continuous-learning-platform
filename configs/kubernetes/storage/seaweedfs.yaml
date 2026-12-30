@@ -1,0 +1,103 @@
+# The object store, with the image, options and S3 identities of configs/docker/seaweedfs-compose.yml. Its secret `apcl-s3-identities` is
+# made from that file by scripts/apcl_store.sh. Each program also needs its own S3 key: the mesh rule below only opens the door.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-seaweedfs, namespace: apcl-storage}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata: {name: apcl-seaweedfs, namespace: apcl-storage}
+spec:
+  selector: {app: apcl-seaweedfs}
+  ports:
+    - {name: http-s3, port: 9000, targetPort: s3}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-seaweedfs, namespace: apcl-storage}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # one program at a time on the data
+  selector:
+    matchLabels: {app: apcl-seaweedfs}
+  template:
+    metadata:
+      labels: {app: apcl-seaweedfs}
+    spec:
+      serviceAccountName: apcl-seaweedfs
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000  # the user of the laptop, who owns the folder
+        runAsGroup: 1000
+        fsGroup: 1000  # for the secret
+        seccompProfile: {type: RuntimeDefault}
+      hostAliases:
+        - {ip: 127.0.0.1, hostnames: [seaweedfs]}
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:4.58
+          imagePullPolicy: Never  # put there by the script, from the digest in the compose file
+          command: [sh, -c]
+          # The lock is held as long as weed runs: Docker Compose and the cluster must never open the data together.
+          args:
+            - >-
+              exec 9>/data/.apcl-lock; flock -n 9 || { echo "the data is in use by another SeaweedFS"; exit 75; };
+              exec weed server -dir=/data -ip=seaweedfs -ip.bind=127.0.0.1 -master.volumeSizeLimitMB=1024 -volume.max=100
+              -s3 -s3.ip.bind=0.0.0.0 -s3.port=9000 -s3.config=/etc/apcl-s3/s3.json -s3.iam=false
+              -s3.port.iceberg=0 -s3.port.lance=0
+          ports:
+            - {name: s3, containerPort: 9000}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 768Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          startupProbe:
+            httpGet: {path: /healthz, port: s3}
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet: {path: /healthz, port: s3}
+          livenessProbe:
+            httpGet: {path: /healthz, port: s3}
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: identities, mountPath: /etc/apcl-s3, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: apcl-seaweedfs}
+        - name: identities
+          secret: {secretName: apcl-s3-identities, defaultMode: 0440}
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-seaweedfs, namespace: apcl-storage}
+spec:
+  selector:
+    matchLabels: {app: apcl-seaweedfs}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/apcl-storage/sa/apcl-mlflow
+              - cluster.local/ns/apcl-serving/sa/apcl-camera-stream
+              - cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor
+              - cluster.local/ns/apcl-monitoring/sa/apcl-drift-monitor
+              - cluster.local/ns/kubeflow/sa/ml-pipeline
+              - cluster.local/ns/kubeflow/sa/ml-pipeline-ui
+              - cluster.local/ns/kubeflow/sa/pipeline-runner  # the steps
+      to:
+        - operation: {ports: ["9000"]}

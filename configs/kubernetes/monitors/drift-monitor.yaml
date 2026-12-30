@@ -40,8 +40,8 @@ spec:
             - --experiment=apcl/track-c/kitti-stream-drift
             - --metrics-host=0.0.0.0
           env:
-            - {name: MINIO_ENDPOINT, value: "http://host.minikube.internal:9000"}  # like MLflow still outside the cluster
-            - {name: MLFLOW_TRACKING_URI, value: "http://host.minikube.internal:5000"}
+            - {name: MINIO_ENDPOINT, value: "http://apcl-seaweedfs.apcl-storage.svc.cluster.local:9000"}
+            - {name: MLFLOW_TRACKING_URI, value: "http://apcl-mlflow.apcl-storage.svc.cluster.local:5000"}
             - {name: MLFLOW_DISABLE_AGENT_HINT, value: "1"}
             - {name: HOME, value: /tmp}
             - {name: OMP_NUM_THREADS, value: "1"}

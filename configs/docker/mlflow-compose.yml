@@ -2,24 +2,22 @@
 # store: backend = mlruns/mlflow.db (already at the client's schema head f4a9b2c7d1e6),
 # artifacts of new experiments = SeaweedFS (ADR-020) through the server's artifact proxy.
 #
-# Start the S3 store first (seaweedfs-compose.yml / minio-compose.yml alias) and run
-# scripts/init_object_store.py so bucket apcl-mlflow exists; `make dev-up` does both.
+# Runs here only while the cluster is stopped; otherwise in configs/kubernetes/storage, on the same data (APCL_STORE_DIR):
+#   scripts/apcl_store.sh laptop     # with the S3 store; `make dev-up` also makes the buckets and accounts
 #
 # One writer: SQLite does not take several writing processes reliably. While this server runs,
 # every client uses MLFLOW_TRACKING_URI=http://localhost:5000 (default in .env and
 # mlflow_helpers); start_apcl_run refuses a direct sqlite URI on the repo DB.
 #
-# The repo's mlruns/ is mounted at the SAME absolute path: experiments created before the server
-# have artifact_location = <repo>/mlruns/<id> (host path) and keep it. Runs as the host user so
-# files in mlruns/ stay owned by them.
+# The data is mounted at the path <repo>/mlruns: experiments created before the server have artifact_location = <repo>/mlruns/<id>
+# and keep it. For clients that read those, <repo>/mlruns can be a symlink to the data. Runs as the host user, who owns the files.
 #
 # Login (C7): MLflow basic auth. Clients send MLFLOW_TRACKING_USERNAME / MLFLOW_TRACKING_PASSWORD
-# (.env); scripts/init_dev_env.py creates the secrets and the auth directory,
-# scripts/init_mlflow_users.py the limited accounts. The user database lives outside the repo in
-# ~/.config/apcl/mlflow-auth. Only /health and the server info are open.
+# (.env); scripts/init_dev_env.py creates the secrets,
+# scripts/init_mlflow_users.py the limited accounts. The user database lies next to
+# the runs in APCL_STORE_DIR/mlflow/auth. Only /health and the server info are open.
 #
-# Bound to 127.0.0.1 only; for pods in minikube add mlflow-compose.minikube.yml (binds the
-# minikube bridge gateway, host.minikube.internal).
+# Bound to 127.0.0.1 only.
 services:
   mlflow:
     # Official "-full" variant: base image + extras incl. boto3 1.45.2 (= client lockfile), needed
@@ -27,6 +25,12 @@ services:
     image: ghcr.io/mlflow/mlflow:v3.18.2-full@sha256:8a1fa99ceb6270c6b967073de710ca2c6fa8a91849cd5053cfabd149071e4cd7
     container_name: apcl-mlflow
     user: "${APCL_UID:?set APCL_UID (make dev-up exports id -u)}:${APCL_GID:?set APCL_GID}"
+    # The lock is held as long as the server runs: Docker Compose and the cluster must never open the data together.
+    entrypoint:
+      - sh
+      - -c
+      - 'exec 9>/auth/.apcl-lock; flock -n 9 || { echo "the data is in use by another MLflow"; exit 75; }; exec "$$@"'
+      - sh
     command: >
       mlflow server
       --app-name basic-auth
@@ -36,10 +40,10 @@ services:
       --host 0.0.0.0
       --port 5000
       --workers 1
-      --allowed-hosts localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,host.minikube.internal,host.minikube.internal:5000,apcl-mlflow,apcl-mlflow:5000
+      --allowed-hosts localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,apcl-mlflow,apcl-mlflow:5000
     # --workers 1: single-user laptop (4 default workers measured ~260 MiB each).
     # --allowed-hosts: MLflow 3 rejects unknown Host headers (DNS-rebinding guard, default =
-    # localhost + private IPs); pods call it as host.minikube.internal (403 without this entry).
+    # localhost + private IPs).
     environment:
       HOME: /tmp
       # Off: the GenAI job runner (huey: ~9 worker processes, measured 2.37 GiB for the container)
@@ -60,9 +64,13 @@ services:
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
-      - ${APCL_MLRUNS_DIR}:${APCL_MLRUNS_DIR}
       - type: bind
-        source: ${HOME}/.config/apcl/mlflow-auth
+        source: ${APCL_STORE_DIR:?set APCL_STORE_DIR in .env}/mlflow/mlruns
+        target: ${APCL_MLRUNS_DIR}
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${APCL_STORE_DIR}/mlflow/auth
         target: /auth
         bind:
           create_host_path: false   # Docker would create it owned by root
