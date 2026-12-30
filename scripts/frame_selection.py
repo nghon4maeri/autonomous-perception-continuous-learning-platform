@@ -5,6 +5,7 @@
     python scripts/frame_selection.py pick --inputs <folder> --work-dir <folder>       # GPU: scores the pool, picks
     python scripts/frame_selection.py train --inputs <folder> --strategy random --seed 42 --weights-dir <folder> --work-dir <folder>
     python scripts/frame_selection.py people --inputs <folder>      # the choice of configs/training/more_people.yaml, by labels
+    python scripts/frame_selection.py pack-zod --labels <annotations.tar.gz> --pictures <folder> --inputs <folder>   # more_people_zod.yaml
 
 ``pack`` makes the small input files of the other two: the labels, the hashes of the pictures and nothing else. ``pick`` and
 ``train`` run on Kaggle (scripts/kaggle_job.py) and read the pictures from $APCL_DATA_ROOT/bdd100k/images. ``pick`` sees no
@@ -38,6 +39,7 @@ import yaml  # noqa: E402
 
 from datasets.adapters.bdd100k import keyframes as kf  # noqa: E402
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
+from datasets.adapters.zod import keyframes as zod  # noqa: E402
 from scripts.train_detection import ensure_dataset, labels_sha256, resolve_weights, split_hashes  # noqa: E402
 from src.common.val_stats import ValStatsRecorder  # noqa: E402
 from src.perception.detection.data_adapter import YOLO_CLASSES  # noqa: E402
@@ -57,8 +59,10 @@ from src.platform.training import frame_selection as fs  # noqa: E402
 EXPERIMENT, TRIAL = "apcl/track-a/bdd100k-selection", "apcl/track-a/smoke-bdd100k-selection"
 SETTINGS = REPO_ROOT / "configs" / "training" / "frame_selection.yaml"
 PEOPLE = REPO_ROOT / "configs" / "training" / "more_people.yaml"
+PEOPLE_ZOD = PEOPLE.with_name("more_people_zod.yaml")
 PROFILE = "local-gpu"  # the full official split
 LABELS, HASHES, PICKS, SCORES, BASE = "keyframes.json.gz", "bdd100k_sha256.json.gz", "picks.json", "scores.npz", "base.pt"
+ZOD_LABELS, ZOD_HASHES = "zod_keyframes.json.gz", "zod_sha256.json.gz"  # of the chosen pictures only
 PROTOCOL = "ultralytics-val mAP@0.5, conf 0.001, NMS IoU 0.7, 300 boxes, last epoch, official val split of BDD100K (3 classes)"
 VAL = {"conf": 0.001, "iou": 0.7, "max_det": 300}
 
@@ -124,8 +128,28 @@ def choose_people(keyframes: Mapping[str, Mapping[str, kf.Keyframe]], settings: 
     return {"people": fs.pick_random(names, settings["budget"], seed)}
 
 
-def picture_root() -> Path:
-    return resolve_dataset_root("kitti").parents[1] / "bdd100k" / "images"
+def choose_zod(pictures: Mapping[str, zod.Picture], settings: Mapping) -> list[str]:
+    """Random pictures with a pedestrian or cyclist of at least the given height and nothing unclear that matters."""
+    wanted = settings["zod"]
+    names = sorted(n for n, p in pictures.items() if p.unclear_px <= wanted["max_unclear_px"]
+                   and any(c != "Car" and y1 - y0 >= wanted["min_height_px"] for c, (_, y0, _, y1) in p.keyframe.boxes))
+    return sorted(fs.pick_random(names, wanted["budget"], settings["seeds"][0]))
+
+
+def pack_zod(labels: Path, pictures: Path, inputs: Path, settings: Mapping) -> dict[str, float]:
+    """The labels and hashes of the chosen pictures, as two more input files of ``train``."""
+    found = zod.read_archive(labels)
+    names = choose_zod(found, settings)
+    chosen = {n: found[n].keyframe for n in names}
+    hashes = {f"{n}.jpg": sha256((pictures / f"{n}.jpg").read_bytes()) for n in names}
+    kf.save({"train": chosen}, inputs / ZOD_LABELS)
+    (inputs / ZOD_HASHES).write_bytes(gzip.compress(json.dumps(hashes, separators=(",", ":")).encode(), mtime=0))
+    content = describe(names, chosen)
+    return {k: content[k] for k in content if k == "pictures" or k.startswith("boxes_")}  # nothing is known about the rest
+
+
+def picture_root(dataset: str = "bdd100k") -> Path:
+    return resolve_dataset_root("kitti").parents[1] / dataset / "images"
 
 
 def pick(inputs: Path, work: Path, settings: Mapping) -> str:
@@ -213,6 +237,13 @@ def train(inputs: Path, strategy: str, seed: int, weights_dir: str, work: Path, 
     train_hash, val_hash, counts = split_hashes(kitti, PROFILE)
     dataset_yaml, _ = ensure_dataset(kitti, yolo, PROFILE, train_hash, val_hash, counts)
     write_labels(keyframes["train"], names, picture_root() / "train", yolo / "images" / "train", yolo / "labels" / "train", "bdd100k_")
+    added, zod_params = len(names), {}
+    if "zod" in settings:
+        extra = kf.load(inputs / ZOD_LABELS)["train"]
+        if len(extra) != settings["zod"]["budget"]:
+            raise ValueError(f"{ZOD_LABELS} has {len(extra)} pictures, not {settings['zod']['budget']}")
+        write_labels(extra, sorted(extra), picture_root("zod"), yolo / "images" / "train", yolo / "labels" / "train", "zod_")
+        added, zod_params = added + len(extra), {"zod_labels_sha256": sha256((inputs / ZOD_LABELS).read_bytes())}
     write_labels(keyframes["val"], sorted(keyframes["val"]), picture_root() / "val", bdd / "images" / "val", bdd / "labels" / "val", "")
     (bdd / "dataset.yaml").write_text(yaml.safe_dump({"path": str(bdd), "train": "images/val", "val": "images/val", "names": dict(enumerate(YOLO_CLASSES))}))
     trial = {"experiment_name": TRIAL, "source": "fixture"} if epochs else {"experiment_name": settings.get("experiment", EXPERIMENT)}
@@ -220,15 +251,15 @@ def train(inputs: Path, strategy: str, seed: int, weights_dir: str, work: Path, 
         dataset_yaml=dataset_yaml, **trial, run_name=f"{strategy}-{model}-seed{seed}", split_hash=train_hash,
         val_split_hash=val_hash, config_path=REPO_ROOT / "configs" / "detection" / f"{model}_kitti.yaml", seed=seed, project_dir=work / "runs", weights=resolve_weights(model, weights_dir),
         extra_params={"epochs": epochs or todo["epochs"], "imgsz": todo["imgsz"], **({"batch": todo["batch"]} if "batch" in todo else {})},
-        tags={"step": "train", "strategy": strategy, "added_dataset": "bdd100k"},
+        tags={"step": "train", "strategy": strategy, "added_dataset": "bdd100k, zod" if zod_params else "bdd100k"},
         data_params={"strategy": strategy, "picks_sha256": sha256(picks_file), "selection_config_hash": hash_config_file(settings_file),
                      "bdd100k_labels_sha256": sha256((inputs / LABELS).read_bytes()), "train_labels_sha256": labels_sha256(yolo, "train"),
-                     "bdd100k_eval_protocol": PROTOCOL},
+                     "bdd100k_eval_protocol": PROTOCOL, **zod_params},
     )
     last = result.save_dir / "weights" / "last.pt"
     with mlflow.start_run(run_id=result.run_id), tempfile.TemporaryDirectory() as tmp:
         mlflow.log_artifact(str(last))  # before the checks: they must not cost the finished training
-        check_used(yolo / "labels" / "train.cache", counts["train"] + len(names))
+        check_used(yolo / "labels" / "train.cache", counts["train"] + added)
         for name, target, pictures in (("bdd100k", bdd / "dataset.yaml", len(keyframes["val"])), ("kitti", dataset_yaml, counts["val"])):
             metrics, recorder = score(last, target, todo["imgsz"], work)
             mlflow.log_metrics({f"last_{name}_{k}": v for k, v in metrics.items()})
@@ -257,7 +288,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--weights-dir", required=True)
     p.add_argument("--epochs", type=int, default=None, help="to try the script: goes to a smoke experiment")
     steps.add_parser("people").add_argument("--inputs", required=True, type=Path)
+    p = steps.add_parser("pack-zod")
+    for name in ("--labels", "--pictures", "--inputs"):
+        p.add_argument(name, required=True, type=Path)
     args = ap.parse_args(argv)
+    if args.step == "pack-zod":
+        print(json.dumps(pack_zod(args.labels, args.pictures, args.inputs, yaml.safe_load(PEOPLE_ZOD.read_text()))))
+        return 0
     if args.step == "pack":
         print(json.dumps(pack(args.labels, args.images, args.out)))
         return 0
@@ -280,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         try:
             run_id = train(args.inputs, args.strategy, args.seed, args.weights_dir, work, args.settings, args.epochs, args.model)
-        finally:  # the picture cache alone has about 16 GB, and the next training needs the disk
+        finally:  # the picture cache alone has 2.8 MB for each picture of 1280 x 720, and the next training needs the disk
             for folder in ("runs", "yolo", "bdd100k"):
                 shutil.rmtree(work / folder, ignore_errors=True)
     print(json.dumps({"run_id": run_id}))

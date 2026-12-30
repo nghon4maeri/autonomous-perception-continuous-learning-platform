@@ -84,6 +84,14 @@ def link_bdd100k(root: Path, data: Path, hashes: Path) -> dict[str, str]:
     return {f"bdd100k/images/{name}": sha256 for name, sha256 in expected.items()}
 
 
+def link_zod(root: Path, data: Path, hashes: Path) -> dict[str, str]:
+    """Links the pictures as zod/images. -> path below ``data`` -> sha256 of the local copy"""
+    expected = json.loads(gzip.decompress(hashes.read_bytes()))
+    (data / "zod").mkdir(parents=True)
+    (data / "zod" / "images").symlink_to(find(root, next(iter(expected))))
+    return {f"zod/images/{name}": sha256 for name, sha256 in expected.items()}
+
+
 def verify(data: Path, expected: Mapping[str, str]) -> None:
     """``expected``: path below ``data`` -> sha256."""
 
@@ -238,6 +246,8 @@ def main() -> int:
     verify(data, json.loads((bundle / "inputs" / "kitti_sha256.json").read_text()))
     if "bdd100k" in job:
         verify(data, link_bdd100k(INPUT, data, WORK / "inputs" / job["bdd100k"]))
+    if "zod" in job:
+        verify(data, link_zod(INPUT, data, WORK / "inputs" / job["zod"]))
     get_weights(WORK / "weights", job["weights"])
     manifest = check_velodyne(data, WORK / "inputs", OUTPUT, job["velodyne"]) if "velodyne" in job else None
     python = install(app, WORK / "venv", job.get("requirements", "train-cu121.txt"))

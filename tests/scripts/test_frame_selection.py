@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from datasets.adapters.bdd100k.keyframes import Keyframe
+from datasets.adapters.zod.keyframes import Picture
 from scripts import frame_selection as sel
 
 CAR = ("Car", (64.0, 72.0, 192.0, 216.0))
@@ -187,3 +188,78 @@ def test_without_a_gpu_nothing_starts(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sel.torch.cuda, "is_available", lambda: False)
     assert sel.main(["pick", "--inputs", str(tmp_path), "--work-dir", str(tmp_path)]) == 2
     assert "needs a GPU" in capsys.readouterr().err
+
+
+def test_zod_pictures_have_a_large_person_and_nothing_unclear(tmp_path, monkeypatch):
+    def picture(kind, height, unclear=0.0):
+        return Picture(Keyframe("unknown", "unknown", ((kind, (0.0, 0.0, 30.0, height)),)), unclear)
+
+    found = {"1": picture("Pedestrian", 60.0), "2": picture("Cyclist", 90.0, 20.0), "3": picture("Pedestrian", 59.0),
+             "4": picture("Car", 200.0), "5": picture("Pedestrian", 90.0, 21.0)}
+    settings = yaml.safe_load(sel.PEOPLE_ZOD.read_text())
+    settings["zod"]["budget"] = 2
+    assert sel.choose_zod(found, settings) == ["1", "2"]
+    for n in found:
+        (tmp_path / f"{n}.jpg").write_text(n)
+    monkeypatch.setattr(sel.zod, "read_archive", lambda path: found)
+    assert sel.pack_zod(tmp_path / "a", tmp_path, tmp_path, settings)["boxes_Cyclist"] == 1
+    assert list(sel.kf.load(tmp_path / sel.ZOD_LABELS)["train"]) == ["1", "2"]
+    assert json.loads(gzip.decompress((tmp_path / sel.ZOD_HASHES).read_bytes()))["2.jpg"] == sel.sha256(b"2")
+    settings["zod"]["budget"] = 3
+    with pytest.raises(ValueError):
+        sel.choose_zod(found, settings)
+
+
+def test_training_with_zod_differs_in_nothing_else():
+    without, with_zod = (yaml.safe_load(p.read_text()) for p in (sel.PEOPLE, sel.PEOPLE_ZOD))
+    assert with_zod.pop("zod") and with_zod.pop("experiment") != without.pop("experiment")
+    assert with_zod["training"].pop("models") == ["yolo11s"] and without["training"].pop("models")
+    assert with_zod == without
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_training_gets_the_zod_pictures_and_counts_them(tmp_path, monkeypatch, lost):
+    inputs, data, work = tmp_path / "in", tmp_path / "data", tmp_path / "w"
+    inputs.mkdir()
+    settings = yaml.safe_load(sel.PEOPLE_ZOD.read_text())
+    settings["budget"] = settings["zod"]["budget"] = 1
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump(settings))
+    sel.kf.save({"train": {"a-1": _frame(CAR)}, "val": {"v-2": _frame()}}, inputs / sel.LABELS)
+    sel.kf.save({"train": {"000007": _frame(CAR)}}, inputs / sel.ZOD_LABELS)
+    (inputs / sel.PICKS).write_text('{"people": ["a-1"]}')
+    for name in ("bdd100k/images/train/a-1", "bdd100k/images/val/v-2", "zod/images/000007"):
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / f"{name}.jpg").write_text(name)
+    monkeypatch.setattr(sel, "resolve_dataset_root", lambda name: data / "kitti/object")
+    monkeypatch.setattr(sel, "split_hashes", lambda *a: ("t", "v", {"train": 0, "val": 1}))
+    monkeypatch.setattr(sel, "resolve_weights", lambda *a: "w")
+    monkeypatch.setattr(sel, "ensure_dataset", lambda root, yolo, *a: (yolo / "d.yaml", None))
+    monkeypatch.setattr(sel, "score", lambda *a: ({"mAP50": 0.5}, SimpleNamespace(stats=SimpleNamespace(images=["x"], save=lambda p: p.write_text("s")))))
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'm.db'}")
+    sel.mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'm.db'}")
+    sel.mlflow.create_experiment("e", (tmp_path / "artifacts").as_uri())
+    seen = {}
+
+    class Trainer:
+        def __init__(self, **k): ...
+        def train(self, **k):
+            seen.update(k)
+            labels = sorted((work / "yolo/labels/train").glob("*.txt"))
+            with (work / "yolo/labels/train.cache").open("wb") as f:
+                np.save(f, {"labels": labels[lost:]})
+            (tmp_path / "r/weights").mkdir(parents=True)
+            (tmp_path / "r/weights/last.pt").write_text("w")
+            with sel.mlflow.start_run(experiment_id=sel.mlflow.get_experiment_by_name("e").experiment_id) as run:
+                return SimpleNamespace(save_dir=tmp_path / "r", run_id=run.info.run_id)
+
+    monkeypatch.setattr(sel, "YOLOTrainer", Trainer)
+    arguments = (inputs, "people", 42, "w", work, tmp_path / "s.yaml", None)
+    if lost:
+        with pytest.raises(RuntimeError, match="1 of 2"):
+            sel.train(*arguments)
+        return
+    sel.train(*arguments)
+    assert {p.name: p.read_text() for p in (work / "yolo/images/train").iterdir()} == {
+        "bdd100k_a-1.jpg": "bdd100k/images/train/a-1", "zod_000007.jpg": "zod/images/000007"}
+    assert seen["tags"]["added_dataset"] == "bdd100k, zod" and seen["experiment_name"] == settings["experiment"]
+    assert seen["data_params"]["zod_labels_sha256"] == sel.sha256((inputs / sel.ZOD_LABELS).read_bytes())

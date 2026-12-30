@@ -364,6 +364,21 @@ def test_bdd100k_pictures_are_linked_and_compared_with_the_official_archive(moun
         entry.verify(tmp_path / "data", expected)
 
 
+def test_zod_pictures_are_linked_compared_and_only_for_colab(mounted, tmp_path, kitti, monkeypatch):
+    (mounted / "zod").mkdir()
+    (mounted / "zod/000001.jpg").write_text("a")
+    hashes = tmp_path / job.ZOD_HASHES
+    hashes.write_bytes(gzip.compress(json.dumps({"000001.jpg": hashlib.sha256(b"a").hexdigest()}).encode()))
+    expected = entry.link_zod(mounted, tmp_path / "data", hashes)
+    entry.verify(tmp_path / "data", expected)
+    assert list(expected) == ["zod/images/000001.jpg"]
+    monkeypatch.setattr(job, "CODE", ("src/common", "requirements/train-cu121.txt"))
+    out = job.build("z", [["scripts/frame_selection.py train --work-dir {work}"]], [hashes], ["yolo11n"], kitti / "data/weights")
+    assert json.loads((out / "bundle/job.json").read_text())["zod"] == job.ZOD_HASHES
+    with pytest.raises(ValueError, match="colab_job.py"):
+        job.push("z")
+
+
 def test_missing_bdd100k_pictures_are_named(mounted, tmp_path):
     (tmp_path / "h.gz").write_bytes(gzip.compress(b'{"train/a-1.jpg": "0"}'))
     with pytest.raises(FileNotFoundError, match="train/a-1.jpg"):

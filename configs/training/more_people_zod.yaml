@@ -1,0 +1,19 @@
+# more_people.yaml with 10000 pictures of the Zenseact Open Dataset on top: persons and cyclists in European cities, many of them small.
+# The rule that decides about the result is in experiments/zod-pictures/spec.yaml.
+experiment: apcl/track-a/zod-people
+strategies: [people]
+budget: 10000
+seeds: [42, 43]           # of the training; 43 only if 42 passes
+people:
+  min_height_px: 60       # the choice is the one of more_people.yaml, taken over as picks.json
+
+zod:                      # chosen once, with the first seed, by `frame_selection.py pack-zod`
+  budget: 10000
+  min_height_px: 60       # of the largest pedestrian or cyclist in a picture of 1280 x 720, as above
+  max_unclear_px: 20      # no unclear object that may be a person or two-wheeler is higher: a training would take it for background
+
+training:
+  models: [yolo11s]
+  epochs: 40
+  imgsz: 640
+  weights: last           # no val picture chooses the epoch

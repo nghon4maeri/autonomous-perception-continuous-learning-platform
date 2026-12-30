@@ -64,6 +64,14 @@ datasets:
     local_available: false
     priority: 5
 
+  - id: zod
+    name: "Zenseact Open Dataset"
+    tier: secondary
+    status: available
+    manifest: manifests/zod.yaml
+    local_available: false
+    priority: 1
+
   # ── Synthetic / simulation sources ────────────────────────────────────────
 
   - id: carla

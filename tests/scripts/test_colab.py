@@ -1,6 +1,7 @@
 """scripts/colab_job.py and scripts/colab_entry.py without Colab, Kaggle or GPU."""
 
 import functools
+import gzip
 import io
 import json
 import os
@@ -81,6 +82,43 @@ def test_only_the_needed_part_of_an_archive_is_loaded(serve, tmp_path, monkeypat
     assert (tmp_path / "kitti-tracking/training/image_02").is_dir()
     if not lidar:
         assert sum(last - first + 1 for first, last in asked) < len(content) - 5000  # most of the point cloud was skipped
+
+
+def test_only_the_wanted_pictures_of_a_packed_tar_are_kept(tmp_path):
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+        for name in ("1.jpg", "2.jpg", "3.jpg"):
+            info = tarfile.TarInfo(f"1280x720_images/{name}")
+            info.size = len(name)
+            tar.addfile(info, io.BytesIO(name.encode()))
+    packed.seek(0)
+    assert entry.unpack_some(packed, {"1.jpg", "3.jpg", "9.jpg"}, tmp_path / "zod") == 2
+    assert {p.name: p.read_text() for p in (tmp_path / "zod").iterdir()} == {"1.jpg": "1.jpg", "3.jpg": "3.jpg"}
+
+
+def test_job_with_zod_loads_its_pictures_from_the_packed_tar(serve, tmp_path, monkeypatch):
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+        for name in ("1.jpg", "2.jpg"):
+            info = tarfile.TarInfo(f"1280x720_images/{name}")
+            info.size = 5
+            tar.addfile(info, io.BytesIO(name.encode()))
+    monkeypatch.setattr(entry, "INPUT", tmp_path)
+    monkeypatch.setattr(entry, "BLOCK", 50)
+    monkeypatch.setattr(entry, "ADDRESS", serve(_zip(FILES))[0] + "{}")
+    monkeypatch.setattr(entry, "ZOD", serve(packed.getvalue())[0])
+    (tmp_path / "bundle/inputs").mkdir(parents=True)
+    (tmp_path / "bundle/inputs/zod_sha256.json.gz.bin").write_bytes(gzip.compress(b'{"2.jpg": "0"}'))  # as kaggle_job.py names it
+    entry.attach({"zod": "zod_sha256.json.gz"})
+    assert [p.name for p in (tmp_path / "zod").iterdir()] == ["2.jpg"]
+
+
+def test_block_is_asked_for_again_after_a_pause(serve, monkeypatch):
+    remote, pauses = entry.RemoteFile(serve(b"content")[0]), []
+    opened, answers = remote._open, [OSError("503"), OSError("503")]
+    monkeypatch.setattr(entry.time, "sleep", pauses.append)
+    monkeypatch.setattr(remote, "_open", lambda *a: (_ for _ in ()).throw(answers.pop()) if answers else opened(*a))
+    assert remote.read() == b"content" and pauses == [5, 10]
 
 
 def test_server_without_parts_is_an_error(serve):

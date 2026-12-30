@@ -1,0 +1,41 @@
+# Written before the training.
+experiment:
+  name: zod-pictures
+  hypothesis: >-
+    10000 more pictures from European streets let YOLO11s find more of the small persons that it misses now, and more cyclists, without
+    losing anything on KITTI.
+  labels_per_picture:  # counted in the 10000 chosen pictures of each dataset, before the training; heights at the 640 input
+    persons_6_to_12_px: {bdd100k: 0.41, zod: 2.28}
+    persons_12_to_32_px: {bdd100k: 2.24, zod: 2.34}  # the group of the rule: ZOD doubles its number, not its share
+    persons_32_to_100_px: {bdd100k: 2.25, zod: 1.27}
+    persons_over_100_px: {bdd100k: 0.2, zod: 0.06}
+    cyclists: {bdd100k: 0.1, zod: 0.85}
+  dataset: kitti, bdd100k, zod (Zenseact Open Dataset, CC BY-SA 4.0, the copy at 1280 x 720 of 8bits-ai on Hugging Face, version 244c5a10)
+  split: "train: KITTI object train (3DOP list), the 10000 BDD100K train pictures of run 70107d25 and 10000 pictures of ZOD; val: KITTI object val (3769) and BDD100K val (10000)"
+  split_hash: {train: ea97296b1abe521e, val: 5adb268546dcedbe}
+  no_measuring_on_zod: the copy has neither the official split nor place and time of a picture, so ZOD is only learned from
+  baseline: yolo11s without the pictures of ZOD, seed 42 70107d25bef74e03abbaf2daeb320eff, seed 43 2cc85c2d8dbe4b3dba34302cd201c5eb
+  change: 10000 pictures of ZOD on top; the same epochs, COCO weights, input size and settings
+  metrics:
+    - recall of labelled persons by height at the 640 input (confidence 0.25, IoU 0.5) and false persons per picture; scripts/compare_persons.py defines and measures both and applies the rule
+    - mAP50 on both val sets
+    - 95% intervals from resampling whole drives (KITTI) and recordings (BDD100K)
+  decide_before_looking: >-
+    Keep it if on both val sets, for each seed against the baseline of the same seed: recall of persons of 12 to 32 px is at least 3 points
+    higher, mAP50 is at most 1 point lower, recall of persons of 32 to 100 px and of those over 100 px, each group by itself, is at most
+    1 point lower, and there are at most 20% more false persons per picture. The measured values decide, not their intervals.
+    Seed 43 is trained only if seed 42 passes. The CARLA scenarios run once at the end and choose nothing.
+  reported_only:
+    - AP50 of Cyclist on both val sets
+    - recall of children on JAAD as in experiments/real-children-recall; 16 children are too few to decide anything
+  seed: 42, then 43
+  hardware: Colab T4
+  config_path: configs/training/more_people_zod.yaml
+  mlflow_experiment: apcl/track-a/zod-people
+  limitations:
+    - more pictures for the same number of epochs also mean 1.7 times as many steps, so the effect of ZOD itself is not isolated
+    - the camera of ZOD sees 120 degrees with a fisheye lens, KITTI and BDD100K do not
+    - persons and cyclists under 12 px and cars under 8 px at 1280 get no label in the pictures of ZOD
+    - unclear vehicles stay in the pictures without a label
+    - so do about 1000 riders of motorcycles, scooters and wheelchairs of 20 px or more at 1280, next to 59561 labelled pedestrians
+  status: planned

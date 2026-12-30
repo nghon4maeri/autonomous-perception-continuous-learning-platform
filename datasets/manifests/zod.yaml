@@ -1,0 +1,99 @@
+# APCL Dataset Manifest — Zenseact Open Dataset (Frames)
+# Schema: apcl://schemas/dataset.schema.yaml
+# Official source: https://zod.zenseact.com/
+
+id: zod
+name: "Zenseact Open Dataset"
+version: "1.0"
+
+tier: secondary
+
+source_url: "https://zod.zenseact.com/"
+paper_url: "https://arxiv.org/abs/2305.02008"
+repository_url: "https://github.com/zenseact/zod"
+
+license:
+  spdx_or_name: "CC-BY-SA-4.0"
+  url: "https://creativecommons.org/licenses/by-sa/4.0/"
+  commercial_use: true
+  attribution_required: true
+  notes: >
+    The notice of Zenseact must accompany every public use (THIRD_PARTY_NOTICES.txt).
+    Not intended for military use, according to the notice.
+
+sensors:
+  - type: camera_rgb
+    count: 1
+    model: "unknown"
+    resolution: "3848x2168"
+    notes: >
+      Front camera with a fisheye lens of 120 degrees. The copy used here has
+      1280x720. The LiDAR scans of the official dataset are not in it.
+
+annotation_types:
+  - bbox_2d
+
+tasks:
+  - object_detection_2d
+
+access_requirements:
+  status: available
+  registration_required: false
+  approval_required: false
+  registration_url: "https://zod.zenseact.com/download/"
+  notes: >
+    Checked on 2026-12-30: the official link needs a request by email, and the
+    official torrents had no complete source. Used here is the copy
+    huggingface.co/datasets/8bits-ai/ZOD-Mini-2D-Road-Scenes, version 244c5a10,
+    which needs no account. It is not published by Zenseact.
+
+storage_estimate:
+  verified_at_source: true
+  splits:
+    images_1280x720: "21.6 GB"
+    annotations: "1.5 GB"
+  notes: >
+    Sizes of the archives of the copy: labels of 100000 pictures.
+
+coordinate_frame:
+  primary: "camera_front"
+  handedness: left
+  up_axis: "-y"
+  notes: >
+    Pixels, origin top-left, x right, y down. Boxes are given in the original
+    size of 3848x2168 and scaled by datasets/adapters/zod/keyframes.py.
+
+timestamp_format:
+  format: unknown
+  notes: >
+    The copy has no times, places or official split.
+
+class_mapping:
+  taxonomy_name: "ZOD"
+  num_classes: 3
+  classes:
+    - Car
+    - Pedestrian
+    - Cyclist
+  notes: >
+    As read here: Car is Vehicle of type Car or Van, Cyclist is Bicycle with a
+    rider. There is no class or age for children.
+
+splits_policy:
+  policy: custom
+  splits:
+    train: "10,000 chosen pictures, see configs/training/more_people_zod.yaml"
+  split_config_path: "../../configs/training/more_people_zod.yaml"
+  evaluation_server: false
+  notes: >
+    For training only. Without the official split and without place and time no
+    validation split may be made of the copy.
+
+apcl_modules:
+  - perception/detection_2d
+
+validation_rules:
+  - rule_id: check_picture_hashes
+    description: >
+      Compare every picture that a training reads with the sha256 of the local copy.
+    severity: error

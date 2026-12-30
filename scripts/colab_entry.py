@@ -1,17 +1,19 @@
 """What a Colab session of this project runs. scripts/colab_job.py starts it; it needs only the standard library.
 
 Colab has no attached datasets, and its own /kaggle/input cannot be written. This program lays out the same public Kaggle
-datasets in another folder, as a Kaggle notebook has them, and then runs kaggle_entry.py on it, which compares every file with its sha256, trains and writes the output.
+datasets in another folder, as a Kaggle notebook has them, adds pictures of ZOD from Hugging Face when the job needs them, and then runs kaggle_entry.py on it, which compares every file with its sha256, trains and writes the output.
 """
 
 from __future__ import annotations
 
+import gzip
 import http.client
 import io
 import json
 import os
 import sys
 import tarfile
+import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -23,7 +25,10 @@ ADDRESS = "https://www.kaggle.com/api/v1/datasets/download/{}"  # public dataset
 KITTI, BDD100K = "garymk/kitti-3d-object-detection-dataset", "marquis03/bdd100k"
 KITTI_PARTS = ("training/image_2/", "training/label_2/", "training/calib/", "devkit_object/mapping/")
 POINT_CLOUDS = "training/velodyne/"  # 13 GB, only for the 3D detector
+# A copy of the Zenseact Open Dataset (CC BY-SA 4.0) at 1280 x 720, at a fixed version; one archive with 22 GB.
+ZOD = "https://huggingface.co/datasets/8bits-ai/ZOD-Mini-2D-Road-Scenes/resolve/244c5a10859c6951830112fdb97072b83dddf92e/1280x720_images.tar.gz"
 BLOCK = 32 * 2**20
+PAUSE_S = 5  # before a block is asked for again, doubled each time
 
 
 class RemoteFile(io.RawIOBase):
@@ -79,6 +84,7 @@ class RemoteFile(io.RawIOBase):
             except (OSError, http.client.HTTPException):
                 if attempt == 4:
                     raise
+            time.sleep(PAUSE_S * 2**attempt)
         raise OSError(f"{self.url}: a part of the file came back too short")
 
 
@@ -88,6 +94,21 @@ def unpack(archive: zipfile.ZipFile, wanted: Callable[[str], bool], target: Path
     for entry in entries:
         archive.extract(entry, target)
     return len(entries)
+
+
+def unpack_some(source: io.RawIOBase, wanted: set[str], target: Path) -> int:
+    """The pictures with these names from a packed tar file, which can only be read from start to end. -> number of files"""
+    target.mkdir(parents=True)
+    missing = set(wanted)
+    with tarfile.open(fileobj=source, mode="r|gz") as archive:
+        for entry in archive:
+            name = Path(entry.name).name
+            if name in missing and entry.isfile():
+                (target / name).write_bytes(archive.extractfile(entry).read())
+                missing.remove(name)
+                if not missing:
+                    break
+    return len(wanted) - len(missing)  # kaggle_entry.py stops when one is missing
 
 
 def attach(job: dict) -> None:
@@ -100,6 +121,9 @@ def attach(job: dict) -> None:
         with zipfile.ZipFile(RemoteFile(ADDRESS.format(BDD100K))) as archive:
             count = unpack(archive, lambda name: name.endswith(".jpg") and "test" not in name.split("/"), INPUT / "bdd100k")
         print(f"BDD100K: {count} pictures", flush=True)
+    if "zod" in job:
+        wanted = json.loads(gzip.decompress((INPUT / "bundle" / "inputs" / f"{job['zod']}.bin").read_bytes()))
+        print(f"ZOD: {unpack_some(RemoteFile(ZOD), set(wanted), INPUT / 'zod')} pictures", flush=True)
 
 
 def main() -> int:

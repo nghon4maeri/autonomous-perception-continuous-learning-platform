@@ -47,6 +47,7 @@ TOOLKIT = {
 }
 KITTI = ("garymk/kitti-3d-object-detection-dataset", "leducnhuan/kitti-tracking")  # object benchmark with devkit, tracking
 BDD100K, BDD100K_HASHES = "marquis03/bdd100k", "bdd100k_sha256.json.gz"  # attached when these hashes are among the inputs
+ZOD_HASHES = "zod_sha256.json.gz"  # the same for the pictures of ZOD, which only scripts/colab_entry.py loads
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/{}.pt"
 MAX_HOURS = 11
 NOTE = (
@@ -146,6 +147,8 @@ def build(name: str, queues: list[list[str]], inputs: list[Path], weights: list[
                 "toolkit": {TOOLKIT_URL.format(name): sha256 for name, sha256 in TOOLKIT.items()}}
     if BDD100K_HASHES in {p.name for p in inputs}:
         job["bdd100k"] = BDD100K_HASHES
+    if ZOD_HASHES in {p.name for p in inputs}:
+        job["zod"] = ZOD_HASHES
     (bundle / "job.json").write_text(json.dumps(job, indent=1))
     shutil.copy(REPO_ROOT / "scripts" / "kaggle_entry.py", notebook)
     return out
@@ -163,7 +166,10 @@ def dataset_state(dataset: str) -> str:
 
 def push(name: str) -> str:
     """Publish the bundle as a dataset and start the notebook. -> its address"""
-    out, owner = folder_of(name), user()
+    out = folder_of(name)
+    if "zod" in json.loads((out / "bundle" / "job.json").read_text()):
+        raise ValueError("Kaggle has no copy of ZOD to attach: run this job with scripts/colab_job.py")
+    owner = user()
     dataset, notebook = f"{owner}/apcl-{name}-bundle", f"{owner}/apcl-{name}"
     (out / "bundle" / "dataset-metadata.json").write_text(json.dumps({
         "title": f"APCL {name} bundle", "id": dataset, "licenses": [{"name": "other"}], "description": NOTE,
