@@ -84,3 +84,13 @@ def test_results_come_home_even_if_the_notebook_cannot_be_made(tmp_path, monkeyp
     monkeypatch.setattr(job_notebook, "runs_of", lambda origin: [])
     assert kaggle_job.bring_home("people", "kaggle/apcl-people") == ({"old": "new"}, [])  # there is no job.json
     assert "no notebook in experiments/notebooks" in capsys.readouterr().err
+
+
+def test_scores_of_the_best_epoch_are_marked(tmp_path):
+    folder = tmp_path / "job"
+    (folder / "bundle").mkdir(parents=True)
+    (folder / "bundle" / "job.json").write_text(json.dumps({"queues": [[["scripts/x.py"]]], "commit": "a" * 40}))
+    run = {"name": "n", "id": "i", "experiment": "e", "status": "FINISHED", "start": "s", "details": {}}
+    text = job_notebook.save(folder, "colab/x", [run | {"scores": {"last_kitti_mAP50": 0.7, "mAP50": 0.8}}], tmp_path).read_text()
+    assert "| last_kitti_mAP50 | 0.7000 |" in text and "| mAP50 (best epoch on val, not comparable) | 0.8000 |" in text
+    assert "| mAP50 | 0.8000 |" in job_notebook.save(folder, "colab/x", [run | {"scores": {"mAP50": 0.8}}], tmp_path).read_text()

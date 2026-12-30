@@ -85,7 +85,10 @@ def save(folder: Path, origin: str, runs: list[dict], target: Path | None = None
         table += [f"**{r['name']}**, `{r['id']}`, {r['experiment']}, {r['status']}, started {r['start']}", ""]
         table += [f"{k}: {v}\n" for k, v in r["details"].items()]
         if r["scores"]:
-            table += ["| Metric | Last value |", "|---|---|", *(f"| {k} | {v:.4f} |" for k, v in r["scores"].items()), ""]
+            both = any(k.startswith("last_") for k in r["scores"])  # then the others are of the best epoch, which the val split chose
+            table += ["| Metric | Last value |", "|---|---|", *(
+                f"| {k}{' (best epoch on val, not comparable)' if both and not k.startswith('last_') else ''} | {v:.4f} |"
+                for k, v in r["scores"].items()), ""]
     cells.append(cell("markdown", "\n".join(table if runs else [*table, "None: the job left no finished run."])))
     logs = sorted((output / "logs").glob("*.log")) or sorted(output.glob("*.log")) or sorted(folder.glob("colab.log"))
     if not logs:

@@ -3,7 +3,7 @@
 #
 #   scripts/apcl_store.sh cluster   # in minikube (configs/kubernetes/storage): the normal place, pods reach them there
 #   scripts/apcl_store.sh laptop    # with Docker Compose: while minikube is stopped, for CARLA or a measurement on the GPU
-#   scripts/apcl_store.sh up        # stay in the cluster if they run there, else laptop (make dev-up)
+#   scripts/apcl_store.sh up        # leave them alone if they answer, else start them where they were (make dev-up)
 #   scripts/apcl_store.sh down      # stop them in both places (make dev-down)
 #   scripts/apcl_store.sh status
 #
@@ -27,11 +27,16 @@ wait_for_both() {
   echo "error: no answer on localhost:9000 or localhost:5000" >&2; exit 1
 }
 dir=""
+# Sets $dir to APCL_STORE_DIR as Compose reads it, with quotes and variables in .env. A missing password stops here too.
+find_folder() {
+  local config
+  config="$(compose config --format json)"
+  dir="$(python3 -c 'import json, os, sys
+print(next(os.path.dirname(v["source"]) for v in json.load(sys.stdin)["services"]["seaweedfs"]["volumes"] if v["target"] == "/data"))' <<<"$config")"
+  [[ "$dir" != *\$* ]] || { echo "error: APCL_STORE_DIR in .env has a \$ that stands for nothing" >&2; exit 1; }
+}
 # Made here, as this user: a folder made by Docker or Kubernetes would belong to root. Closed to other users of the machine.
 make_folders() {
-  dir="$(sed -nE 's/^APCL_STORE_DIR=//p' .env | tail -1)"
-  dir="${APCL_STORE_DIR:-${dir//\$\{HOME\}/$HOME}}"
-  : "${dir:?set APCL_STORE_DIR in .env}"
   if [[ -f "$APCL_MLRUNS_DIR/mlflow.db" && ! -L "$APCL_MLRUNS_DIR" && ! -e "$dir/mlflow/mlruns/mlflow.db" ]]; then
     echo "error: $APCL_MLRUNS_DIR has runs and $dir has none: move them to $dir/mlflow/mlruns first" >&2; exit 1
   fi
@@ -57,8 +62,20 @@ leave_cluster() {
 }
 serves_in_cluster() { in_cluster && [[ "$(kubectl -n "$NS" get deployment -o jsonpath='{.items[*].spec.replicas}')" == "1 1" ]]; }
 
+start_forwards() {
+  stop_forwards
+  for pair in seaweedfs:9000 mlflow:5000; do
+    systemd-run --user --quiet --unit="apcl-forward-${pair%:*}" --property=Restart=always --property=RestartSec=2 \
+      --property=StartLimitIntervalSec=0 --setenv=KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
+      "$(command -v kubectl)" --context minikube -n "$NS" port-forward --address 127.0.0.1 "service/apcl-${pair%:*}" "${pair#*:}"
+  done
+}
+
 command="${1:-}"
 if [[ "$command" == up ]]; then
+  if answers http://127.0.0.1:9000/healthz && answers http://127.0.0.1:5000/health; then
+    echo "object store and MLflow: they run already. To apply changed settings: $0 laptop, or $0 cluster"; exit 0  # not restarted: a program may be writing to them
+  fi
   command=laptop
   if serves_in_cluster; then command=cluster; fi
 fi
@@ -72,10 +89,11 @@ cluster)
     echo "error: Istio (ztunnel) is not running in the cluster, and it is what restricts who reaches the two services" >&2; exit 1; }
   [[ "$APCL_MLRUNS_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "error: APCL_MLRUNS_DIR may have letters, digits and . _ / - only" >&2; exit 1; }
   [[ "$APCL_UID:$APCL_GID" == 1000:1000 ]] || { echo "error: configs/kubernetes/storage is written for user and group 1000" >&2; exit 1; }
-  make_folders
+  find_folder
   mounted="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/apcl-store"}}{{.Source}}{{end}}{{end}}' minikube)"
-  [[ "$mounted" == "$(realpath "$dir")" ]] || {
+  [[ -n "$mounted" && "$(realpath "$mounted")" == "$(realpath "$dir")" ]] || {
     echo "error: the node has $mounted as /apcl-store, and APCL_STORE_DIR is $dir" >&2; exit 1; }
+  make_folders
   # The settings come from the compose files, so that there is one copy of them. Asked first: a missing password stops here.
   settings="$(compose config --format json)"
   settings="${settings//\$\$/\$}"  # Compose prints every $ twice
@@ -104,25 +122,24 @@ print(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
      "data": {"auth.ini": d["configs"]["mlflow_auth"]["content"]}}]}))' "$NS" <<<"$settings" \
     | kubectl apply --server-side -f -
 
+  trap '[[ $? == 0 ]] || echo "error: the switch did not end; to go back: $0 laptop" >&2' EXIT
   stop_forwards
   compose stop mlflow seaweedfs  # both wait for what they are writing
   kubectl kustomize configs/kubernetes/storage | sed "s|/set-by-apcl-store|$APCL_MLRUNS_DIR|g" | kubectl apply -f -
   kubectl -n "$NS" rollout restart deployment/apcl-seaweedfs deployment/apcl-mlflow  # they read their secrets when they start
   for service in seaweedfs mlflow; do
     kubectl -n "$NS" rollout status "deployment/apcl-$service" --timeout=240s || {
-      echo "error: apcl-$service does not start in the cluster; to go back: $0 laptop" >&2; exit 1; }
+      echo "error: apcl-$service does not start in the cluster" >&2; exit 1; }
   done
-  for pair in seaweedfs:9000 mlflow:5000; do
-    systemd-run --user --quiet --unit="apcl-forward-${pair%:*}" --property=Restart=always --property=RestartSec=2 \
-      --property=StartLimitIntervalSec=0 --setenv=KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
-      "$(command -v kubectl)" --context minikube -n "$NS" port-forward --address 127.0.0.1 "service/apcl-${pair%:*}" "${pair#*:}"
-  done
+  start_forwards
   wait_for_both
+  trap - EXIT
   ;;
 laptop)
+  find_folder
+  make_folders  # first, so that a mistake in .env stops nothing
   leave_cluster
   docker network inspect apcl_network >/dev/null 2>&1 || docker network create apcl_network
-  make_folders
   # New containers: one whose port was taken at its last start has lost its network, and would start without it.
   compose up -d --wait --force-recreate || { compose stop; exit 1; }  # else they would try again by themselves at any time
   wait_for_both
