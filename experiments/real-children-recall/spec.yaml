@@ -1,0 +1,58 @@
+# Written after the labels were counted and before any model saw a picture of JAAD.
+experiment:
+  name: real-children-recall
+  hypothesis: >-
+    Children on real streets are found less often than adults of the same height in the picture. If not, the missed child of the CARLA
+    scenario pedestrian_crossing_child comes from the simulated picture, and training for children would not follow from it.
+  dataset: JAAD 2.0 (MIT labels, CC BY 4.0 videos), labels of commit d2feeac998366e47ecc54e5533c8a3fa61141dda; measured only, nothing is trained or tuned on it
+  split: all videos that have a person with an age label; the official split does not matter as long as nothing is trained on JAAD
+  split_hash: 611f4e0dc302a979   # sha256 over the sorted names of the 320 videos, first 16 characters
+  labels_counted: >-
+    16 persons are labelled child (12 of them in 7 test videos, 4 in 2 train videos), 34 young, 540 adult, 96 senior. Only the 686 persons
+    with behaviour labels have an age.
+  baseline: adults and seniors in the same videos set, weighted to the heights of the children
+  metrics:
+    - >-
+      recall at confidence 0.25 and IoU 0.5 for class Pedestrian, on every 10th frame, persons whose occlusion is not full; one detection
+      finds one person, and persons without an age and groups take part in the matching but are not counted
+    - >-
+      difference child minus adult and senior at the same height: recall in the height groups 12-20, 20-32, 32-50, 50-80, 80-130 and over
+      130 px at the 640 input, averaged with the number of children in each group; groups without 30 adults are left out of both
+    - 95% interval from 1000 resamples of whole videos
+  models:
+    yolo11s_seed42: 70107d25bef74e03abbaf2daeb320eff   # last.pt, input 640
+    yolo11s_seed43: 2cc85c2d8dbe4b3dba34302cd201c5eb   # last.pt, input 640
+    yolo11s_1280_seed42: 8615cd4de98e452dad79f274a6945179   # last.pt, input 1280, reported only
+  decide_before_looking: >-
+    A weakness on real children is taken as shown if for both seeds at 640 the difference is -10 points or lower and its interval is below
+    zero. It is taken as absent if for both seeds the interval stays above -10 points. Anything else is undecided and needs more children.
+  seed: 0 for the resampling
+  hardware: laptop CPU
+  config_path: experiments/real-children-recall/spec.yaml
+  mlflow_experiment: apcl/track-a/jaad-children
+  limitations:
+    - 16 children in about 9 videos, so the interval will be wide and a result may rest on a few families
+    - the age was judged by people from the video, and young stands apart from child and adult
+    - the frames of one video are alike, therefore whole videos are resampled
+    - the videos are compressed, and the camera differs from KITTI and BDD100K
+  mlflow_run: d3f16a2ec25b4943b27ca1c77247147c
+  results:   # child | adult and senior at the same height; difference in points with 95% interval; 16 children in 9 videos
+    yolo11s_seed42: "44.7 | 80.2; -35.5 [-49.9, -21.0]"
+    yolo11s_seed43: "50.2 | 80.3; -30.1 [-48.2, -14.1]"
+    yolo11s_1280_seed42: "61.4 | 87.5; -26.1 [-37.3, -15.4]"
+  seen_afterwards:   # not part of the rule
+    - >-
+      in 93% of the counted frames the child overlaps another labelled person (at least 20% of the child's box), against 31% for adults.
+      Among those who overlap somebody the difference is -26.0 and -20.5 for the two seeds
+    - >-
+      of the frames with a missed child, those under 12 px included, the child lies at least 70% inside a box detected as a person in 75 of
+      127 (seed 42), 64 of 116 (seed 43) and 55 of 91 (1280). In the pictures looked at that box often holds the adult beside them. Whose
+      box it is was not measured, and there is no such number for adults
+    - >-
+      children who overlap nobody are only 14 frames of 6 children; there the difference is -21.4 for both seeds at 640 and +1.5 at 1280
+  conclusion: >-
+    Shown by the rule: on real streets both networks find children less often than adults of the same height, so the weakness is not only
+    one of the simulated picture. Many missed children lie inside the box of another detected person, so merged boxes may explain a part of
+    the gap; this was not tested, and the gap is also there in the few frames without overlap. The CARLA scenario has a child that crosses
+    alone, so it does not cover a child beside an adult. JAAD cannot train for it: 4 children in its train split.
+  status: complete

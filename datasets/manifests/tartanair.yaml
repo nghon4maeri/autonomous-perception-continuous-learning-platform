@@ -13,15 +13,14 @@ paper_url: "https://arxiv.org/abs/2011.00359"
 repository_url: "https://github.com/castacks/tartanair_tools"
 
 license:
-  spdx_or_name: "MIT"
-  url: "https://github.com/castacks/tartanair_tools/blob/master/LICENSE"
+  spdx_or_name: "CC-BY-4.0"
+  url: "https://creativecommons.org/licenses/by/4.0/"
   commercial_use: true
-  attribution_required: false
+  attribution_required: true
   notes: >
-    MIT License applies to both TartanAir and TartanGround datasets and their
-    associated tools. Verify the license file in the repository for the specific
-    version/release being used, as separate dataset variants may carry separate
-    terms.
+    TartanAir data is under CC BY 4.0 according to
+    https://theairlab.org/tartanair-dataset/ (checked 2026-12-30). TartanGround
+    may carry other terms: check its page before use.
 
 sensors:
   - type: camera_rgb

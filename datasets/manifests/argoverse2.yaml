@@ -67,15 +67,15 @@ tasks:
   - motion_prediction       # Argoverse 2 Motion Forecasting is a separate dataset
 
 access_requirements:
-  status: registration_required
-  registration_required: true
+  status: available
+  registration_required: false
   approval_required: false
   download_tool: "s5cmd"
   registration_url: "https://www.argoverse.org/av2.html"
   notes: >
-    Free registration required. After accepting the license terms, data is
-    downloaded from Amazon Web Services S3 using the s5cmd tool (a high-
-    performance S3 client). Instructions at
+    No account needed (checked 2026-12-30). Data is downloaded from Amazon Web
+    Services S3 with the s5cmd tool and --no-sign-request, or as tar shards.
+    The non-commercial license applies. Instructions at
     https://argoverse.github.io/user-guide/getting_started.html.
     Install s5cmd: https://github.com/peak/s5cmd
 

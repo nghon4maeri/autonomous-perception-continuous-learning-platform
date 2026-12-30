@@ -51,7 +51,7 @@ datasets:
   - id: argoverse2
     name: "Argoverse 2 Sensor Dataset"
     tier: primary
-    status: registration_required
+    status: available
     manifest: manifests/argoverse2.yaml
     local_available: false
     priority: 4
