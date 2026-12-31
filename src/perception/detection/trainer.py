@@ -278,10 +278,12 @@ class YOLOTrainer:
         data_params: dict[str, str] | None = None,
         latency_images: Sequence[Path] | None = None,
         eval_protocol: str = EVAL_PROTOCOL,
+        dataset: str = "kitti",
     ) -> TrainResult:
         """``data_params``: extra MLflow params that identify the training data (label hashes).
         ``latency_images``: measure the time per frame of the best weights on these images (needs CUDA).
-        ``eval_protocol``: what the logged scores were measured on, when it is not the official val split."""
+        ``eval_protocol``: what the logged scores were measured on, when it is not the official val split.
+        ``dataset``: the one that ``split_hash`` describes."""
         # Fail fast, before any MLflow run exists.
         validate_source(source, experiment_name)
         if source == "real" and not val_split_hash:
@@ -346,12 +348,12 @@ class YOLOTrainer:
 
         with start_apcl_run(
             experiment_name, run_name,
-            track="A", dataset="kitti", split="train", source=source, tags=tags,
+            track="A", dataset=dataset, split="train", source=source, tags=tags,
         ) as run:
             log_required_params(
                 split_hash=split_hash,
                 seed=seed,
-                dataset_id="kitti",
+                dataset_id=dataset,
                 profile=self.profile,
                 model_config_hash=hash_config_file(config_path),
                 hardware=hardware_str,

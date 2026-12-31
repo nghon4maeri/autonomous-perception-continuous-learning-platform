@@ -1,0 +1,60 @@
+# Written before the recording and the trainings.
+experiment:
+  name: sim-to-real
+  hypothesis: >-
+    A detector that learned only from CARLA finds far fewer road users on real streets. Pictures with random weather, light, traffic and
+    camera noise carry over better than pictures of clear noons, and next to real pictures they help to find small persons.
+  arms:  # configs/training/sim_to_real.yaml
+    carla: 4000 pictures of 80 drives at clear noon, always the same number of vehicles and walkers, no noise
+    carla_dr: 4000 pictures of 80 drives from the same maps and starting places with random weather, sun, traffic and camera noise
+    carla_dr_real: the pictures of carla_dr on top of KITTI train and the 10000 BDD100K pictures of run 70107d25
+  dataset: carla (own recordings with CARLA 0.9.16), kitti, bdd100k
+  split: "train: whole CARLA drives, for carla_dr_real also KITTI object train (3DOP list) and 10000 BDD100K train pictures; val: KITTI object val (3769) and BDD100K val (10000), no CARLA"
+  split_hash: {kitti_train: ea97296b1abe521e, val: 5adb268546dcedbe, carla: logged with each run (hash of the drives and all their labels)}
+  apart_from_the_gate: >-
+    The nine CARLA scenarios that decide about a new model (configs/carla/scenarios) are in Town04 and Town05. The training uses Town01,
+    Town02, Town03 and Town10HD and none of the persons and vehicles of the scenarios. The recorder, the packing and the training each stop when
+    that is not so (check_apart in src/perception/domain/randomizer.py).
+  baseline: >-
+    carla_dr is compared with carla, seed by seed. carla_dr_real is compared with the same training without CARLA: seed 42
+    70107d25bef74e03abbaf2daeb320eff, seed 43 2cc85c2d8dbe4b3dba34302cd201c5eb
+  change: the pictures; the same model (YOLO11s from COCO weights), 40 epochs, input 640 and settings
+  metrics:
+    - mAP50 of the three classes on both real val sets, last epoch (protocol of scripts/frame_selection.py)
+    - recall of labelled persons by height at the 640 input and false persons per picture; scripts/compare_persons.py
+    - 95% intervals from resampling whole drives (KITTI) and recordings (BDD100K)
+  decide_before_looking:
+    randomization_helps: >-
+      carla_dr against carla, on both val sets: mAP50 is at least 3 points higher and its interval is above 0.
+    carla_helps_real_pictures: >-
+      carla_dr_real against the baseline, the rule of experiments/zod-pictures/spec.yaml: on both val sets recall of persons of 12 to 32 px at least
+      3 points higher, mAP50 at most 1 point lower, recall of persons of 32 to 100 px and of those over 100 px each at most 1 point
+      lower, at most 20% more false persons per picture. Only this one can lead to a new model.
+    seeds: each of the two needs both seeds; seed 43 of a comparison is trained only if seed 42 passes. A comparison that fails is written down and ends.
+    no_second_try: the bounds of the randomization stay as they are after the first look at a score on real pictures
+  reported_only:
+    - AP50 of each class
+    - how far carla stays behind the real baseline, which is the gap between simulator and street for this model
+    - the CARLA scenarios of the gate, once at the end and only for a model that passes; one that has seen the simulator has an advantage there, so they show no progress on real streets
+  before_the_recording:  # none of this is done; the recorder has only run against a stand-in for the server
+    - record 3 drives of each arm with --only 3 and look at the boxes drawn on the pictures, above all at riders on bicycles, at vans, at night and in fog, and whether anything of the own vehicle hides the view
+    - count persons, cars and cyclists by height in both arms; if one arm has more than 1.3 times the persons of the other, correct the traffic of the plain arm before any training
+  seed: 42, then 43
+  hardware: recording on the laptop GPU (CARLA alone, nothing else running), training on a Colab T4
+  config_path: configs/training/sim_to_real.yaml
+  commands: |  # <drives>, <inputs> and APCL_JOBS_DIR on the large partition: the job keeps two more copies of the pictures
+    export APCL_JOBS_DIR=<jobs>; python scripts/frame_selection.py people --inputs <inputs>   # picks.json, needs keyframes.json.gz there
+    python scripts/record_carla_drives.py --arm plain --out <drives>          # and --arm randomized
+    python scripts/train_sim_to_real.py pack --drives <drives> --pictures plain --out <inputs>       # and randomized
+    python scripts/kaggle_job.py build --name sim-real --weights yolo11s --input <inputs>/{carla_plain.tar,carla_randomized.tar,keyframes.json.gz,bdd100k_sha256.json.gz,picks.json} \
+      --gpu0 "scripts/train_sim_to_real.py train --inputs {inputs} --arm carla --seed 42 --weights-dir {weights} --work-dir {work}" ...  # one --gpu0 for each arm
+    python scripts/colab_job.py --name sim-real
+  mlflow_experiment: apcl/track-a/sim-to-real
+  limitations:
+    - randomization changes weather, light, traffic and noise at once; which of them helps is not measured
+    - COCO weights have seen real persons, cars and bicycles, so the CARLA arms do not start without knowledge of real pictures
+    - the pictures are cut like those of KITTI (1242 x 375); BDD100K has another camera, so the gap there is one of view as well
+    - boxes in CARLA surround the visible pixels, people drew those of KITTI and BDD100K
+    - trucks, buses and motorcycles are missing in CARLA, on the real pictures they are there without a label
+    - the traffic of the simulator is not the same in both arms after the start, because their numbers of vehicles differ
+  status: planned

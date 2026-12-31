@@ -420,3 +420,10 @@ def test_det3d_job_brings_its_own_compiler(kitti, tmp_path, monkeypatch):
     assert (home / "bin/nvcc").is_file() and (home / "lib64/libcudart.so").is_file() and not list((tmp_path / "work").glob("*.bz2"))
     with pytest.raises(SystemExit, match="not the expected file"):
         entry.get_toolkit(tmp_path / "other/cuda", {"https://x/a.tar.bz2": "0" * 64})
+
+
+def test_a_job_with_large_inputs_can_be_kept_elsewhere(monkeypatch, tmp_path):
+    monkeypatch.delenv("APCL_JOBS_DIR", raising=False)
+    assert job.folder_of("a") == job.REPO_ROOT / "runs/kaggle/a"
+    monkeypatch.setenv("APCL_JOBS_DIR", str(tmp_path))
+    assert job.folder_of("a") == tmp_path / "a"

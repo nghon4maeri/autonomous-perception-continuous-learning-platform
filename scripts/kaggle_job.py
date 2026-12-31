@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -35,7 +36,8 @@ if str(REPO_ROOT) not in sys.path:
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 
 CODE = ("src", "datasets/adapters", "configs/detection", "configs/training", "schemas/kafka", "scripts/train_detection.py",
-        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt", "scripts/frame_selection.py", "THIRD_PARTY_NOTICES.txt")
+        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt", "scripts/frame_selection.py", "THIRD_PARTY_NOTICES.txt",
+        "scripts/train_sim_to_real.py", "configs/carla/scenarios")
 DET3D, DET3D_REQUIREMENTS, DET3D_SCANS = "scripts/train_det3d.py", "det3d-cu121.txt", 7481  # its own environment and data
 # The notebook's own CUDA is a major version too new for PyTorch. These packages of NVIDIA's conda channel hold a compiler
 # and headers that work with CUDA 12.1 and with a recent gcc; they are unpacked, not installed.
@@ -51,14 +53,16 @@ ZOD_HASHES = "zod_sha256.json.gz"  # the same for the pictures of ZOD, which onl
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/{}.pt"
 MAX_HOURS = 11
 NOTE = (
-    "Public training job of the APCL project: code, frame lists and file hashes. It contains no pictures. KITTI (CC BY-NC-SA 3.0, "
+    "Public training job of the APCL project: code, frame lists and file hashes. It contains no picture of a real street; "
+    "pictures of the CARLA simulator (assets CC-BY), if any, were rendered for this project. KITTI (CC BY-NC-SA 3.0, "
     "www.cvlibs.net/datasets/kitti), BDD100K (Copyright 2018 The Regents of the University of California, for education, research "
     "and not-for-profit use) and the Ultralytics weights (AGPL-3.0) come from their own public sources."
 )
 
 
 def folder_of(name: str) -> Path:
-    return REPO_ROOT / "runs" / "kaggle" / name
+    """APCL_JOBS_DIR: where the jobs are kept instead, for one with large inputs. Set it for every command of that job."""
+    return Path(os.environ.get("APCL_JOBS_DIR") or REPO_ROOT / "runs" / "kaggle") / name
 
 
 def git(*args: str) -> str:

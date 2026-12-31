@@ -1,0 +1,59 @@
+# How far do pictures from CARLA carry over to real streets, and does domain randomization help?
+# The rule that decides about the result is in experiments/sim-to-real/spec.yaml.
+experiment: apcl/track-a/sim-to-real
+seeds: [42, 43]             # of the training; 43 only if 42 passes
+
+recording:                  # scripts/record_carla_drives.py, one drive after the other
+  maps: [Town01_Opt, Town02_Opt, Town03_Opt, Town10HD_Opt]  # the scenarios of the gate are in Town04 and Town05
+  drives_per_map: 20
+  pictures_per_drive: 50    # 4000 pictures in each arm, about as many as the train split of KITTI (3712)
+  seed: 42
+  plain:                    # every drive alike
+    weather:                # carla.WeatherParameters.ClearNoon of 0.9.16
+      cloudiness: 5
+      precipitation: 0
+      precipitation_deposits: 0
+      wind_intensity: 10
+      sun_azimuth_angle: -1
+      sun_altitude_angle: 45
+      fog_density: 2
+      fog_distance: 0.75
+      fog_falloff: 0.1
+      wetness: 0
+      scattering_intensity: 1
+      mie_scattering_scale: 0.03
+      rayleigh_scattering_scale: 0.0331
+      dust_storm: 0
+    vehicles: 45            # the middle of the bounds below, so that both arms show about as many objects
+    walkers: 80
+    jpeg_quality: 95
+  randomized:               # drawn evenly between the bounds for each drive
+    weather:
+      cloudiness: [0, 100]
+      wind_intensity: [0, 100]
+      sun_azimuth_angle: [0, 360]
+      sun_altitude_angle: [5, 90]
+    sometimes:              # in this share of the drives, on top of the above
+      fog: {share: 0.2, weather: {fog_density: [5, 40], fog_distance: [0, 60]}}
+      night: {share: 0.3, weather: {sun_altitude_angle: [-30, -5]}}
+      rain: {share: 0.3, weather: {cloudiness: [60, 100], precipitation: [10, 100], precipitation_deposits: [10, 100], wetness: [30, 100]}}
+    traffic: {vehicles: [10, 80], walkers: [20, 140]}
+    noise:
+      gain: [0.7, 1.3]
+      gamma: [0.8, 1.25]
+      warmth: [-0.1, 0.1]
+      blur_px: [0, 1.2]
+      noise: [0, 8]
+      jpeg_quality: [50, 95]
+
+arms:                       # what each training sees; real: KITTI train and the 10000 pictures of more_people.yaml
+  carla: {pictures: plain, real: false}
+  carla_dr: {pictures: randomized, real: false}
+  carla_dr_real: {pictures: randomized, real: true}
+picks_sha256: 7c61ab416a1092c6071a5aee76cc47cdd59e167a540a82d18bf9e8d578f47d7f  # picks.json of the baseline runs 70107d25 and 2cc85c2d
+
+training:
+  model: yolo11s
+  epochs: 40
+  imgsz: 640
+  weights: last             # no val picture chooses the epoch
