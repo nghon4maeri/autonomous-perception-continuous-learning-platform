@@ -7,7 +7,7 @@ experiment:
   split_hash: {train: ea97296b1abe521e, val: 5adb268546dcedbe}
   runs:
     seed_666: {without: 0abf91d28b52404191becc53679daf9d, with: 83b6787f5a654c0ca8a439aac73849dd}
-    seed_1666: {without: to be trained, with: to be trained}
+    seed_1666: {without: 8f7ab304308546ceb1fab06a2e74545e, with: c3f72925e2b6423f9ba65be2655062cc}
   change: only the training seed; x, y, z only, 60 epochs, code of OpenPCDet and point clouds as before
   metrics:
     - AP40 3D moderate per class, official KITTI evaluation of OpenPCDet
@@ -22,4 +22,15 @@ experiment:
     - 1666 and not 667, because OpenPCDet gives data loader worker i the seed + i, and neighbouring seeds would share most of them
     - two seeds show the size of the spread only roughly
     - seed 666 without road planes ran on Kaggle, the other three on Colab
-  status: draft
+  results:  # AP40 3D moderate on KITTI val (3DOP): car / pedestrian / cyclist, last epoch
+    without_road_planes: {seed_666: 75.46 / 40.22 / 60.24, seed_1666: 75.07 / 42.34 / 57.94}
+    with_road_planes: {seed_666: 78.32 / 47.66 / 58.70, seed_1666: 78.57 / 47.10 / 57.62}
+    gain_with_road_planes: {seed_666: +2.87 / +7.44 / -1.55, seed_1666: +3.51 / +4.76 / -0.32, mean: +3.19 / +6.10 / -0.93}
+    mean_of_the_three_classes: "+2.78"
+    seen_afterwards_easy: "not part of the rule: the easy cyclist falls by 3.13 and 3.64 points, from 77.9 to 74.5 on average"
+  conclusion: >-
+    The rule is met: the mean of the three classes rises by 2.8 points and the pedestrian rises with each seed. The cyclist falls by 0.93
+    points on average, just inside the limit of 1. It fell with both seeds, so the loss may be real, though smaller than the 2.3 points that
+    the seed alone moves the cyclist without road planes. Among easy cyclists the loss is larger, 3.4 points. Road planes are kept, and a run with 80 epochs is worth its time.
+  rule_met: true
+  status: complete
