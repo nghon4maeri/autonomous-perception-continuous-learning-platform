@@ -1,0 +1,10 @@
+# The dashboards for the cluster, from the same files as on Docker Compose. Used by configs/kubernetes/grafana, which has its own
+# address of Prometheus: in the cluster the mesh checks who asks, not a password.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apcl-monitoring
+configMapGenerator:
+  - name: apcl-grafana-dashboards
+    files: [dashboards/apcl-phase3.json]
+  - name: apcl-grafana-dashboard-providers
+    files: [provisioning/dashboards/apcl.yml]

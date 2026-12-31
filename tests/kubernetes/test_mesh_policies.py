@@ -144,11 +144,12 @@ def test_predictor_pods_reachable_only_via_waypoint_and_metrics_only_by_promethe
         assert set(r) == {"from", "to"}  # no rule without a source or a port
 
 
-def test_prometheus_api_only_for_keda_operator():
+def test_prometheus_api_only_for_keda_operator_and_grafana():
     p = _policies()["apcl-monitoring/apcl-prometheus"]
     assert p["spec"]["selector"]["matchLabels"] == {"app": "apcl-prometheus"}
     (rule,) = p["spec"]["rules"]
-    assert _principals(rule) == {"cluster.local/ns/keda/sa/keda-operator"}
+    assert _principals(rule) == {
+        "cluster.local/ns/keda/sa/keda-operator", "cluster.local/ns/apcl-monitoring/sa/apcl-grafana"}
     assert _operations(p) == [{"ports": ["9090"]}]
 
 
@@ -156,12 +157,12 @@ def test_policy_principals_name_existing_service_accounts():
     """Every apcl-* principal in a policy is a ServiceAccount defined in the repo."""
     defined = {
         f"cluster.local/ns/{sa['metadata']['namespace']}/sa/{sa['metadata']['name']}"
-        for root in (K8S / "serving", K8S / "monitoring", K8S / "monitors", K8S / "streaming", K8S / "retraining")
-        for sa in _kind(_overlay_docs(root), "ServiceAccount")
+        for root in ("serving", "monitoring", "monitors", "streaming", "retraining", "fusion", "grafana")
+        for sa in _kind(_overlay_docs(K8S / root), "ServiceAccount")
     }
     defined.add("cluster.local/ns/apcl-gateway/sa/apcl-gateway")  # configs/kubernetes/gitops/namespaces.yaml, see test_gitops.py
     defined.add(WAYPOINT_PRINCIPAL)  # created by Istio for the Gateway
-    for name, p in _policies([d for r in ("streaming", "monitors", "retraining") for d in _overlay_docs(K8S / r)] + _docs()).items():
+    for name, p in _policies([d for r in ("streaming", "monitors", "retraining", "fusion") for d in _overlay_docs(K8S / r)] + _docs()).items():
         for rule in p["spec"].get("rules", []):
             for principal in _principals(rule):
                 if "/sa/apcl-" in principal:

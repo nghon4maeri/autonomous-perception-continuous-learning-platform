@@ -1,6 +1,7 @@
 # promtool unit tests for ../cluster/apcl-cluster.rules.yml (run by scripts/validate_alerts.sh).
 rule_files:
   - ../cluster/apcl-cluster.rules.yml
+  - ../cluster/apcl-cluster-fusion.rules.yml
 evaluation_interval: 30s
 
 tests:
@@ -45,6 +46,18 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, service: log-monitor}
             exp_annotations: {summary: 'No numbers of the log monitor for 5 minutes. It does not run, so no log is stored or checked'}
+
+  - name: live fusion went away and stays away
+    interval: 1m
+    input_series:
+      - {series: 'apcl_fusion_kafka_contact_timestamp_seconds{pod="a"}', values: '0+60x10 stale'}
+    alert_rule_test:
+      - {eval_time: 14m, alertname: LiveFusionAbsent, exp_alerts: []}
+      - eval_time: 3h
+        alertname: LiveFusionAbsent
+        exp_alerts:
+          - exp_labels: {severity: critical, service: fusion}
+            exp_annotations: {summary: 'No numbers of live fusion for 5 minutes. It does not run, so there is no collision warning'}
 
   - name: Slack refuses the messages
     interval: 1m

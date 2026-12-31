@@ -1,0 +1,7 @@
+# The vehicle whose drives live fusion takes in the cluster (configs/kubernetes/fusion). Another vehicle: change the file after "=".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apcl-serving
+configMapGenerator:
+  - name: apcl-live-fusion-rig
+    files: [rig.yaml=kitti_0926.yaml]

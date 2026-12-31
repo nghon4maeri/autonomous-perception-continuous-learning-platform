@@ -40,7 +40,7 @@ def test_only_the_programs_that_use_kafka_may_connect_to_it():
     (rule,) = named("AuthorizationPolicy", "kafka-clients")["spec"]["rules"]
     assert rule["from"] == [{"source": {"principals": [
         "cluster.local/ns/apcl-gateway/sa/apcl-gateway", "cluster.local/ns/apcl-serving/sa/apcl-camera-stream",
-        "cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor",
+        "cluster.local/ns/apcl-serving/sa/apcl-live-fusion", "cluster.local/ns/apcl-monitoring/sa/apcl-log-monitor",
     ]}}]
     assert rule["to"] == [{"operation": {"ports": ["9093"]}}]
     assert STREAM["serviceAccountName"] == "apcl-camera-stream"

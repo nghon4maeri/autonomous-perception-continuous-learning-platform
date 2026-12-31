@@ -1,0 +1,10 @@
+# Grafana with the dashboards of configs/observability/grafana. Used by overlays/laptop-fusion; scripts/k8s_install_fusion.sh makes the password.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - grafana.yaml
+  - ../../observability/grafana  # dashboards

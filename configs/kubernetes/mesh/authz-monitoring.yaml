@@ -1,5 +1,5 @@
 # Prometheus (review 3.8 LOW-4): the query API only for the KEDA operator (it evaluates the
-# ScaledObject's prometheus trigger). L4, enforced by ztunnel; the keda namespace is enrolled in
+# ScaledObject's prometheus trigger) and Grafana. L4, enforced by ztunnel; the keda namespace is enrolled in
 # ambient by scripts/k8s_install_istio.sh so the operator has a mesh identity.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
@@ -14,7 +14,9 @@ spec:
   rules:
     - from:
         - source:
-            principals: [cluster.local/ns/keda/sa/keda-operator]
+            principals:
+              - cluster.local/ns/keda/sa/keda-operator
+              - cluster.local/ns/apcl-monitoring/sa/apcl-grafana
       to:
         - operation: {ports: ["9090"]}
 ---

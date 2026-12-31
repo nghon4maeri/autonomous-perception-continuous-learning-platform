@@ -1,0 +1,117 @@
+# To look at it:
+#   kubectl -n apcl-monitoring port-forward svc/apcl-grafana 3000    and http://127.0.0.1:3000, user admin
+# No AuthorizationPolicy lets anyone in the mesh connect, so allow-nothing (configs/kubernetes/mesh) refuses every pod; the port-forward does
+# not go through the mesh. It keeps nothing: dashboards and data source are files, and what is changed in the browser is gone with the pod.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-grafana, namespace: apcl-monitoring}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: apcl-grafana-datasources, namespace: apcl-monitoring}
+data:
+  prometheus.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: apcl-prometheus  # the dashboards ask for this one
+        type: prometheus
+        access: proxy
+        url: http://apcl-prometheus.apcl-monitoring.svc.cluster.local:9090
+        isDefault: true
+        editable: false
+        jsonData:
+          timeInterval: 5s  # = scrape_interval in configs/kubernetes/monitoring/prometheus.yaml
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-grafana, namespace: apcl-monitoring}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # the quota has no room for two
+  selector:
+    matchLabels: {app: apcl-grafana}
+  template:
+    metadata:
+      labels: {app: apcl-grafana}
+    spec:
+      serviceAccountName: apcl-grafana
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+          env:
+            # another Host header is sent to this address: a page in the browser cannot reach Grafana under a name of its own
+            - {name: GF_SERVER_DOMAIN, value: 127.0.0.1}
+            - {name: GF_SERVER_ROOT_URL, value: "http://127.0.0.1:3000/"}
+            - {name: GF_SERVER_ENFORCE_DOMAIN, value: "true"}
+            - {name: GF_SECURITY_ADMIN_USER, value: admin}
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: apcl-grafana, key: admin-password}}
+            - {name: GF_SECURITY_COOKIE_SAMESITE, value: strict}
+            - {name: GF_USERS_ALLOW_SIGN_UP, value: "false"}
+            - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "false"}
+            - {name: GF_UNIFIED_ALERTING_ENABLED, value: "false"}  # the alerts are those of Prometheus and Alertmanager
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+            - {name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false"}
+            - {name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES, value: "false"}
+            - {name: GF_NEWS_NEWS_FEED_ENABLED, value: "false"}
+            - {name: GF_PLUGINS_PREINSTALL_DISABLED, value: "true"}
+            - {name: GF_PLUGINS_PLUGIN_ADMIN_ENABLED, value: "false"}  # a plugin would run with the right to ask Prometheus
+            - {name: GOMEMLIMIT, value: 300MiB}
+          ports:
+            - {name: http, containerPort: 3000}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {cpu: 500m, memory: 512Mi}  # 270 MiB of its own; with 256Mi it read its program from the disk without end
+          startupProbe:
+            httpGet: &health
+              path: /api/health
+              port: http
+              httpHeaders: [{name: Host, value: 127.0.0.1}]
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: *health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: *health
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - {name: datasources, mountPath: /etc/grafana/provisioning/datasources, readOnly: true}
+            - {name: providers, mountPath: /etc/grafana/provisioning/dashboards, readOnly: true}
+            - {name: dashboards, mountPath: /etc/grafana/dashboards, readOnly: true}
+            - {name: data, mountPath: /var/lib/grafana}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: datasources
+          configMap: {name: apcl-grafana-datasources}
+        - name: providers
+          configMap: {name: apcl-grafana-dashboard-providers}
+        - name: dashboards
+          configMap: {name: apcl-grafana-dashboards}
+        - name: data
+          emptyDir: {sizeLimit: 128Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: apcl-grafana, namespace: apcl-monitoring}
+spec:
+  selector: {app: apcl-grafana}
+  ports:
+    - {name: http, port: 3000, targetPort: http}

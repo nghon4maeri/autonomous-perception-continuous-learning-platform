@@ -1,0 +1,12 @@
+# Live fusion (camera boxes, LiDAR boxes and vehicle state from Kafka -> tracked objects with their risk on Kafka).
+# Used by overlays/laptop-fusion; scripts/k8s_install_fusion.sh makes the image and the password.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: apcl
+    includeSelectors: false
+resources:
+  - live-fusion.yaml
+  - ../../fusion  # the file of the vehicle
+  - ../../observability/alerts/cluster  # an alert when it does not run

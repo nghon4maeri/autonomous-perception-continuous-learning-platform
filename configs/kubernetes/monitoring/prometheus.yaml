@@ -1,4 +1,4 @@
-# Scrapes the gateway, the camera stream, the monitors, and Triton metrics (:8002) of the KServe predictor pods, so that KEDA can scale and the
+# Scrapes the gateway, the camera stream, live fusion, the monitors, and Triton metrics (:8002) of the KServe predictor pods, so that KEDA can scale and the
 # alert rules (configs/observability/alerts) have data. Namespaced RBAC only: it may list the pods of the two namespaces that it
 # scrapes, so no ClusterRole is needed.
 # Storage is an emptyDir (6h / 256MB cap): the series are for scaling and alerts, not for history.
@@ -110,6 +110,17 @@ data:
             action: keep
           - source_labels: [__meta_kubernetes_pod_name]
             target_label: pod
+      - job_name: fusion
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [apcl-serving]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+            regex: apcl-live-fusion;metrics
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
       - job_name: log-monitor
         kubernetes_sd_configs:
           - role: pod
@@ -200,7 +211,10 @@ spec:
         - name: config
           configMap: {name: apcl-prometheus-config}
         - name: rules
-          configMap: {name: apcl-alert-rules}
+          projected:
+            sources:
+              - configMap: {name: apcl-alert-rules}
+              - configMap: {name: apcl-alert-rules-fusion, optional: true}  # comes with configs/kubernetes/fusion
         - name: data
           emptyDir: {sizeLimit: 512Mi}
 ---

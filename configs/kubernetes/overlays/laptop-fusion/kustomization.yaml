@@ -1,0 +1,32 @@
+# laptop-cpu for one vehicle, with live fusion and Grafana. The laptop has no memory for both and for second copies, so here the detector,
+# the camera stream and the log monitor stay at one copy; one detector takes 18.5 pictures per second, one vehicle sends 10.
+#   scripts/k8s_install_fusion.sh           # after scripts/k8s_install_streaming.sh
+# Back to more copies without the two (the installer takes laptop-cpu again when both are gone):
+#   kubectl delete -k configs/kubernetes/fusion && kubectl delete -k configs/kubernetes/grafana && scripts/k8s_install_streaming.sh
+# The memory of apcl-serving is all used. Before a benchmark, another model or an update of Istio (its waypoint then runs twice for a moment):
+#   kubectl -n apcl-serving scale deployment/apcl-live-fusion --replicas=0
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../laptop-cpu
+  - ../../fusion
+  - ../../grafana
+patches:
+  - target: {kind: ScaledObject, name: apcl-camera-stream}
+    patch: &one |
+      - {op: replace, path: /spec/maxReplicaCount, value: 1}
+  - target: {kind: ScaledObject, name: apcl-log-monitor}
+    patch: *one
+  - target: {kind: InferenceService, name: yolo11n}
+    patch: |
+      - {op: replace, path: /spec/predictor/maxReplicas, value: 1}
+  # Detector 320, waypoint 256, camera stream 192, live fusion 192
+  - target: {kind: ResourceQuota, name: apcl-serving-quota}
+    patch: |
+      - {op: replace, path: /spec/hard/requests.memory, value: 960Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 960Mi}
+  # As laptop-cpu with one log monitor (224 less) and Grafana (512)
+  - target: {kind: ResourceQuota, name: apcl-monitoring-quota}
+    patch: |
+      - {op: replace, path: /spec/hard/requests.memory, value: 1600Mi}
+      - {op: replace, path: /spec/hard/limits.memory, value: 1600Mi}

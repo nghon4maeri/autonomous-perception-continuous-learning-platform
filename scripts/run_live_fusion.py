@@ -28,7 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rig", type=Path, required=True, help="the vehicle, a file in configs/fusion")
     ap.add_argument("--bootstrap", default="localhost:9092")
     ap.add_argument("--group", default="apcl-live-fusion", help="Kafka consumer group")
-    ap.add_argument("--metrics-port", type=int, default=None, help="Prometheus metrics on this port of 127.0.0.1")
+    ap.add_argument("--metrics-port", type=int, default=None, help="Prometheus metrics on this port")
+    ap.add_argument("--metrics-address", default="127.0.0.1")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -38,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.metrics_port is not None:
         from prometheus_client import start_http_server
 
-        start_http_server(args.metrics_port, addr="127.0.0.1", registry=service.metrics.registry)
+        start_http_server(args.metrics_port, addr=args.metrics_address, registry=service.metrics.registry)
 
     stopping = threading.Event()  # looked at between two messages, so that no message is cut in half
     for number in (signal.SIGTERM, signal.SIGINT):

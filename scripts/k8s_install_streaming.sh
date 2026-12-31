@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Kafka, the detector on the CPU, the camera stream, the monitors and the alerts on a running minikube
 # (configs/kubernetes/overlays/laptop-cpu and monitoring).
-# Safe to run again. Before: scripts/k8s_install_s1.sh and k8s_install_istio.sh, the model in the cluster (benchmark_isvc.py
+# Safe to run again; with live fusion in the cluster it keeps overlays/laptop-fusion, and after new passwords
+# scripts/k8s_install_fusion.sh must run again too. Before: scripts/k8s_install_s1.sh and k8s_install_istio.sh, the model in the cluster (benchmark_isvc.py
 # load-model --device cpu), and the object store and MLflow in the cluster (scripts/apcl_store.sh cluster), with the accounts of the
 # programs: after new passwords in .env run that again, and scripts/init_mlflow_users.py. For the alerts: the address of the Slack channel in the file APCL_SLACK_WEBHOOK_URL_FILE.
 #
@@ -75,7 +76,11 @@ for namespace in apcl-serving apcl-monitoring; do
     | kubectl -n "$namespace" create configmap apcl-kafka-ca --from-file=ca.crt=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
 done
 kubectl apply -k configs/kubernetes/monitoring  # first: Prometheus gives up memory that the monitors need
-kubectl apply -k configs/kubernetes/overlays/laptop-cpu
+overlay=laptop-cpu
+# With live fusion or Grafana (scripts/k8s_install_fusion.sh) the quotas of laptop-cpu would refuse a pod that starts again.
+if [[ -n "$(kubectl -n apcl-serving get deployment apcl-live-fusion --ignore-not-found -o name)" \
+   || -n "$(kubectl -n apcl-monitoring get deployment apcl-grafana --ignore-not-found -o name)" ]]; then overlay=laptop-fusion; fi
+kubectl apply -k "configs/kubernetes/overlays/$overlay"
 [[ -z "$users_before" || "$users_before" == "$(version)" ]] || kubectl -n apcl-streaming rollout restart statefulset/kafka
 kubectl -n apcl-streaming rollout status statefulset/kafka --timeout=240s
 kubectl -n apcl-monitoring rollout restart deployment/apcl-prometheus deployment/apcl-alertmanager  # they read their settings when they start

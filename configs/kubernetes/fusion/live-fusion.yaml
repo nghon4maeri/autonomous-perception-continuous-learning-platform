@@ -1,0 +1,92 @@
+# scripts/run_live_fusion.py. One copy only and no scaling: it keeps the tracks of every drive in memory, and the three topics it
+# reads would be shared out differently between copies. The LiDAR boxes come from scripts/run_lidar_detector.py, which needs the GPU and
+# runs outside the cluster; without them FusionSourceSilent fires during a drive, as it should.
+# Prometheus in the cluster does not read that program, so LidarDetectorFailing and its part of FusionWithoutKafka stay silent here.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: apcl-live-fusion, namespace: apcl-serving}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: apcl-live-fusion, namespace: apcl-serving}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: apcl-live-fusion}
+  template:
+    metadata:
+      labels: {app: apcl-live-fusion}
+    spec:
+      serviceAccountName: apcl-live-fusion
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: live-fusion
+          image: apcl/fusion:local
+          imagePullPolicy: Never
+          args:
+            - --rig=/etc/apcl/rig.yaml
+            - --bootstrap=kafka.apcl-streaming.svc.cluster.local:9093
+            - --metrics-port=9105
+            - --metrics-address=0.0.0.0
+          env:
+            - {name: APCL_KAFKA_CA_FILE, value: /run/kafka/ca.crt}
+            - {name: OPENBLAS_NUM_THREADS, value: "1"}  # its matrices are small, and each thread takes memory
+          envFrom:
+            - secretRef: {name: apcl-live-fusion}
+          ports:
+            - {name: metrics, containerPort: 9105}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 200m, memory: 192Mi}
+            limits: {cpu: "1", memory: 192Mi}  # 65 MiB before the first drive
+          # Whether its loop has lately read from a reachable Kafka. /metrics itself also answers when the loop hangs.
+          readinessProbe:
+            exec:
+              command: &contact
+                - /usr/local/bin/python3.12
+                - -c
+                - |
+                  import sys, time, urllib.request
+                  text = urllib.request.urlopen("http://127.0.0.1:9105/metrics", timeout=3).read().decode()
+                  contact = next(x for x in text.splitlines() if x.startswith("apcl_fusion_kafka_contact_timestamp_seconds "))
+                  sys.exit(time.time() - float(contact.split()[1]) > 30)
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: *contact}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 10  # 5 minutes: a new start loses the tracks and does not help while Kafka is away
+          volumeMounts:
+            - {name: rig, mountPath: /etc/apcl, readOnly: true}
+            - {name: kafka-ca, mountPath: /run/kafka, readOnly: true}
+      volumes:
+        - name: rig
+          configMap: {name: apcl-live-fusion-rig}
+        - name: kafka-ca
+          configMap: {name: apcl-kafka-ca}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: {name: apcl-live-fusion, namespace: apcl-serving}
+spec:
+  selector:
+    matchLabels: {app: apcl-live-fusion}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/apcl-monitoring/sa/apcl-prometheus]
+      to:
+        - operation: {ports: ["9105"]}

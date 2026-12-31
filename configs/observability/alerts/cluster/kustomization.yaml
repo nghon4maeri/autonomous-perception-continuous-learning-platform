@@ -1,0 +1,8 @@
+# The rules that come and go with configs/kubernetes/fusion. The other file here belongs to configs/observability/kustomization.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apcl-monitoring
+configMapGenerator:
+  - name: apcl-alert-rules-fusion
+    files: [apcl-cluster-fusion.rules.yml]
+    options: {disableNameSuffixHash: true}  # Prometheus asks for it by this name, and starts without it

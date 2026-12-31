@@ -1,0 +1,12 @@
+# Only for a cluster in which live fusion must always run: configs/kubernetes/fusion brings this file, and Prometheus takes it when it is there.
+groups:
+  - name: apcl-cluster-fusion
+    rules:
+      - alert: LiveFusionAbsent
+        expr: absent(apcl_fusion_kafka_contact_timestamp_seconds)
+        for: 5m
+        labels:
+          severity: critical
+          service: fusion
+        annotations:
+          summary: 'No numbers of live fusion for 5 minutes. It does not run, so there is no collision warning'

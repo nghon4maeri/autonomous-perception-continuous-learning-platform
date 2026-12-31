@@ -134,7 +134,7 @@ def test_example_and_compose_files_use_exactly_the_generated_names():
     assert {n for n in sec.GENERATED if example.get(n) == ""} == set(sec.GENERATED)
     assert {n: example[n] for n in sec.DEFAULTS} == sec.DEFAULTS
     used = set()
-    for f in ("seaweedfs-compose.yml", "mlflow-compose.yml", "kafka-compose.yml"):
+    for f in ("seaweedfs-compose.yml", "mlflow-compose.yml", "kafka-compose.yml", "observability-compose.yml"):
         used |= set(re.findall(r"\$\{((?:APCL|MINIO)_\w*(?:SECRET_KEY|PASSWORD)):\?", (ROOT / "configs/docker" / f).read_text()))
     accounts = {var for var, _ in users.USERS.values()}
     written_to_files = {"APCL_METRICS_PASSWORD"}  # mounted, not passed as a variable
