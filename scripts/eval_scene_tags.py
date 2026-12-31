@@ -40,6 +40,7 @@ from src.platform.labeling import scene_tags as st  # noqa: E402
 SPEC = REPO_ROOT / "experiments" / "vlm-scene-tagging" / "spec.yaml"
 STAND_IN, PICTURES, SAVED = "stand-in", 600, "answers.json"
 MAX_TOKENS = 64
+MAX_PIXELS = 1_000_000  # the model makes 1280 x 704 of our pictures, also without this limit; by default vLLM keeps memory for 16 million
 
 Answer = Callable[[Image.Image, bool], str]  # (picture, held to the schema) -> what the model wrote
 
@@ -60,6 +61,7 @@ def vllm_model(settings: Mapping[str, str]) -> Answer:
     llm = LLM(
         model=settings["id"], revision=settings["revision"], dtype="bfloat16", seed=0, max_model_len=2048, max_num_seqs=1,
         gpu_memory_utilization=0.85, enforce_eager=True, limit_mm_per_prompt={"image": 1, "video": 0}, mm_processor_cache_gb=0,
+        mm_processor_kwargs={"size": {"shortest_edge": 65536, "longest_edge": MAX_PIXELS}},
     )  # an FP8 model says so in its own config; bfloat16 is then the type of the rest  # fmt: skip
     greedy = {"temperature": 0.0, "max_tokens": MAX_TOKENS}
     params = {

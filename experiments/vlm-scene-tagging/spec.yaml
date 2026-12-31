@@ -49,4 +49,32 @@ experiment:
     - weather and time are not independent in the choice, 86 of the 120 clear pictures are at night
     - vLLM reserves a set share of the GPU (0.85), so the memory shows that the model fits, not how little it could need
     - a picture per recording, but recordings of the same day and place can still be alike
-  status: planned   # harness ready and tested with a stand-in; the run needs the GPU and a separate environment with vLLM
+  results:  # 2026-12-31, vLLM 0.36.0 with torch 2.14.0, 600 pictures; balanced accuracy, gain over blind in points with its 95% interval
+    qwen3-vl-2b:
+      mlflow_run: 42d20003fe444e448ec8d09ffb7032a7
+      mean: {balanced_accuracy: 0.633, gain: 34.4, interval: [32.5, 36.2]}
+      weather: {balanced_accuracy: 0.505, gain: 30.5, unknown: 0.285}
+      timeofday: {balanced_accuracy: 0.836, gain: 50.3, unknown: 0.0}
+      scene: {balanced_accuracy: 0.557, gain: 22.3, interval: [19.1, 25.8], unknown: 0.0}
+      valid_json: {held_to_the_schema: 1.0, free: 0.0}   # free answers are right JSON inside a Markdown fence, which does not count
+      gpu_memory_gb: 6.40
+    qwen3-vl-2b-fp8:
+      mlflow_run: 15664a2146f64e889a3dcd8e8f0dc517
+      mean: {balanced_accuracy: 0.634, gain: 34.5, interval: [32.6, 36.3]}
+      weather: {balanced_accuracy: 0.513, gain: 31.3, unknown: 0.26}
+      timeofday: {balanced_accuracy: 0.831, gain: 49.8, unknown: 0.0}
+      scene: {balanced_accuracy: 0.558, gain: 22.5, interval: [19.2, 25.6], unknown: 0.0}
+      valid_json: {held_to_the_schema: 1.0, free: 0.0}
+      gpu_memory_gb: 6.41
+    not_run: qwen3.5-2b, its download was not agreed on
+  changed_before_the_run: >-
+    vLLM kept so much memory for pictures of 16 million pixels that the model did not start. The limit is now 1 million. The model
+    rounds the sides to multiples of 32 and makes 1280 x 704 of a BDD100K picture (1280 x 720) with either limit, so its input is the same. A trial with 15 pictures came before the run.
+  conclusion: >-
+    Both pass, and all three tags may be used. They are equal within the noise, so the rule takes the one with less memory, the 16-bit model
+    (6.40 against 6.41 GB in use). That difference means nothing: vLLM fills a set share, and the FP8 weights take 2.76 GiB, the 16-bit ones 4.08.
+    Where room on the GPU counts, FP8 is as good. The tags are hints and not labels. 98 of the 120 clear
+    pictures were answered with unknown (86 of the 120 are at night), 158 of the 200 residential streets were called city street, and place
+    passes only just: its interval reaches below 20 points.
+  rule_met: true
+  status: complete

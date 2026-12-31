@@ -75,6 +75,7 @@ def test_a_model_is_asked_greedily_with_and_without_the_schema(monkeypatch, tmp_
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     answer = ev.vllm_model({"id": "m", "revision": "r"})
     assert calls[0]["model"] == "m" and calls[0]["revision"] == "r" and calls[0]["dtype"] == "bfloat16"
+    assert calls[0]["mm_processor_kwargs"]["size"]["longest_edge"] >= 1280 * 720  # the limit makes no picture smaller
     picture = Image.new("RGB", (4, 4))
     assert answer(picture, True) == answer(picture, False) == "{}"
     (messages, held, more), (_, free, _) = calls[1:]
