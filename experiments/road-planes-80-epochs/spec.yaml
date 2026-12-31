@@ -1,0 +1,25 @@
+# Written before the training. Follows experiments/road-planes-second-seed, where road planes were kept after 60 epochs with two seeds.
+experiment:
+  name: road-planes-80-epochs
+  hypothesis: >-
+    With the 80 epochs of the published PointPillars config instead of 60, the detector with road planes finds pedestrians and cyclists
+    better, and the cyclist gets back what it lost to the road planes.
+  dataset: kitti
+  split: official 3DOP train (3712 scans) and val (3769 scans)
+  split_hash: {train: ea97296b1abe521e, val: 5adb268546dcedbe}
+  baseline: 60 epochs with road planes, seeds 666 and 1666 (runs 83b6787f5a654c0ca8a439aac73849dd and c3f72925e2b6423f9ba65be2655062cc); mean AP40 3D moderate car 78.45, pedestrian 47.38, cyclist 58.16
+  change: only the number of epochs; the learning rate follows its curve over all 80, so this is a new training from the first epoch and not 20 more
+  metrics:
+    - AP40 3D moderate per class, official KITTI evaluation of OpenPCDet, last epoch
+  decide_before_looking: >-
+    The weights after 80 epochs become the candidate for the 3D detector if, against the mean of the two trainings with 60 epochs, the mean of the
+    three classes rises by at least 1 point and no class falls by more than 1. Otherwise 60 epochs stay and the seed 666 run with road planes is the
+    candidate. Either way the nine CARLA scenarios and the latency decide afterwards whether the candidate replaces the present model.
+  reported_only: easy and hard levels, above all the easy cyclist, which road planes had cost 3.4 points
+  seed: 666
+  hardware: Colab T4
+  mlflow_experiment: apcl/track-a/kitti-detection3d
+  limitations:
+    - one seed; with 60 epochs the two seeds with road planes were up to 1.1 points apart in one class, so a gain near 1 point proves little
+    - the val split has been looked at many times
+  status: planned
