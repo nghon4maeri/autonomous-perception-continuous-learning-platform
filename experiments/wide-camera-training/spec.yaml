@@ -47,4 +47,5 @@ experiment:
     3.1, and on BDD100K the small persons gain 4.6 points instead of 5. Seed 43 is not trained. The loss of near persons on BDD100K is
     gone, as expected. Seen afterwards and not a rule: against the baseline shown at 640, the size in use, mAP50 and the recall of every group from
     12 px up are higher on both datasets. Why KITTI gains less than from the larger input alone is not known.
+  rule_met: false
   status: negative

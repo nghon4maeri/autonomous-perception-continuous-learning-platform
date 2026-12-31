@@ -38,4 +38,5 @@ experiment:
     The rule is not met: the mean rises by 2.9 points, but the cyclist falls by 1.5 and at most 1 was allowed. The present LiDAR model stays
     and no run with 80 epochs follows. The loss of the cyclist is within what other drives would change, the gain of the pedestrian is not. The
     intervals are probably too narrow (experiments/gate-interval-coverage) and say nothing about the spread between training seeds. A second seed with and without road planes would show how much of it is the seed.
+  rule_met: false
   status: complete

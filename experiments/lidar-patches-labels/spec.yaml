@@ -31,4 +31,5 @@ experiment:
     LiDAR sees a person hold none. auto_label.py stays as it is. The
     method itself is the limit: even with a perfect second detector, the real box of every hidden person, painting around the labels covers
     only 0.675 (computed in the review).
+  rule_met: false
   status: negative

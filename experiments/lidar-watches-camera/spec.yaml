@@ -40,4 +40,5 @@ experiment:
     the windows far better than brightness and sharpness, and it sees strong blur, which the confidences did not. What it misses are
     mostly windows with a small loss, but also some with strong haze. Nothing goes into the drift monitor yet: another threshold would have to be checked on drives that chose nothing,
     and KITTI val has none left.
+  rule_met: false
   status: negative

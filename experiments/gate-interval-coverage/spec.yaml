@@ -44,4 +44,5 @@ experiment:
   limitations:
     - the 45 drives stand for the world; a real new city can differ more than that
     - three comparisons of yolo11n; other models may behave differently
+  rule_met: false
   status: negative

@@ -55,4 +55,5 @@ experiment:
     one of the simulated picture. Many missed children lie inside the box of another detected person, so merged boxes may explain a part of
     the gap; this was not tested, and the gap is also there in the few frames without overlap. The CARLA scenario has a child that crosses
     alone, so it does not cover a child beside an adult. JAAD cannot train for it: 4 children in its train split.
+  rule_met: true
   status: complete

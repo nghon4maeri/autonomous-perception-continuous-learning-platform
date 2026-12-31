@@ -35,4 +35,5 @@ experiment:
     Rejected, the warning stays as it is. At walking speed almost no braking is needed, so the warning for persons within 0.5 m
     went away together with the false ones; the train drives have no such case. Another try needs other drives: these val drives
     have now been seen.
+  rule_met: false
   status: negative

@@ -49,4 +49,5 @@ experiment:
     Rejected, the tracker stays as it is. Every variant that removes at least 20 % of the ghosts loses more than 2 % of the persons,
     because true persons have confidences close to those of false boxes (median 0.68 against 0.52). The heading does not tell the two
     apart. What could: the camera in its view (persons are already checked that way) and a better LiDAR model.
+  rule_met: false
   status: negative

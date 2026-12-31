@@ -39,4 +39,5 @@ experiment:
   decision: >-
     The rule was NOT met: the cyclist does not rise with 0abf91d2. Deviation, decided after seeing the results: the camera is used
     for pedestrians only, whose gain appears with both LiDAR models. Cars and cyclists keep the LiDAR score.
+  rule_met: false
   status: complete

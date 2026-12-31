@@ -56,4 +56,5 @@ experiment:
     completely and the easy ones that remain have a high confidence. The signal does see the night (4 to 12), where F1 falls by
     only 3 to 6 points. How sure the model is therefore does not tell how much it misses. What could: a second sensor that sees the missed objects, as
     the comparison of LiDAR and camera already does for the hard-case selection.
+  rule_met: false
   status: negative

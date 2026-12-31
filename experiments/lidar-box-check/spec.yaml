@@ -33,4 +33,5 @@ experiment:
     The rule is not met, with neither LiDAR model. The classifier is only a little better than a higher score threshold: false boxes
     hold fewer points (median 37 against 194 for cars with 0abf91d2, 32 against 187 with fc7c5a62), but so do the real objects that are far away, and those are lost first. The live
     fusion keeps its boxes; a better detector has to remove them.
+  rule_met: false
   status: negative

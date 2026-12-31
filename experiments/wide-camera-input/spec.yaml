@@ -37,4 +37,5 @@ experiment:
     yolo11s: {640x640: [11.3, 11.5, 12.5], 224x640: [9.9, 10.0, 10.2], 384x1280: [12.4, 12.7, 12.5]}   # ab283e1a00a34062a22585cc4f890871
     yolo11n: {640x640: [11.0, 10.5, 12.3], 224x640: [12.9, 9.6, 10.0], 384x1280: [11.6, 11.2, 11.1]}   # cd24eb43692e479e87edb70176ece222
     result: the wide input stays within the budget, the mean time rises from 10.8 to 11.8 ms for yolo11s and from 9.8 to 10.3 for yolo11n
+  rule_met: false
   status: complete

@@ -29,4 +29,5 @@ experiment:
   conclusion: >-
     Neither candidate passes the rule. Averaging gains about one point of mAP50 on KITTI and loses on BDD100K, most of all with
     the KITTI-only model. The scenarios were not run.
+  rule_met: false
   status: negative
