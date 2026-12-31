@@ -3,6 +3,7 @@
 
     python scripts/record_carla_drives.py --arm plain --out <folder>              # goes on where it stopped
     python scripts/record_carla_drives.py --arm randomized --out <folder> --only 3  # to try it
+    ... --restart "docker compose -f configs/docker/carla-compose.yml up -d --force-recreate"      # for many drives
 
 A vehicle drives by itself through the traffic of the simulator. Writes <out>/<drive>/: rgb/<picture>.png, labels/<picture>.txt in the
 format of YOLO (classes of KITTI), and metadata.json with the drive of the plan and the blueprints that were on the road.
@@ -19,11 +20,15 @@ import argparse
 import hashlib
 import json
 import math
+import multiprocessing
 import queue
 import random
+import shlex
 import shutil
 import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -52,7 +57,15 @@ GATE = REPO_ROOT / "configs/carla/scenarios"
 LEAST_PX = {"Car": 8, "Pedestrian": 12, "Cyclist": 12}  # as in datasets/adapters/zod: lower objects get no label
 ROAD_USERS = (12, 13, 14, 15, 16, 19)  # tags of persons, riders, cars, trucks and buses (some vans may have these) and bicycles, not of the map
 BICYCLES = 0.2  # share of the vehicles
+TRIES, START_TRIES = 5, 24
+DRIVE_S, CLEAN_UP_S = 900, 30
+MOST_STANDING = 6  # pictures in a row, one minute: longer than a red light
+OFF_ROAD_M = 4  # from the middle of the nearest lane
 WARM_UP_S, APART_M, LONGEST_WAIT_S = 5, 4, 10  # a picture every 4 m, or every 10 s while the vehicle stands
+
+
+class BadDrive(Exception):
+    """The drive ended well, but its pictures are of no use."""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,31 +75,106 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rig", type=Path, default=REPO_ROOT / "configs/fusion/carla_ego.yaml")
     ap.add_argument("--only", type=int, default=None, help="the first drives of the plan")
     ap.add_argument("--port", type=int, default=2000)
+    ap.add_argument("--restart", help="command that starts the server again: it sometimes ends when the map changes, and its memory grows")
     args = ap.parse_args(argv)
     settings, scenarios, rig = Recording.load(SETTINGS), gate_scenarios(GATE), Rig.load(args.rig)
     drives = DomainRandomizer(settings).plan(args.arm)[: args.only]
     check_apart(scenarios, settings.maps, names=[d.name for d in drives])
     _check_camera(rig)
 
-    import carla
-
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that the server is put back in order
-    client = carla.Client("127.0.0.1", args.port)
-    client.set_timeout(60)
-    made_by = {"recorder_sha256": recorder_hash(args.rig), "carla": client.get_server_version()}
-    for old in sorted(args.out.glob("*/metadata.json")):
-        if not old.parent.name.endswith(".partial") and json.loads(old.read_text())["made_by"] != made_by:
-            raise ValueError(f"{old.parent} was recorded with another recorder, rig or CARLA: use a new folder")
+    recorder = recorder_hash(args.rig)  # of the code that runs, also when the file changes later
+    for old in finished(args.out):
+        if json.loads(old.read_text())["made_by"].get("recorder_sha256") != recorder:
+            raise ValueError(f"{old.parent} was recorded with another recorder or rig: use a new folder")
     for drive in drives:
-        folder = args.out / drive.name
-        if folder.exists():
+        if (args.out / drive.name).exists():
             continue
-        partial = folder.with_name(folder.name + ".partial")
-        shutil.rmtree(partial, ignore_errors=True)
-        count = record(carla, client, drive, rig, partial, settings.pictures_per_drive, gate_blueprints(scenarios), made_by)
-        partial.rename(folder)
+        start = 0
+        for left in reversed(range(TRIES)):
+            try:
+                count = alone(record_one, drive, rig, args.out, settings.pictures_per_drive, gate_blueprints(scenarios), recorder, args.port, start)
+                break
+            except BadDrive as e:  # the same place would give the same drive
+                if not left:
+                    raise
+                start += 1
+                print(f"{drive.name}: {e}; it starts at another place", file=sys.stderr, flush=True)
+            except (RuntimeError, TimeoutError, queue.Empty) as e:
+                if not (left and args.restart):
+                    raise
+                print(f"{drive.name}: {e or type(e).__name__}; the server is started again", file=sys.stderr, flush=True)
+                subprocess.run(shlex.split(args.restart), check=True)
         print(json.dumps({"drive": drive.name, "labels": count}), flush=True)
     return 0
+
+
+def alone(work, *args):
+    """In a process of its own: the traffic manager of a process keeps the first map, and on the next one all vehicles leave the road."""
+    context = multiprocessing.get_context("fork")
+    here, there = context.Pipe(duplex=False)
+    process = context.Process(target=_answer, args=(there, work, args))
+    process.start()
+    there.close()
+    try:
+        if not here.poll(DRIVE_S):
+            raise TimeoutError(f"no end after {DRIVE_S} s")
+        ok, value = here.recv()
+    except EOFError:
+        raise RuntimeError("the process of the drive ended without an answer") from None
+    finally:
+        process.terminate()
+        process.join(CLEAN_UP_S)
+        if process.is_alive():  # inside the library of CARLA no signal is handled
+            process.kill()
+            process.join()
+    if ok:
+        return value
+    raise value
+
+
+def _answer(pipe, work, args) -> None:
+    try:
+        answer = True, work(*args)
+    except Exception as e:  # raised again in the first process
+        answer = False, e
+    pipe.send(answer)
+
+
+def finished(out: Path) -> list[Path]:
+    return [m for m in sorted(out.glob("*/metadata.json")) if not m.parent.name.endswith(".partial")]
+
+
+def record_one(drive: Drive, rig: Rig, out: Path, pictures: int, barred: set[str], recorder: str, port: int, start: int) -> dict[str, int]:
+    import carla
+
+    client = _connect(carla, port)
+    made_by = {"recorder_sha256": recorder, "carla": client.get_server_version()}
+    for old in finished(out):
+        if json.loads(old.read_text())["made_by"] != made_by:
+            raise ValueError(f"{old.parent} was recorded with another recorder, rig or CARLA: use a new folder")
+    folder = out / drive.name
+    partial = folder.with_name(folder.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    count = record(carla, client, drive, rig, partial, pictures, barred, made_by, start)
+    partial.rename(folder)
+    return count
+
+
+def _connect(carla, port: int):
+    """Waits for a server that has just been started. A client that was made before the server was there never reaches it."""
+    for left in reversed(range(START_TRIES)):
+        client = carla.Client("127.0.0.1", port)
+        client.set_timeout(5)
+        try:
+            client.get_server_version()
+        except RuntimeError:
+            if not left:
+                raise
+            time.sleep(5)
+        else:
+            client.set_timeout(60)
+            return client
 
 
 def recorder_hash(rig: Path) -> str:
@@ -99,7 +187,7 @@ def kind_of(blueprint) -> str | None:
         return "Pedestrian"
     if not blueprint.has_attribute("base_type"):
         return None
-    return {"car": "Car", "van": "Car", "bicycle": "Cyclist"}.get(str(blueprint.get_attribute("base_type")))
+    return {"car": "Car", "van": "Car", "bicycle": "Cyclist"}.get(blueprint.get_attribute("base_type").as_str())
 
 
 def label_lines(seen: np.ndarray, kinds: dict[int, str]) -> list[str]:
@@ -122,7 +210,8 @@ def road_users(raw: bytes, height: int, width: int) -> np.ndarray:
 
 
 def record(carla, client, drive: Drive, rig: Rig, folder: Path, pictures: int, barred: set[str],
-           made_by: dict[str, str]) -> dict[str, int]:
+           made_by: dict[str, str], start: int = 0) -> dict[str, int]:
+    """``start``: number of the starting place in the order of the drive, not 0 when a drive from the places before was bad"""
     for name in ("rgb", "labels"):
         (folder / name).mkdir(parents=True)
     world = client.load_world(drive.map)  # also when it is loaded: a drive must not start with what the last one left
@@ -138,9 +227,9 @@ def record(carla, client, drive: Drive, rig: Rig, folder: Path, pictures: int, b
         traffic.set_random_device_seed(drive.place_seed)
         world.set_pedestrians_seed(drive.place_seed)
         set_weather(carla, world, drive)
-        ego, kinds, used = _populate(carla, world, traffic, drive, barred, rig.camera.to_ego[2][3], actors, controllers)
+        ego, kinds, used = _populate(carla, world, traffic, drive, barred, rig.camera.to_ego[2][3], actors, controllers, start)
         sensors = _cameras(carla, world, rig, ego, actors)
-        return _drive(world, ego, sensors, kinds, used, drive, rig, folder, pictures, made_by)
+        return _drive(world, ego, sensors, kinds, used, drive, rig, folder, pictures, made_by, start)
     finally:
         try:
             for controller in controllers:
@@ -151,7 +240,7 @@ def record(carla, client, drive: Drive, rig: Rig, folder: Path, pictures: int, b
             world.apply_settings(before)  # else the server waits for ticks for ever
 
 
-def _populate(carla, world, traffic, drive: Drive, barred: set[str], camera_z: float, actors: list, controllers: list) -> tuple:
+def _populate(carla, world, traffic, drive: Drive, barred: set[str], camera_z: float, actors: list, controllers: list, start: int = 0) -> tuple:
     rng, library = random.Random(drive.place_seed), world.get_blueprint_library()
     choice: dict[str, list] = {"Car": [], "Pedestrian": [], "Cyclist": []}
     for blueprint in sorted(library, key=lambda b: b.id):
@@ -161,6 +250,7 @@ def _populate(carla, world, traffic, drive: Drive, barred: set[str], camera_z: f
         raise RuntimeError(f"no blueprints left for {empty}")
     places = world.get_map().get_spawn_points()
     rng.shuffle(places)
+    places = places[start:] + places[:start]
     used, kinds = set(), {}
 
     def spawn(blueprint, where, kind: str):
@@ -172,7 +262,11 @@ def _populate(carla, world, traffic, drive: Drive, barred: set[str], camera_z: f
         return actor
 
     for blueprint in rng.sample(choice["Car"], len(choice["Car"])):
-        if (ego := spawn(blueprint, places[0], "Car")) is None:
+        role = blueprint.get_attribute("role_name").as_str()
+        blueprint.set_attribute("role_name", "hero")  # the traffic manager removes any other vehicle that stands too long
+        ego = spawn(blueprint, places[0], "Car")
+        blueprint.set_attribute("role_name", role)  # other vehicles are made from it too
+        if ego is None:
             continue
         if ego.bounding_box.location.z + ego.bounding_box.extent.z < camera_z:
             break
@@ -228,17 +322,23 @@ def _cameras(carla, world, rig: Rig, ego, actors: list) -> dict[str, queue.Queue
 
 
 def _drive(world, ego, sensors: dict[str, queue.Queue], kinds: dict[int, str], used: set[str], drive: Drive, rig: Rig, folder: Path,
-           pictures: int, made_by: dict[str, str]) -> dict[str, int]:
+           pictures: int, made_by: dict[str, str], start: int) -> dict[str, int]:
     others = {n: k for n, k in kinds.items() if n != ego.id % 65536}  # its own bonnet is no car on the road
-    count, last, waited = dict.fromkeys(YOLO_CLASSES, 0), None, 0
+    count, last, waited, standing = dict.fromkeys(YOLO_CLASSES, 0), None, 0, 0
     for _ in range(round(WARM_UP_S / STEP_S)):
         _tick(world, sensors)
+    road = world.get_map()
     for i in range(pictures):
         while True:
             data, waited = _tick(world, sensors), waited + 1
             at = ego.get_location()
             if last is None or at.distance(last) >= APART_M or waited >= round(LONGEST_WAIT_S / STEP_S):
                 break
+        if (off := at.distance(road.get_waypoint(at).transform.location)) > OFF_ROAD_M:
+            raise BadDrive(f"the vehicle is {off:.0f} m from its lane at picture {i}")
+        standing = standing + 1 if last is not None and at.distance(last) < APART_M else 0
+        if standing > MOST_STANDING:
+            raise BadDrive(f"the vehicle does not move any more at picture {i}")
         last, waited = at, 0
         lines = label_lines(road_users(data["objects"].raw_data, rig.camera.height, rig.camera.width), others)
         data["rgb"].save_to_disk(str(folder / "rgb" / f"{i:04d}.png"))
@@ -247,7 +347,7 @@ def _drive(world, ego, sensors: dict[str, queue.Queue], kinds: dict[int, str], u
             count[YOLO_CLASSES[int(line.split()[0])]] += 1
     (folder / "metadata.json").write_text(json.dumps({
         "drive": drive.model_dump(), "made_by": made_by, "ego": ego.type_id, "blueprints": sorted(used), "pictures": pictures, "labels": count,
-        "road_users": len(kinds), "size": [rig.camera.width, rig.camera.height]}, indent=1) + "\n")
+        "road_users": len(kinds), "start": start, "size": [rig.camera.width, rig.camera.height]}, indent=1) + "\n")
     return count
 
 

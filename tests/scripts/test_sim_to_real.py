@@ -2,7 +2,11 @@
 
 import json
 import math
+import os
+import queue
+import signal
 import tarfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,8 +43,9 @@ class Blueprint:
     def has_attribute(self, name):
         return name == "base_type" and self.base_type is not None
 
-    def get_attribute(self, name):
-        return self.base_type
+    def get_attribute(self, name):  # str() of a real one gives a description, not the value
+        value = self.base_type if name == "base_type" else self.set.get(name, "autopilot")
+        return SimpleNamespace(as_str=lambda: value)
 
     def set_attribute(self, name, value):
         self.set[name] = value
@@ -54,7 +59,7 @@ class Library(list):
 class Actor:
     def __init__(self, world, number, blueprint):
         self.world, self.id, self.blueprint, self.type_id, self.listener, self.log = world, number, blueprint, blueprint.id, None, []
-
+        self.role = blueprint.set.get("role_name")
         top = 1.2 if blueprint.base_type == "van" else 0.7
         self.bounding_box = SimpleNamespace(location=Place(z=top), extent=Place(z=top))
 
@@ -74,7 +79,7 @@ class Actor:
 class World:
     """Moves nothing by itself. The instance camera always shows the first other car, the first walker and a wall."""
 
-    metres_per_tick, tries, made = 1.0, 0, 0
+    metres_per_tick, off_road, tries, made = 1.0, 0.0, 0, 0
 
     def __init__(self, map_name):
         self.name, self.frame, self.actors, self.settings, self.layers_off = map_name, 0, [], SimpleNamespace(synchronous_mode=False), []
@@ -84,7 +89,8 @@ class World:
             Blueprint("walker.pedestrian.0001"), Blueprint("walker.pedestrian.0030"), Blueprint("static.prop.bin")])
 
     def get_map(self):
-        return SimpleNamespace(name=f"Carla/Maps/{self.name}", get_spawn_points=lambda: [Place(x=i) for i in range(60)])
+        return SimpleNamespace(name=f"Carla/Maps/{self.name}", get_spawn_points=lambda: [Place(x=i) for i in range(60)],
+                               get_waypoint=lambda at: SimpleNamespace(transform=SimpleNamespace(location=at + Place(y=self.off_road))))
 
     def get_settings(self):
         return SimpleNamespace(**vars(self.settings))
@@ -246,6 +252,108 @@ def test_a_failure_while_the_server_is_set_up_leaves_it_in_order(small, monkeypa
     with pytest.raises(ZeroDivisionError):
         rec.record(CARLA, client, drive, RIG, small / "d", 3, set(), MADE_BY)
     assert not client.worlds[0].settings.synchronous_mode and client.sync == [True, False]
+
+
+def test_a_vehicle_that_left_the_road_gives_no_drive(small, monkeypatch):
+    monkeypatch.setattr(World, "off_road", 9.0)
+    with pytest.raises(rec.BadDrive, match="9 m from its lane"):
+        record_all(small / "drives", "plain")
+    assert not [d for d in (small / "drives").iterdir() if not d.name.endswith(".partial")]
+
+
+def test_the_server_is_started_again_after_a_failure(small, monkeypatch):
+    ready = small / "ready"
+    load = Client.load_world
+
+    def load_world(self, name):
+        if not ready.exists():
+            raise RuntimeError("time-out")
+        return load(self, name)
+
+    monkeypatch.setattr(Client, "load_world", load_world)
+    with pytest.raises(RuntimeError, match="time-out"):
+        record_all(small / "drives", "plain")
+    assert rec.main(["--arm", "plain", "--out", str(small / "drives"), "--restart", f"touch {ready}"]) == 0
+    assert len(list((small / "drives").iterdir())) == 4
+
+
+def test_a_new_client_is_made_until_the_server_answers(monkeypatch):
+    made = []
+
+    class Late(Client):
+        def __init__(self, *_):
+            super().__init__()
+            made.append(self)
+            self.late = len(made) < 3
+
+        def get_server_version(self):
+            if self.late:
+                raise RuntimeError("time-out")
+            return "0.9.16"
+
+    monkeypatch.setattr(rec.time, "sleep", lambda s: None)
+    assert rec._connect(SimpleNamespace(Client=Late), 2000) is made[2]
+    monkeypatch.setattr(rec, "START_TRIES", 1)
+    made.clear()
+    with pytest.raises(RuntimeError, match="time-out"):
+        rec._connect(SimpleNamespace(Client=Late), 2000)
+
+
+def test_only_the_recording_vehicle_is_kept_when_it_stands(one):
+    _, world, _, _, _ = one
+    roles = [a.role for a in world.actors if a.type_id.startswith("vehicle.")]
+    assert roles[0] == "hero" and "hero" not in roles[1:] and len(roles) > 1  # the first one carries the camera
+
+
+def test_a_bad_drive_starts_at_another_place(small, monkeypatch):
+    drive = rec._drive
+
+    def bad_at_the_first_two(world, ego, *rest):
+        if rest[-1] < 2:
+            raise rec.BadDrive("stuck")
+        return drive(world, ego, *rest)
+
+    monkeypatch.setattr(rec, "_drive", bad_at_the_first_two)
+    record_all(small / "drives", "plain")
+    assert {json.loads(m.read_text())["start"] for m in rec.finished(small / "drives")} == {2}
+
+
+def test_a_vehicle_that_never_moves_gives_no_drive(small, monkeypatch):
+    monkeypatch.setattr(World, "metres_per_tick", 0.0)
+    drive = DomainRandomizer(Recording.load(rec.SETTINGS)).plan("plain")[0]
+    with pytest.raises(rec.BadDrive, match="does not move"):
+        rec.record(CARLA, Client(), drive, RIG, small / "d", rec.MOST_STANDING + 2, {"vehicle.new.van"}, MADE_BY)
+
+
+def _hangs():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(60)
+
+
+def _no_picture():
+    raise queue.Empty
+
+
+def test_a_process_that_hangs_or_dies_is_a_failure_that_can_be_tried_again(monkeypatch):
+    monkeypatch.setattr(rec, "DRIVE_S", 0.3)
+    monkeypatch.setattr(rec, "CLEAN_UP_S", 0.3)
+    began = time.monotonic()
+    with pytest.raises(TimeoutError):
+        rec.alone(_hangs)
+    assert time.monotonic() - began < 10
+    monkeypatch.setattr(rec, "DRIVE_S", 10)
+    with pytest.raises(RuntimeError, match="without an answer"):
+        rec.alone(os._exit, 139)
+    with pytest.raises(queue.Empty):
+        rec.alone(_no_picture)
+
+
+def test_the_tries_end(small, monkeypatch):
+    calls = small / "calls"
+    monkeypatch.setattr(Client, "load_world", lambda self, name: (_ for _ in ()).throw(queue.Empty))
+    with pytest.raises(queue.Empty):
+        rec.main(["--arm", "plain", "--out", str(small / "drives"), "--restart", f"sh -c 'echo x >> {calls}'"])
+    assert calls.read_text().count("x") == rec.TRIES - 1
 
 
 def test_small_and_unknown_objects_get_no_label():

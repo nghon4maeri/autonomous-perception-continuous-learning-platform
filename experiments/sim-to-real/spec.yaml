@@ -6,7 +6,7 @@ experiment:
     camera noise carry over better than pictures of clear noons, and next to real pictures they help to find small persons.
   arms:  # configs/training/sim_to_real.yaml
     carla: 4000 pictures of 80 drives at clear noon, always the same number of vehicles and walkers, no noise
-    carla_dr: 4000 pictures of 80 drives from the same maps and starting places with random weather, sun, traffic and camera noise
+    carla_dr: 4000 pictures of 80 drives from the same maps and starting places (another place only after a bad drive) with random weather, sun, traffic and camera noise
     carla_dr_real: the pictures of carla_dr on top of KITTI train and the 10000 BDD100K pictures of run 70107d25
   dataset: carla (own recordings with CARLA 0.9.16), kitti, bdd100k
   split: "train: whole CARLA drives, for carla_dr_real also KITTI object train (3DOP list) and 10000 BDD100K train pictures; val: KITTI object val (3769) and BDD100K val (10000), no CARLA"
@@ -36,7 +36,12 @@ experiment:
     - AP50 of each class
     - how far carla stays behind the real baseline, which is the gap between simulator and street for this model
     - the CARLA scenarios of the gate, once at the end and only for a model that passes; one that has seen the simulator has an advantage there, so they show no progress on real streets
-  before_the_recording:  # none of this is done; the recorder has only run against a stand-in for the server
+  trial_recording: >-
+    2026-12-31, looked at 9 drives with their boxes. In the first ones the vehicles left the road from the second drive on, because the traffic
+    manager of CARLA keeps the first map of a process. Now each drive has its own process, and a drive is thrown away when its vehicle is more than 4 m
+    from its lane or stands for more than 6 pictures; it then starts at the next place (start in metadata.json). After that the boxes fit persons,
+    cars, vans and riders on bicycles, at noon, in rain and at night. Fog was not among them.
+  before_the_training:
     - record 3 drives of each arm with --only 3 and look at the boxes drawn on the pictures, above all at riders on bicycles, at vans, at night and in fog, and whether anything of the own vehicle hides the view
     - count persons, cars and cyclists by height in both arms; if one arm has more than 1.3 times the persons of the other, correct the traffic of the plain arm before any training
   seed: 42, then 43
