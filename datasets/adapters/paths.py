@@ -8,6 +8,7 @@ Layout below ``$APCL_DATA_ROOT`` (one entry per adapter dataset id):
     kitti/object      KITTI 2D/3D object detection (training/, testing/, ImageSets/)
     kitti/tracking    KITTI tracking (training/, testing/, seqmaps)
     carla             CARLA recordings (one directory per run)
+    bdd100k           BDD100K (archives/ as downloaded, images/train unpacked)
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ DATASET_SUBDIRS: dict[str, str] = {
     "kitti": "kitti/object",
     "kitti_tracking": "kitti/tracking",
     "carla": "carla",
+    "bdd100k": "bdd100k",
 }
 
 

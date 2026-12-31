@@ -12,7 +12,7 @@ from __future__ import annotations
 import gzip
 import json
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -77,18 +77,28 @@ def read_keyframe(raw: Mapping[str, Any]) -> Keyframe:
     return Keyframe(raw["attributes"]["weather"], raw["attributes"]["timeofday"], tuple(boxes))
 
 
-def read_archive(path: Path) -> dict[str, dict[str, Keyframe]]:
-    """``bdd100k_labels.zip`` -> split -> name of the picture -> its labels"""
-    out: dict[str, dict[str, Keyframe]] = {s: {} for s in SPLITS}
+def _raw_labels(path: Path, splits: Iterable[str]) -> Iterator[tuple[str, dict[str, Any]]]:
     with zipfile.ZipFile(path) as z:
         for entry in z.namelist():
             parts = entry.split("/")
-            if len(parts) == 3 and parts[1] in SPLITS and entry.endswith(".json"):
+            if len(parts) == 3 and parts[1] in splits and entry.endswith(".json"):
                 raw = json.loads(z.read(entry))
                 if raw["name"] != Path(entry).stem:
                     raise ValueError(f"{entry} describes the picture {raw['name']}")
-                out[parts[1]][raw["name"]] = read_keyframe(raw)
+                yield parts[1], raw
+
+
+def read_archive(path: Path) -> dict[str, dict[str, Keyframe]]:
+    """``bdd100k_labels.zip`` -> split -> name of the picture -> its labels"""
+    out: dict[str, dict[str, Keyframe]] = {s: {} for s in SPLITS}
+    for split, raw in _raw_labels(path, SPLITS):
+        out[split][raw["name"]] = read_keyframe(raw)
     return out
+
+
+def read_attributes(path: Path, split: str) -> dict[str, dict[str, str]]:
+    """``bdd100k_labels.zip`` -> name of the picture -> weather, timeofday, scene"""
+    return {raw["name"]: raw["attributes"] for _, raw in _raw_labels(path, (split,))}
 
 
 def save(keyframes: Mapping[str, Mapping[str, Keyframe]], path: Path) -> None:

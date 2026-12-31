@@ -1,0 +1,52 @@
+# Written before any model was downloaded or saw a picture.
+experiment:
+  name: vlm-scene-tagging
+  hypothesis: >-
+    A vision language model of 2 billion parameters looks at the picture when it names weather, time of day and kind of place, and fits
+    the 8 GB GPU of the laptop.
+  use: >-
+    Offline after a drive, alone on the GPU: tags for the pictures, words for a drift alert, and proposals for the label queue next to a
+    fixed random share. It never draws boxes or masks and never drives.
+  dataset: BDD100K val, attributes weather, timeofday and scene of the official bdd100k_labels.zip; measured only, nothing is trained or tuned on it
+  split: >-
+    600 pictures, one per recording, chosen by src/platform/labeling/scene_tags.py so that the classes of each attribute are as equal as
+    possible: 5 of weather, 3 of time, 3 of place. Classes with fewer than 100 recordings (foggy, parking lot, tunnel, gas stations) and
+    the label undefined are left out; the model may still answer them, and that is wrong.
+  split_hash: 8d1c8cb0a33682d6   # sha256 over the sorted names of the 600 pictures, first 16 characters
+  baseline: >-
+    the same model and prompt with a black picture (blind). A black picture that is answered with unknown would score 0 and make the
+    comparison easy, so the blind score of an attribute is never taken lower than chance (1 / number of its classes).
+  models:  # facts from the model cards and files on Hugging Face, read on 2026-12-31
+    qwen3-vl-2b: {id: Qwen/Qwen3-VL-2B-Instruct, revision: 89644892e4d85e24eaac8bacfd4f463576704203, precision: BF16, licence: Apache-2.0, size_gb: 4.3}
+    qwen3-vl-2b-fp8: {id: Qwen/Qwen3-VL-2B-Instruct-FP8, revision: 46485250d8854c0a9be4f1adbc67ca47e5bb6fa5, precision: FP8, licence: Apache-2.0, size_gb: 3.5}
+    qwen3.5-2b: {id: Qwen/Qwen3.5-2B, revision: 15852e8c16360a2fea060d615a32b45270f8a8fc, precision: BF16, licence: Apache-2.0, size_gb: 4.6}
+  not_used: >-
+    Qwen2.5-VL-3B: its licence is for research only, and its weights alone take 7.5 GB. No 4-bit model in the first round.
+  answers: >-
+    greedy, at most 64 tokens, held to the JSON schema by the decoder as in later use. With that the JSON condition checks the chain, not the
+    model, so the share of valid answers without the schema is measured on the same pictures and reported.
+  metrics:
+    - balanced accuracy of each attribute (mean recall of its classes; unknown and invalid answers are wrong), and the mean of the three
+    - gain over blind in points, with a 95% interval from 1000 resamples of whole recordings
+    - confusion table, share of unknown, share of answers that are exactly one JSON object of the schema
+    - highest memory in use on the GPU as nvidia-smi reports it, in GB of 1024 MB
+  decide_before_looking: >-
+    A model passes if the mean balanced accuracy is at least 20 points above blind, every answer is valid JSON, and the GPU never has more
+    than 7.5 GB in use. The measured values decide, not their intervals. A tag is used only if its own attribute is at least 20 points above
+    blind. Of several models that pass, the one with the highest mean is taken; within 2 points, the one with less memory. If none passes, the
+    result is recorded and no serving is written.
+  known_before: >-
+    A threshold on the mean brightness alone already tells the time of day 31 points better than blind (balanced accuracy 0.645, it never
+    says dawn or dusk). So passing on that attribute says little about understanding; weather and place carry the test.
+  seed: 0 for the choice of pictures and the resampling
+  hardware: laptop RTX 4060 8 GB, nothing else on the GPU
+  config_path: experiments/vlm-scene-tagging/spec.yaml
+  mlflow_experiment: apcl/track-a/bdd100k-scene-tags
+  limitations:
+    - the labels were given by people and are not always clear, for example overcast against partly cloudy, or city street against residential
+    - BDD100K is public and old enough to be part of the training data of these models
+    - tags for weather, time and place say nothing about whether the model finds rare or dangerous situations
+    - weather and time are not independent in the choice, 86 of the 120 clear pictures are at night
+    - vLLM reserves a set share of the GPU (0.85), so the memory shows that the model fits, not how little it could need
+    - a picture per recording, but recordings of the same day and place can still be alike
+  status: planned   # harness ready and tested with a stand-in; the run needs the GPU and a separate environment with vLLM
