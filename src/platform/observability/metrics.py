@@ -109,6 +109,8 @@ class LiveFusionMetrics:
     def __init__(self, registry: CollectorRegistry | None = None) -> None:
         self.registry = reg = registry if registry is not None else CollectorRegistry()
         self.scenes = Counter("apcl_fusion_scenes", "Scenes sent, by their highest risk.", ["level"], registry=reg)
+        for level in ("none", "warning", "danger"):
+            self.scenes.labels(level=level).inc(0)
         self.dropped = Counter("apcl_fusion_dropped", "Measurements not used.", ["reason"], registry=reg)
         self.unchecked = Counter(
             "apcl_fusion_scans_unchecked", "LiDAR scans whose persons were judged without a picture of the same moment.", registry=reg)

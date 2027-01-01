@@ -17,6 +17,7 @@ from scripts import run_live_fusion
 from src.common.types import CoordinateFrame, Detection
 from src.fusion.confirm import in_picture
 from src.fusion.live import VehicleState
+from src.fusion.risk.assessment import RiskLevel
 from src.fusion.tracker import Detection3D
 from src.platform.fusion.rig import Rig
 from src.platform.fusion.service import (
@@ -272,3 +273,10 @@ def test_rig_file_is_checked(tmp_path):
     (pixel,), (depth,), (inside,) = camera.project(np.array([[21.0, 0.0, 1.65]]))
     assert inside and depth == pytest.approx(20) and pixel == pytest.approx([621, 187.5])
     assert camera.project(np.array([[21.0, 2.0, 1.65]]))[0][0, 0] < 621  # left of the vehicle is left in the picture
+
+
+def test_every_risk_level_is_counted_from_zero():
+    """Otherwise Prometheus misses the first dangerous scene: rate() needs a value before it."""
+    registry = LiveFusionMetrics().registry
+    for level in RiskLevel:
+        assert registry.get_sample_value("apcl_fusion_scenes_total", {"level": level.value}) == 0

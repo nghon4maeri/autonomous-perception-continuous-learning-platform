@@ -5,7 +5,8 @@ Flow per frame::
     SensorFrame (file:// URIs)
       -> validate_sensor_frame(allow_ingestion_frames=True)   [replay IS ingestion]
       -> ObjectStore.put_file()  (local file -> s3://apcl-raw/... object_uri, Bronze, immutable)
-      -> apcl.sensor.camera / apcl.sensor.lidar message (timestamp = ORIGINAL frame timestamp)
+      -> apcl.sensor.camera / apcl.sensor.lidar message (timestamp = ORIGINAL frame timestamp,
+         for KITTI tracking seconds, see below)
 
 Rules enforced here:
 - Sequences are replayed one after another, never interleaved; pacing restarts per sequence.
@@ -24,6 +25,11 @@ Rules enforced here:
 - ``--sink gateway`` POSTs each camera image to the serving gateway (``GatewayClient``,
   ``POST /v1/detect``) instead of uploading to MinIO and publishing to Kafka; LiDAR is skipped.
   Gateway failures are counted (``ReplayStats.gateway_errors``), never raised.
+- KITTI tracking into Kafka also sends where the vehicle is (``apcl.vehicle.state``, from the GPS/IMU file of the drive), each time
+  before the sensors of that moment: live fusion uses nothing without it. The times in all messages are then seconds, not frame
+  numbers, whatever the playback speed. Without that file (``oxts``) a warning is logged and only the sensors are sent; a file that
+  cannot be read stops the replay before the first message of that drive. With ``--loop`` the vehicle jumps back to the start at
+  every pass, so the risks of that moment mean nothing.
 - LiDAR whose coordinate_frame is not ``lidar`` (e.g. CARLA's still left-handed ``carla_world``)
   is NOT published: unconverted Unreal data must not enter Kafka. Camera messages still go out.
 
@@ -58,6 +64,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+import numpy as np
 
 from datasets.adapters.schema import CoordinateFrame, SensorFrame
 from datasets.adapters.uri import uri_to_local_path
@@ -153,7 +161,7 @@ class BronzeObjectStore:
 class ReplayStats:
     sequence_id: str
     frames: int  # frames read from the adapter (including dropped ones)
-    messages: int  # camera + lidar messages published
+    messages: int  # camera, lidar and vehicle state messages published
     dropped: int  # frames dead-lettered (validation failed)
     max_lag_s: float  # worst lateness vs. the pacing schedule (0.0 = never late)
     undelivered: int = 0  # messages not confirmed delivered by the final flush
@@ -380,6 +388,8 @@ class ReplayProducer:
         source: Bronze ``source`` segment of the object key.
         gateway: optional ``GatewayClient``-like (``post_frame``); when set, cameras are POSTed
             there instead of uploaded + published (``--sink gateway``).
+        motion: sequence id -> (pose, velocity) in odom for every frame number, see ``kitti_motion``. When set, the vehicle
+            state is published too and the times in the messages are seconds (frame number / RATE_HZ of KITTI).
         clock / sleep: Injectable for deterministic tests.
     """
 
@@ -393,6 +403,7 @@ class ReplayProducer:
         time_scale: float = 1.0,
         source: str = "replay",
         gateway: Any = None,
+        motion: Callable[[str], Sequence[tuple[np.ndarray, np.ndarray]]] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -407,6 +418,7 @@ class ReplayProducer:
         self.time_scale = time_scale
         self.source = source
         self.gateway = gateway
+        self.motion = motion
         self._clock = clock
         self._sleep = sleep
         self._staging: Path | None = None
@@ -475,6 +487,10 @@ class ReplayProducer:
         t_start = ts0 = prev_ts = None
         warned_lidar = False
         undelivered = 0
+        motion = self.motion(sequence_id) if self.motion is not None else ()
+        if self.motion is not None:  # not at the top: the image of the monitors has no KITTI code
+            from datasets.adapters.kitti.oxts import RATE_HZ
+        warned_motion = not len(motion)  # kitti_motion has said that there is none
         try:
             for frame in self.adapter.iter_frames(sequence_id):
                 ts = float(frame.timestamp)
@@ -508,6 +524,17 @@ class ReplayProducer:
                         self._sleep(wait)
                     else:
                         max_lag = max(max_lag, -wait)
+
+                if self.motion is not None:  # before the sensors, and also when their files are refused: the vehicle moved
+                    number = round(ts - ts_offset)
+                    ts /= RATE_HZ  # not time_scale: that is only the playback
+                    frame = dataclasses.replace(frame, timestamp=ts)
+                    if number < len(motion):
+                        self._publish_state(frame, *motion[number])
+                        messages += 1
+                    elif not warned_motion:
+                        logger.warning("Sequence %s: no vehicle state from frame %d on, its file is too short", sequence_id, number)
+                        warned_motion = True
 
                 # --- plan: validate frame AND Kafka messages, stage files; nothing uploaded yet
                 items, problems, skipped_lidar = self._plan(frame, sequence_id)
@@ -561,6 +588,13 @@ class ReplayProducer:
             loop_index=loop_index, gateway_errors=gateway_errors,
             first_ts=first_ts, last_ts=last_ts, n_ts=n_ts,
         )
+
+    def _publish_state(self, frame: SensorFrame, pose: np.ndarray, velocity: np.ndarray) -> None:
+        from src.fusion.live import VehicleState
+        from src.platform.fusion.service import build_vehicle_state_message
+
+        state = VehicleState(frame.timestamp, pose, velocity, CoordinateFrame.ODOM)
+        self.producer.publish_vehicle_state(build_vehicle_state_message(frame.sequence_id, state))
 
     def _plan(
         self, frame: SensorFrame, sequence_id: str
@@ -698,6 +732,9 @@ class _DryRunProducer:
     def publish_lidar(self, sequence_id: str, frame_id: str, payload: dict[str, Any]) -> None:
         self._count(TOPICS["lidar"], payload)
 
+    def publish_vehicle_state(self, payload: dict[str, Any]) -> None:
+        self._count(TOPICS["vehicle"], payload)
+
     def publish_dlq(
         self, original_topic: str, original_payload: dict[str, Any], error: str, retry_count: int = 0
     ) -> None:
@@ -726,6 +763,25 @@ def _build_adapter(dataset: str, root: Path, split: str, profile: str) -> Any:
     from datasets.adapters.kitti.adapter import KITTITrackingAdapter
 
     return KITTITrackingAdapter(root, split=split, profile=profile)
+
+
+def kitti_motion(adapter: Any) -> Callable[[str], list[tuple[np.ndarray, np.ndarray]]]:
+    """Sequence id -> (pose 4x4, velocity) in odom for every picture; empty if the drive has no GPS/IMU file."""
+    split = "testing" if adapter.split == "test" else "training"
+
+    def load(sequence_id: str) -> list[tuple[np.ndarray, np.ndarray]]:
+        from datasets.adapters.kitti.oxts import load_ego_motion
+
+        path = Path(adapter.root) / split / "oxts" / f"{sequence_id}.txt"
+        if not path.is_file():
+            logger.warning(
+                "Sequence %s: no vehicle state is sent, live fusion will use nothing of it (%s is missing)", sequence_id, path
+            )
+            return []
+        poses, velocities = load_ego_motion(adapter.root, sequence_id, split)
+        return list(zip(poses, velocities, strict=True))
+
+    return load
 
 
 class _TimeScaleError(ValueError):
@@ -873,6 +929,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             time_scale=time_scale,
             source=args.source,
             gateway=gateway,
+            motion=kitti_motion(adapter) if args.dataset == "kitti_tracking" and args.sink == "kafka" else None,
         )
     except ValueError as exc:
         parser.error(str(exc))

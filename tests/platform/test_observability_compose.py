@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from prometheus_client import CollectorRegistry
 
@@ -172,10 +173,17 @@ def _exported_series() -> set[str]:
     return names
 
 
-def test_dashboard_queries_only_exported_series_through_the_provisioned_datasource():
+@pytest.mark.parametrize(("name", "needed"), [
+    ("apcl-phase3", {
+        "apcl_inference_latency_seconds_bucket", "apcl_inference_total", "apcl_gateway_log_dropped_total",
+        "apcl_log_monitor_flags_total", "apcl_drift_score", "apcl_drift_threshold",
+    }),
+    ("apcl-live-drive", {"apcl_camera_pictures_total", "apcl_fusion_scenes_total", "apcl_fusion_dropped_total", "apcl_fusion_silent_drives"}),
+])
+def test_dashboard_queries_only_exported_series_through_the_provisioned_datasource(name, needed):
     ds = yaml.safe_load((OBS / "grafana/provisioning/datasources/prometheus.yml").read_text())
     uid = ds["datasources"][0]["uid"]
-    dash = json.loads((OBS / "grafana/dashboards/apcl-phase3.json").read_text())
+    dash = json.loads((OBS / f"grafana/dashboards/{name}.json").read_text())
     panels = [p for p in dash["panels"] if p["type"] != "row"]
     assert all(p["datasource"]["uid"] == uid for p in panels)
     assert all(
@@ -185,15 +193,7 @@ def test_dashboard_queries_only_exported_series_through_the_provisioned_datasour
     used = {n for e in exprs for n in re.findall(r"\bapcl_[a-z0-9_]+", e)}
     exported = _exported_series()
     assert used and used <= exported, used - exported
-    for required in (
-        "apcl_inference_latency_seconds_bucket",
-        "apcl_inference_total",
-        "apcl_gateway_log_dropped_total",
-        "apcl_log_monitor_flags_total",
-        "apcl_drift_score",
-        "apcl_drift_threshold",
-    ):
-        assert required in used
+    assert needed <= used
 
 
 def test_prometheus_scrapes_the_jobs_the_alert_rules_expect():

@@ -5,6 +5,6 @@ kind: Kustomization
 namespace: apcl-monitoring
 configMapGenerator:
   - name: apcl-grafana-dashboards
-    files: [dashboards/apcl-phase3.json]
+    files: [dashboards/apcl-phase3.json, dashboards/apcl-live-drive.json]
   - name: apcl-grafana-dashboard-providers
     files: [provisioning/dashboards/apcl.yml]
