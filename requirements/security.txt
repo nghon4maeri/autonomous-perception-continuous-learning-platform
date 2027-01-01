@@ -1,0 +1,4 @@
+# Versions in the images of the monitors and of the pipeline steps that differ from the development environment, for security.
+# pyarrow before 26.0.1: GHSA-9v8h-qqgm-4m35 (Brotli). The environment keeps the older one, because boxmot needs pyarrow<24;
+# boxmot is in neither image.
+pyarrow==26.0.1

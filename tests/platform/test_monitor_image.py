@@ -41,9 +41,9 @@ def test_only_code_schemas_and_settings_may_enter():
 
 def test_packages_are_the_versions_that_are_tested():
     def pins(name: str) -> dict[str, str]:
-        return dict(re.findall(r"^([A-Za-z0-9._-]+)==([^ ;\\]+)", (REPO / "requirements" / name).read_text(), re.M))
+        return dict(re.findall(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", (REPO / "requirements" / name).read_text(), re.M))
 
-    image, tested = pins("monitor.txt"), pins("ci-cpu.txt")
+    image, tested = pins("monitor.txt"), pins("ci-cpu.txt") | pins("security.txt")
     assert {"evidently", "mlflow-skinny", "confluent-kafka"} <= image.keys()
     assert {n: v for n, v in image.items() if tested.get(n) != v} == {}
 

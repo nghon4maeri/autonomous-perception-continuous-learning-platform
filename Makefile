@@ -47,9 +47,11 @@ lock-train:  ## Regenerate the lock files of the training image (CUDA, CPU, pipe
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-url https://pypi.org/simple --extra-index-url $(TORCH_INDEX) \
 		--index-strategy unsafe-best-match --emit-index-url -o requirements/train-cu121.txt
-	uv pip compile requirements/pipeline.in -c requirements/dev-cu121.txt \
+	sed -nE '/^pyarrow==/!s/^([A-Za-z0-9._-]+==[^ ;]+).*/\1/p' requirements/dev-cu121.txt > requirements/image-versions.tmp  # all but those of security.txt
+	uv pip compile requirements/pipeline.in -c requirements/image-versions.tmp -c requirements/security.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes \
 		--index-strategy unsafe-best-match -o requirements/pipeline.txt
+	rm requirements/image-versions.tmp
 	sed -nE '/^(torch|torchvision|triton|nvidia-)/!s/^([A-Za-z0-9._-]+==[^ ;]+).*/\1/p' requirements/dev-cu121.txt \
 		> requirements/ci-versions.tmp
 	uv pip compile requirements/train.in -c requirements/ci-versions.tmp -c requirements/constraints-cpu.txt \
@@ -69,9 +71,11 @@ lock-fusion:  ## Regenerate the lock file of the image of live fusion from the v
 		--index-url https://pypi.org/simple --index-strategy unsafe-best-match -o requirements/fusion.txt
 
 lock-monitor:  ## Regenerate the lock file of the image of the monitors from the versions in ci-cpu.txt
-	uv pip compile requirements/monitor.in -c requirements/ci-cpu.txt \
+	sed -nE '/^pyarrow==/!s/^([A-Za-z0-9._-]+==[^ ;]+).*/\1/p' requirements/ci-cpu.txt > requirements/image-versions.tmp  # all but those of security.txt
+	uv pip compile requirements/monitor.in -c requirements/image-versions.tmp -c requirements/security.txt \
 		--python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary :all: --generate-hashes \
 		--index-url https://pypi.org/simple --index-strategy unsafe-best-match -o requirements/monitor.txt
+	rm requirements/image-versions.tmp
 
 lock-det3d:  ## Regenerate the lock file of the 3D detector's environment (only resolves, installs nothing)
 	uv pip compile requirements/det3d.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 \

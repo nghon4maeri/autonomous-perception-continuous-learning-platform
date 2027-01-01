@@ -2,7 +2,7 @@
 # A layer of its own on top of train-cu121.txt, so a change here does not rebuild the PyTorch layer (5 GB).
 # A training needs jsonschema too: its latency measurement uses the gateway's image and box code.
 # The gate judges the simulated drives with the code of the fusion, which needs scipy.
-# Versions come from dev-cu121.txt; `make lock-train`.
+# Versions come from dev-cu121.txt and security.txt; `make lock-train`.
 boto3
 jsonschema
 pandas

@@ -170,9 +170,11 @@ def test_image_uses_the_project_lock():
         return dict(re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", text, re.M))
 
     project = versions("dev-cu121.txt")
-    for layer in ("train-cu121.txt", "pipeline.txt"):  # the second one must not replace packages of the first
+    patched = versions("security.txt")
+    for layer, expected in {"train-cu121.txt": project, "pipeline.txt": project | patched}.items():
         image = versions(layer)
-        assert image and {k: project.get(k) for k in image} == image, layer
+        assert image and {k: expected.get(k) for k in image} == image, layer
+    assert not patched.keys() & versions("train-cu121.txt").keys()  # the second layer must not replace packages of the first
 
 
 def test_training_script_starts_without_packages_the_image_lacks():

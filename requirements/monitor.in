@@ -1,4 +1,4 @@
-# What the image of the log and drift monitors needs (configs/docker/monitor.Dockerfile). Versions come from ci-cpu.txt;
+# What the image of the log and drift monitors needs (configs/docker/monitor.Dockerfile). Versions come from ci-cpu.txt and security.txt;
 # `make lock-monitor`.
 boto3
 confluent-kafka
