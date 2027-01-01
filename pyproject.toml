@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]  # 77 knows the field license
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "apcl"
 version = "0.1.0"
 description = "Autonomous Perception & Continuous Learning Platform"
 requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
 # Core: everything imported at module level by src/, datasets/ and the default test suite.
 # Heavier or optional capabilities live in extras below. Exact versions are pinned in
 # requirements/*.txt (hash-locked, see Makefile `lock`).

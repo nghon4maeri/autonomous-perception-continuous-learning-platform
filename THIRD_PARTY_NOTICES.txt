@@ -1,6 +1,15 @@
 # Third-party notices
 
-## DriveLens
+The code of this repository is under the Apache License 2.0 (`LICENSE`). That licence does not cover the work of others listed here: each keeps its own.
+What others allow was last checked at the source on 2027-01-01.
+
+1. Code of others in this repository
+2. Programs that the code uses, and trained models
+3. Datasets
+
+# 1. Code of others in this repository
+
+## DriveLens (MIT)
 
 `src/platform/training/frame_selection.py` follows ideas and formulas of DriveLens
 (https://github.com/vrcv-adas/drivelens-perception-adas): the agreement between a picture and its mirror image, the distance
@@ -30,7 +39,61 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## BDD100K
+## OpenPCDet (Apache-2.0)
+
+`src/perception/detection/openpcdet_patches.py` holds changed pieces of OpenPCDet (https://github.com/open-mmlab/OpenPCDet), which
+`scripts/train_det3d.py` clones and patches. The licence is the same as the one in `LICENSE`.
+
+## Schemas of Kubernetes projects (Apache-2.0)
+
+`configs/kubernetes/crd-schemas/` holds schemas that were made from the manifests of other projects; `SOURCES.yaml` there names each project and version.
+
+# 2. Programs that the code uses, and trained models
+
+Their code is not in this repository. They are installed or downloaded separately.
+
+## Ultralytics and BoxMOT (AGPL-3.0)
+
+Training, export and evaluation of the 2D detector use Ultralytics (https://github.com/ultralytics/ultralytics); the trackers for the pictures come from BoxMOT
+(https://github.com/mikel-brostrom/boxmot). Both are under the GNU Affero General Public License 3.0, which asks for more than Apache-2.0: whoever passes on a
+program together with them, or offers it to others over a network, has to give the source of the whole under the AGPL. That applies to the training image
+(`configs/docker/train.Dockerfile`), which holds Ultralytics, and to the environments for development and tests, which hold both. The images of the gateway,
+the fusion and the monitor contain neither of the two.
+
+The 2D detectors are trained from the YOLO weights of Ultralytics (YOLOv8, YOLO11), and Ultralytics puts its models under AGPL-3.0 as well. So trained YOLO weights, also as
+ONNX, are not under the licence of this repository. For closed products Ultralytics sells another licence (https://www.ultralytics.com/license).
+
+## Qwen3-VL (Apache-2.0)
+
+`scripts/tag_drive.py` uses Qwen3-VL-2B-Instruct (https://github.com/QwenLM/Qwen3-VL) through vLLM, which is under Apache-2.0 too. The weights are not in this repository.
+
+## Other models and tools
+
+DINOv2 (https://github.com/facebookresearch/dinov2, Apache-2.0) compares pictures for the frame selection. SAM 2.1
+(https://github.com/facebookresearch/sam2, Apache-2.0) draws masks. TrackEval (https://github.com/JonathonLuiten/TrackEval, MIT) scores the tracking.
+
+## Libraries of NVIDIA
+
+CUDA and the libraries that PyTorch installs with it are proprietary software of NVIDIA under their own terms.
+
+## Packages of the dashboard
+
+`dashboard/` is built with npm packages; their versions are in `dashboard/package.json` and their code is not in this repository.
+Two licences deserve a note: Animate UI (`@animate-ui/react`) is MIT with the Commons Clause, so it may be used inside this
+application but not sold or passed on by itself; the fonts Inter and IBM Plex Mono are under the SIL Open Font License 1.1.
+
+# 3. Datasets
+
+No dataset is in this repository. Each one keeps its own terms, also for pictures, labels and lists made from it, and a model that was trained with it
+should be used within them. Two of them do not allow free commercial use: KITTI and BDD100K. The detectors that
+this project runs are trained with KITTI.
+
+## KITTI (CC BY-NC-SA 3.0)
+
+© Andreas Geiger, Philip Lenz, Christoph Stiller, Raquel Urtasun: the KITTI Vision Benchmark Suite (https://www.cvlibs.net/datasets/kitti/), under
+CC BY-NC-SA 3.0 (https://creativecommons.org/licenses/by-nc-sa/3.0/): name the authors, no commercial use, and pass on changed data only under the same licence.
+
+## BDD100K (own licence, free for education, research and not-for-profit use)
 
 The Kaggle jobs of this project publish a shortened copy of the BDD100K labels (`keyframes.json.gz`, made by
 `scripts/frame_selection.py pack`). Source: http://bdd-data.berkeley.edu/download.html, with this licence:
@@ -47,7 +110,7 @@ IN NO EVENT SHALL REGENTS BE LIABLE TO ANY PARTY FOR DIRECT, INDIRECT, SPECIAL, 
 REGENTS SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE SOFTWARE AND ACCOMPANYING DOCUMENTATION, IF ANY, PROVIDED HEREUNDER IS PROVIDED "AS IS". REGENTS HAS NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 ```
 
-## Zenseact Open Dataset
+## Zenseact Open Dataset (CC BY-SA 4.0)
 
 Some trainings use pictures and labels of the Zenseact Open Dataset (https://zod.zenseact.com), property of Zenseact AB
 (© 2022 Zenseact AB), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). They come from the copy at
@@ -58,8 +121,12 @@ It says, among other things:
 > The purpose of Zenseact is to save lives in road traffic. We encourage use of this dataset with the intention of avoiding losses
 > in road traffic. ZOD is not intended for military use.
 
-## Packages of the dashboard
+## JAAD (MIT)
 
-`dashboard/` is built with npm packages; their versions are in `dashboard/package.json` and their code is not in this repository.
-Two licences deserve a note: Animate UI (`@animate-ui/react`) is MIT with the Commons Clause, so it may be used inside this
-application but not sold or passed on by itself; the fonts Inter and IBM Plex Mono are under the SIL Open Font License 1.1.
+The annotations of Joint Attention in Autonomous Driving (https://github.com/ykotseruba/JAAD, Copyright (c) 2018 ykotseruba) are used to measure how well
+children are found. Nothing is trained with them.
+
+## CARLA (code MIT, assets CC BY)
+
+The synthetic pictures and point clouds are recorded in the CARLA simulator (https://github.com/carla-simulator/carla, Copyright (c) 2017 Computer Vision Center
+(CVC) at the Universitat Autonoma de Barcelona (UAB)). Its maps, vehicles and persons are under CC BY: name CARLA when you pass on the pictures.

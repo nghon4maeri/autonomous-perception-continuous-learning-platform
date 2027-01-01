@@ -36,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
 from datasets.adapters.paths import resolve_dataset_root  # noqa: E402
 
 CODE = ("src", "datasets/adapters", "configs/detection", "configs/training", "schemas/kafka", "scripts/train_detection.py",
-        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt", "scripts/frame_selection.py", "THIRD_PARTY_NOTICES.txt",
+        "scripts/train_teacher.py", "requirements/train-cu121.txt", "scripts/train_det3d.py", "requirements/det3d-cu121.txt", "scripts/frame_selection.py", "LICENSE", "THIRD_PARTY_NOTICES.txt",
         "scripts/train_sim_to_real.py", "configs/carla/scenarios")
 DET3D, DET3D_REQUIREMENTS, DET3D_SCANS = "scripts/train_det3d.py", "det3d-cu121.txt", 7481  # its own environment and data
 # The notebook's own CUDA is a major version too new for PyTorch. These packages of NVIDIA's conda channel hold a compiler
