@@ -151,3 +151,51 @@ def test_signals_of_the_day_reach_the_selection(env, monkeypatch):
     sel.run(args)
     metrics = _last_run().data.metrics
     assert metrics["frames_with_camera_lidar"] == 10 and metrics["frames_with_fragmentation"] == 0 and metrics["frames_in_manifest"] == 1
+
+
+def _tagged(rows, time):
+    uris = [f"s3://apcl-raw/a/{r['sequence_id']}_{r['frame_id']}.png" for r in rows]
+    logs = [r | {"object_uri": u, "timestamp": float(i)} for i, (r, u) in enumerate(zip(rows, uris, strict=True))]
+    return logs, pd.DataFrame({"object_uri": uris, "weather": "unknown", "timeofday": time, "scene": "highway"})
+
+
+def _by_tags(env, rows, time, *extra, tagged=True):
+    config = env / "rare.yaml"
+    config.write_text("{rare: {timeofday: [night]}, min_consecutive: 3, frames: 4, random_share: 0.5}")
+    args = sel.parse_args(["--dt", "2026-12-24", "--current-run", "cur", "--matches", str(env / "matches.json"), "--tracking-root", "/t", "--label-source", "auto",
+                           "--scene-tags", "--config", str(config), *extra])
+    logs, tags = _tagged(rows, time)
+    tags = tags if tagged else tags.assign(object_uri="s3://apcl-raw/other.png")
+    return sel.select(args, pd.DataFrame(logs), pd.DataFrame(logs), env / "kitti", tags if time else None)
+
+
+def test_rare_scenes_and_a_random_group_wait_for_a_reviewer(env):
+    run_id, sha = _by_tags(env, _rows("cur", 100.0), "night")
+    run = mlflow.get_run(run_id)
+    m = run.data.metrics
+    assert (m["frames_with_tags"], m["frames_selected"]) == (10, 4) and m["frames_random"] + m["frames_rare"] == 4 - m["frames_already_in_train"]
+    assert run.data.tags["by"] == "scene_tags" and run.data.tags["label_source"] == "auto" and "reference_run" not in run.data.params
+    path = Path(mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=flywheel.MANIFEST_ARTIFACT))
+    frames = flywheel.load_manifest(path, sha)["frames"]
+    reasons = [k for f in frames for k in f["signals"]]
+    assert (reasons.count("random"), reasons.count("scene_night")) == (m["frames_random"], m["frames_rare"]) and m["frames_random"] and m["frames_rare"] and checked
+
+
+def test_scene_tags_keep_the_rules_against_leakage(env):
+    with pytest.raises(DriveLeakageError):
+        _by_tags(env, _rows("cur", 100.0, seq="0001"), "night")  # a val drive
+    with pytest.raises(flywheel.NothingNew, match="rare scene"):
+        _by_tags(env, _rows("cur", 100.0), "unknown")
+    with pytest.raises(ValueError, match="tag_drive"):
+        _by_tags(env, _rows("cur", 100.0), None)
+    with pytest.raises(ValueError, match="tag_drive") as e:  # other drives of the day have tags
+        _by_tags(env, _rows("cur", 100.0), "night", tagged=False)
+    assert not isinstance(e.value, flywheel.NothingNew)
+
+
+@pytest.mark.parametrize("wrong", [["--scene-tags", "--label-source", "dataset_gt"], ["--scene-tags", "--label-source", "auto", "--reference-run", "r"],
+                                   ["--label-source", "auto"]])
+def test_settings_that_do_not_fit_together(wrong, capsys):
+    with pytest.raises(SystemExit):
+        sel.parse_args(["--dt", "2026-12-24", "--current-run", "cur", "--matches", "m", *wrong])
+    assert "error" in capsys.readouterr().err

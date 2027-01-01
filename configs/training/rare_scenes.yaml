@@ -1,0 +1,8 @@
+# Rare scenes for the label queue, by the scene tags of scripts/tag_drive.py (src/platform/labeling/drive_tags.py).
+# The tags are hints: a person looks at every frame that is chosen here. Starting values, not tuned ones.
+rare:  # the pictures of KITTI were all taken by day and in dry weather
+  timeofday: [night, dawn/dusk]
+  weather: [rainy, snowy, foggy]
+min_consecutive: 3   # asked pictures of a drive in a row with the same answer; a single one is often a mistake of the model
+frames: 100          # at most, both groups together
+random_share: 0.5    # control group, drawn from all pictures with tags. Keep it: without it nobody can tell whether the tags help

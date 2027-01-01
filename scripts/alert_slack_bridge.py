@@ -4,6 +4,7 @@ Alertmanager posts to a webhook URL that cannot carry pictures. This service tak
 (configs/observability/alertmanager.slack-images.yml), looks for a fitting picture in the inference logs
 (src/platform/observability/alert_images.py) and sends both with a Slack app (notifier.SlackImageNotifier).
 Only firing alerts get a picture. Without one, for whatever reason, the alert goes out as text over the webhook.
+If scripts/tag_drive.py has tagged the pictures of that time, one line says what the scene looked like.
 
 It answers after the delivery, which takes about a minute at worst: 200 if Slack has the alert, otherwise 502,
 upon which Alertmanager tries again. So no alert is lost while Slack or this service is away. Alertmanager waits
@@ -38,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.platform.observability.alert_images import AlertImages  # noqa: E402
 from src.platform.observability.notifier import SlackImageNotifier  # noqa: E402
+from src.platform.observability.scene_context import SceneContext  # noqa: E402
 from src.platform.training.webhook_trigger import load_auth_token  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,11 @@ ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SEVERITIES = ("info", "warning", "critical")
 
 Picture = Callable[[str], bytes | None]
+Scene = Callable[[str, Any, Any], str | None]  # (alertname, startsAt, endsAt)
+
+
+def no_scene(*_: Any) -> None:
+    return None
 
 
 def _clean(value: Any) -> str:
@@ -96,7 +103,7 @@ def message(payload: Any) -> dict[str, Any]:
     }
 
 
-def deliver(payload: Any, notifier: Any, picture: Picture) -> bool:
+def deliver(payload: Any, notifier: Any, picture: Picture, scene: Scene = no_scene) -> bool:
     """Send one group of alerts. ``ValueError`` if the payload is not one."""
     args = message(payload)
     name, image = args.pop("alertname"), None
@@ -105,13 +112,20 @@ def deliver(payload: Any, notifier: Any, picture: Picture) -> bool:
             image = picture(name)
         except Exception as exc:  # the text must go out
             logger.warning("no picture for %.80r: %s", name, type(exc).__name__)
+    try:
+        group = [a for a in payload["alerts"] if isinstance(a, dict) and a.get("status", payload["status"]) == payload["status"]]
+        since, until = (sorted(str(a[k]) for a in group if a.get(k)) or [None] for k in ("startsAt", "endsAt"))
+        if about := scene(name, since[0], until[-1]):
+            args["details"]["scene"] = _clean(about)
+    except Exception as exc:  # the text must go out
+        logger.warning("no scene tags for %.80r: %s", name, type(exc).__name__)
     sent = notifier.send(**args, image=image)
     logger.info("%s %.80r: sent=%s picture=%s", payload["status"], name, sent, image is not None)
     return sent
 
 
 def make_server(
-    host: str, port: int, notifier: Any, picture: Picture, *, auth_token: str | None = None
+    host: str, port: int, notifier: Any, picture: Picture, *, scene: Scene = no_scene, auth_token: str | None = None
 ) -> ThreadingHTTPServer:
     allowed_hosts = ALLOWED_HOSTS | {host.strip("[]").lower()}
     expected = f"Bearer {auth_token}".encode() if auth_token is not None else None
@@ -170,7 +184,7 @@ def make_server(
             if not places.acquire(blocking=False):
                 return self._reply(503, "busy")
             try:
-                sent = deliver(payload, notifier, picture)
+                sent = deliver(payload, notifier, picture, scene)
             except Exception as exc:  # 400 would end the tries of Alertmanager
                 logger.error("cannot send the alert: %s", type(exc).__name__)
                 sent = False
@@ -233,7 +247,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             picture = images.for_alert
         except RuntimeError as exc:  # an S3 secret is missing; the message names the variable, not the value
             logger.warning("alerts go out without pictures: %s", exc)
-    srv = make_server(args.host, args.port, notifier, picture, auth_token=token)
+    scene: Scene = no_scene
+    try:
+        scene = SceneContext.from_env()
+    except Exception as exc:  # the alerts matter more; the message could hold an address
+        logger.warning("alerts go out without scene tags: %s", type(exc).__name__)
+    srv = make_server(args.host, args.port, notifier, picture, scene=scene, auth_token=token)
     logger.info("listening on http://%s:%d%s, pictures=%s, token=%s", args.host, args.port, PATH,
                 picture is not no_picture, token is not None)
     try:

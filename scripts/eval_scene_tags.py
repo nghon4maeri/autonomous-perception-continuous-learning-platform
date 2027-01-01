@@ -52,7 +52,8 @@ def stand_in(picture: Image.Image, held: bool) -> str:
     return json.dumps(tags)
 
 
-def vllm_model(settings: Mapping[str, str]) -> Answer:
+def vllm_model(settings: Mapping[str, str], gpu_share: float = 0.85) -> Answer:
+    """``gpu_share``: of the memory of the GPU, all of which vLLM takes at once."""
     if not os.getenv("HF_HOME"):
         raise SystemExit("set HF_HOME to a folder with room for the weights")
     from vllm import LLM, SamplingParams
@@ -60,7 +61,7 @@ def vllm_model(settings: Mapping[str, str]) -> Answer:
 
     llm = LLM(
         model=settings["id"], revision=settings["revision"], dtype="bfloat16", seed=0, max_model_len=2048, max_num_seqs=1,
-        gpu_memory_utilization=0.85, enforce_eager=True, limit_mm_per_prompt={"image": 1, "video": 0}, mm_processor_cache_gb=0,
+        gpu_memory_utilization=gpu_share, enforce_eager=True, limit_mm_per_prompt={"image": 1, "video": 0}, mm_processor_cache_gb=0,
         mm_processor_kwargs={"size": {"shortest_edge": 65536, "longest_edge": MAX_PIXELS}},
     )  # an FP8 model says so in its own config; bfloat16 is then the type of the rest  # fmt: skip
     greedy = {"temperature": 0.0, "max_tokens": MAX_TOKENS}

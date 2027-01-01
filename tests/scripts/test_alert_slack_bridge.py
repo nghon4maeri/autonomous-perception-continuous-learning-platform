@@ -79,6 +79,26 @@ def test_text_goes_out_when_there_is_no_picture(serve):
     assert [s["image"] for s in slack.sent] == [None, None]
 
 
+def test_the_scene_is_a_line_more_and_never_in_the_way(serve):
+    slack, asked = Slack(), []
+    over = payload("resolved", endsAt="2026-12-29T12:30:00Z")
+    call = serve(slack, scene=lambda *a: asked.append(a) or "timeofday: night 90% <!channel>")
+    assert call(payload()) == 200 and call(over) == 200
+    assert asked == [("APCLInputDrift", "2026-12-29T12:00:00Z", None), ("APCLInputDrift", "2026-12-29T12:00:00Z", "2026-12-29T12:30:00Z")]
+    assert all("night 90%" in s["details"]["scene"] and "<" not in s["details"]["scene"] for s in slack.sent)
+
+    group = payload(startsAt="2026-12-29T13:00:00Z")
+    group["alerts"].append(payload(startsAt="2026-12-29T11:00:00Z")["alerts"][0])
+    assert call(group) == 200 and asked[-1][1] == "2026-12-29T11:00:00Z"  # from the first one of the group
+
+    def away(*_):
+        raise ConnectionError("S3 away")
+
+    quiet = Slack()
+    assert serve(quiet, scene=away)(payload()) == 200 and serve(quiet, scene=lambda *_: None)(payload()) == 200 and serve(quiet)(payload()) == 200
+    assert all("scene" not in s["details"] and s["image"] == b"jpeg" for s in quiet.sent) and len(quiet.sent) == 3
+
+
 def test_alertmanager_tries_again_when_slack_is_away(serve):
     assert serve(Slack(works=False))(payload()) == 502
 
