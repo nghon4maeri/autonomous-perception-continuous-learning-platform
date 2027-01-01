@@ -7,4 +7,4 @@ resources:
   - gateway.yaml
 images:
   - name: ghcr.io/nghon4maeri/apcl-gateway
-    digest: sha256:dd4d6c8f9f081972ce34008d98d75c1a112aafeb8321ca1a6fdaf968372437b1  # commit c89ab54
+    digest: sha256:fdca2e333a4cb56b22c300e27a794c89d27ac113a890aa82334cd86cb49f0e52  # commit 58e3c94
